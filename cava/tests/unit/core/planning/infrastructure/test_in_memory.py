@@ -1,0 +1,100 @@
+import uuid
+from datetime import datetime, timedelta
+
+from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId, PlannedItem, SourceOrder
+from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
+from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId
+from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
+from cava.core.planning.infrastructure.in_memory import (
+    InMemoryBuyPlanRepository,
+    InMemoryOfferCatalog,
+    InMemoryShoppingListRepository,
+)
+from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
+from cava.core.shared_kernel.money import Money
+from cava.core.shared_kernel.result import Ok
+
+NOW = datetime(2026, 12, 20, 14, 0, tzinfo=BUSINESS_TIME_ZONE)
+KABUM = OrderGroup("Kabum")
+PICHAU = OrderGroup("Pichau")
+TERABYTE = OrderGroup("Terabyte")
+
+
+def an_offer(offer_id: str, product: str, group: OrderGroup) -> Offer:
+    return Offer(
+        offer_id=OfferId(offer_id),
+        product_id=ProductId(product),
+        order_group=group,
+        condition=Condition.NEW,
+        unit_prices=frozendict({PaymentMethod.CARD: Money.of("100.00")}),
+        stock=None,
+        per_customer_limit=None,
+        seen_at=NOW,
+        expected_arrival=None,
+    )
+
+
+def a_plan(created_at: datetime, buy_plan_id: BuyPlanId | None = None) -> BuyPlan:
+    item = PlannedItem(
+        1, "SSD", ProductId("ssd"), OfferId("kabum-ssd"), PaymentMethod.CARD, Quantity(1), Money.of("100.00"), ()
+    )
+    return BuyPlan(
+        buy_plan_id=buy_plan_id or BuyPlanId.new(),
+        shopping_list_id=ShoppingListId.new(),
+        created_at=created_at,
+        source_orders=(SourceOrder(KABUM, (item,), Money.zero()),),
+    )
+
+
+def test_offer_catalog_returns_offers_of_the_requested_products_in_insertion_order() -> None:
+    pichau_ssd = an_offer("pichau-ssd", "ssd", PICHAU)
+    kabum_cable = an_offer("kabum-cable", "cable", KABUM)
+    kabum_ssd = an_offer("kabum-ssd", "ssd", KABUM)
+    catalog = InMemoryOfferCatalog([pichau_ssd, kabum_cable, kabum_ssd], [])
+
+    assert catalog.offers_for(frozenset({ProductId("ssd")})) == (pichau_ssd, kabum_ssd)
+    assert catalog.offers_for(frozenset({ProductId("gpu")})) == ()
+
+
+def test_offer_catalog_returns_the_shipping_rules_of_the_requested_groups() -> None:
+    kabum_rule = ShippingRule(KABUM, Money.of("25.00"))
+    pichau_rule = ShippingRule(PICHAU, Money.zero())
+    catalog = InMemoryOfferCatalog([], [kabum_rule, pichau_rule])
+
+    assert catalog.shipping_rules_for(frozenset({PICHAU, TERABYTE})) == (pichau_rule,)
+
+
+def test_shopping_list_repository_stores_by_id() -> None:
+    created = ShoppingList.create(
+        ShoppingListId.new(), "Upgrade", PlanningMode.PURCHASE, [LineDraft("SSD", 1, ("ssd",), False, ())], NOW
+    )
+    assert isinstance(created, Ok)
+    repository = InMemoryShoppingListRepository()
+
+    repository.add(created.value)
+
+    assert repository.get(created.value.shopping_list_id) == created.value
+    assert repository.get(ShoppingListId.new()) is None
+
+
+def test_buy_plan_repository_stores_by_id() -> None:
+    plan = a_plan(NOW)
+    repository = InMemoryBuyPlanRepository()
+
+    repository.add(plan)
+
+    assert repository.get(plan.buy_plan_id) == plan
+    assert repository.get(BuyPlanId.new()) is None
+
+
+def test_buy_plan_repository_lists_newest_first_then_by_id_descending() -> None:
+    lower_id = BuyPlanId(uuid.UUID(int=1))
+    higher_id = BuyPlanId(uuid.UUID(int=2))
+    oldest = a_plan(NOW - timedelta(days=1))
+    tied_lower = a_plan(NOW, lower_id)
+    tied_higher = a_plan(NOW, higher_id)
+    repository = InMemoryBuyPlanRepository()
+    for plan in (tied_lower, oldest, tied_higher):
+        repository.add(plan)
+
+    assert repository.list_all() == (tied_higher, tied_lower, oldest)

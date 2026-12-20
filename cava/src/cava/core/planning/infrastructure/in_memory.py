@@ -1,0 +1,52 @@
+from collections.abc import Iterable
+
+from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId
+from cava.core.planning.domain.offer import Offer, ShippingRule
+from cava.core.planning.domain.shopping_list import ShoppingList, ShoppingListId
+from cava.core.planning.domain.values import OrderGroup, ProductId
+
+
+class InMemoryOfferCatalog:
+    """Offer catalog held in memory: the JSON fixture's real catalog until collected data arrives (M2-7)."""
+
+    def __init__(self, offers: Iterable[Offer], shipping_rules: Iterable[ShippingRule]) -> None:
+        self._offers = tuple(offers)
+        self._shipping_rules = tuple(shipping_rules)
+
+    def offers_for(self, product_ids: frozenset[ProductId]) -> tuple[Offer, ...]:
+        return tuple(offer for offer in self._offers if offer.product_id in product_ids)
+
+    def shipping_rules_for(self, order_groups: frozenset[OrderGroup]) -> tuple[ShippingRule, ...]:
+        return tuple(rule for rule in self._shipping_rules if rule.order_group in order_groups)
+
+
+class InMemoryShoppingListRepository:
+    def __init__(self) -> None:
+        self._shopping_lists: dict[ShoppingListId, ShoppingList] = {}
+
+    def add(self, shopping_list: ShoppingList) -> None:
+        self._shopping_lists[shopping_list.shopping_list_id] = shopping_list
+
+    def get(self, shopping_list_id: ShoppingListId) -> ShoppingList | None:
+        return self._shopping_lists.get(shopping_list_id)
+
+
+class InMemoryBuyPlanRepository:
+    def __init__(self) -> None:
+        self._buy_plans: dict[BuyPlanId, BuyPlan] = {}
+
+    def add(self, buy_plan: BuyPlan) -> None:
+        self._buy_plans[buy_plan.buy_plan_id] = buy_plan
+
+    def get(self, buy_plan_id: BuyPlanId) -> BuyPlan | None:
+        return self._buy_plans.get(buy_plan_id)
+
+    def list_all(self) -> tuple[BuyPlan, ...]:
+        """Newest first: created_at descending, then id descending (the BuyPlanRepository contract)."""
+        return tuple(
+            sorted(
+                self._buy_plans.values(),
+                key=lambda buy_plan: (buy_plan.created_at, buy_plan.buy_plan_id.value),
+                reverse=True,
+            )
+        )

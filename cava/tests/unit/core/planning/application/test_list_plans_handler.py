@@ -1,0 +1,98 @@
+from datetime import datetime, timedelta
+
+import pytest
+
+from cava.core.planning.application.handlers.list_plans_handler import ListPlansHandler
+from cava.core.planning.application.queries.list_plans import BuyPlanSummary, ListPlans
+from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId
+from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
+from cava.core.planning.domain.plan_problem import Allocation, PlanProblem, PlanSolution
+from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId
+from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
+from cava.core.planning.infrastructure.in_memory import InMemoryBuyPlanRepository, InMemoryShoppingListRepository
+from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
+from cava.core.shared_kernel.money import Money
+from cava.core.shared_kernel.result import Ok
+
+MORNING = datetime(2026, 12, 20, 9, 0, tzinfo=BUSINESS_TIME_ZONE)
+KABUM = OrderGroup("Kabum")
+RYZEN = Offer(
+    offer_id=OfferId("kabum-ryzen-5-7600"),
+    product_id=ProductId("ryzen-5-7600"),
+    order_group=KABUM,
+    condition=Condition.NEW,
+    unit_prices=frozendict({PaymentMethod.CARD: Money.of("1049.00")}),
+    stock=None,
+    per_customer_limit=None,
+    seen_at=MORNING,
+    expected_arrival=None,
+)
+
+
+def a_saved_plan(
+    shopping_lists: InMemoryShoppingListRepository,
+    buy_plans: InMemoryBuyPlanRepository,
+    name: str,
+    units: int,
+    created_at: datetime,
+) -> BuyPlan:
+    created = ShoppingList.create(
+        ShoppingListId.new(),
+        name,
+        PlanningMode.PURCHASE,
+        [LineDraft("Ryzen", units, ("ryzen-5-7600",), False, ())],
+        created_at,
+    )
+    assert isinstance(created, Ok)
+    built = PlanProblem.build(created.value.lines, [RYZEN], [ShippingRule(KABUM, Money.of("10.00"))])
+    assert isinstance(built, Ok)
+    solution = PlanSolution((Allocation(1, RYZEN.offer_id, PaymentMethod.CARD, Quantity(units)),), proven_optimal=True)
+    plan = BuyPlan.from_solution(BuyPlanId.new(), created.value, built.value, solution, created_at)
+    shopping_lists.add(created.value)
+    buy_plans.add(plan)
+    return plan
+
+
+def test_lists_summaries_newest_first() -> None:
+    shopping_lists = InMemoryShoppingListRepository()
+    buy_plans = InMemoryBuyPlanRepository()
+    older = a_saved_plan(shopping_lists, buy_plans, "Older", 1, MORNING)
+    newer = a_saved_plan(shopping_lists, buy_plans, "Newer", 2, MORNING + timedelta(hours=1))
+
+    result = ListPlansHandler(buy_plans, shopping_lists).handle(ListPlans())
+
+    assert result == Ok(
+        (
+            BuyPlanSummary(
+                buy_plan_id=newer.buy_plan_id.value,
+                shopping_list_id=newer.shopping_list_id.value,
+                shopping_list_name="Newer",
+                created_at=MORNING + timedelta(hours=1),
+                source_order_count=1,
+                pay_now=Money.of("2108.00"),
+            ),
+            BuyPlanSummary(
+                buy_plan_id=older.buy_plan_id.value,
+                shopping_list_id=older.shopping_list_id.value,
+                shopping_list_name="Older",
+                created_at=MORNING,
+                source_order_count=1,
+                pay_now=Money.of("1059.00"),
+            ),
+        )
+    )
+
+
+def test_no_plans_gives_an_empty_list() -> None:
+    result = ListPlansHandler(InMemoryBuyPlanRepository(), InMemoryShoppingListRepository()).handle(ListPlans())
+
+    assert result == Ok(())
+
+
+def test_a_plan_whose_list_is_missing_is_a_data_integrity_bug() -> None:
+    orphan_lists = InMemoryShoppingListRepository()
+    buy_plans = InMemoryBuyPlanRepository()
+    a_saved_plan(orphan_lists, buy_plans, "Orphan", 1, MORNING)
+
+    with pytest.raises(LookupError, match="missing shopping list"):
+        ListPlansHandler(buy_plans, InMemoryShoppingListRepository()).handle(ListPlans())
