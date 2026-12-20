@@ -4,19 +4,34 @@ from decimal import Decimal
 import pytest
 
 from cava.core.planning.application.ports.plan_solver import NoFeasiblePlan
+from cava.core.planning.domain.buy_plan import AppliedCoupon, BuyPlan, BuyPlanId
+from cava.core.planning.domain.coupon import (
+    AmountOff,
+    Coupon,
+    CouponCode,
+    CouponDiscount,
+    CouponMinimum,
+    CouponMinimumBase,
+    CouponPriceBase,
+    CouponPriceBaseRule,
+    PercentOff,
+)
 from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
-from cava.core.planning.domain.plan_problem import Allocation, PlanProblem, PlanSolution
-from cava.core.planning.domain.shopping_list import Line
-from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, ProductId, Quantity
+from cava.core.planning.domain.plan_problem import Allocation, CouponUse, PlanProblem, PlanSolution
+from cava.core.planning.domain.shopping_list import Line, ShoppingList, ShoppingListId
+from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
 from cava.core.planning.infrastructure.solver.highs_plan_solver import HighsPlanSolver
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
 from cava.core.shared_kernel.money import Money
 from cava.core.shared_kernel.result import Err, Ok
 
 TIME_LIMIT = timedelta(seconds=5)
+NOW = datetime(2026, 12, 20, 14, 0, tzinfo=BUSINESS_TIME_ZONE)
 KABUM = OrderGroup("Kabum")
 PICHAU = OrderGroup("Pichau")
 TERABYTE = OrderGroup("Terabyte")
+MELI_SELLER_A = OrderGroup("Mercado Livre", "Vendedor A")
+MELI_SELLER_B = OrderGroup("Mercado Livre", "Vendedor B")
 
 
 def a_line(line_number: int, label: str, quantity: int, *products: str) -> Line:
@@ -246,3 +261,290 @@ def test_an_ordinary_problem_is_solved_to_proven_optimality() -> None:
     )
 
     assert solved(problem).proven_optimal is True
+
+
+def a_coupon(
+    code: str,
+    group: OrderGroup,
+    discount: CouponDiscount,
+    *,
+    minimum: CouponMinimum | None = None,
+    eligible: tuple[str, ...] | None = None,
+    stackable: bool | None = None,
+    multi_use: bool = False,
+) -> Coupon:
+    return Coupon(
+        code=CouponCode(code),
+        order_group=group,
+        discount=discount,
+        minimum=minimum,
+        eligible_products=None if eligible is None else frozenset(ProductId(product) for product in eligible),
+        stackable=stackable,
+        multi_use=multi_use,
+    )
+
+
+def percent_off(percent: str, cap: str | None = None) -> PercentOff:
+    return PercentOff(Decimal(percent), None if cap is None else Money.of(cap))
+
+
+def amount_off(amount: str) -> AmountOff:
+    return AmountOff(Money.of(amount))
+
+
+def minimum_of(amount: str, base: CouponMinimumBase) -> CouponMinimum:
+    return CouponMinimum(Money.of(amount), base)
+
+
+def built_with_coupons(
+    lines: list[Line],
+    offers: list[Offer],
+    rules: tuple[ShippingRule, ...],
+    coupons: list[Coupon],
+    coupon_price_bases: tuple[CouponPriceBaseRule, ...] = (),
+) -> PlanProblem:
+    match PlanProblem.build(
+        lines, offers, rules, coupons=coupons, coupon_price_bases=coupon_price_bases, planned_at=NOW
+    ):
+        case Ok(problem):
+            return problem
+        case Err(rejected):
+            pytest.fail(f"unexpected rejection: {rejected.message}")
+
+
+def plan_of(problem: PlanProblem, solution: PlanSolution) -> BuyPlan:
+    shopping_list = ShoppingList(ShoppingListId.new(), "Cupons", PlanningMode.PURCHASE, problem.lines, NOW)
+    return BuyPlan.from_solution(BuyPlanId.new(), shopping_list, problem, solution, NOW)
+
+
+def use(group: OrderGroup, code: str) -> CouponUse:
+    return CouponUse(group, CouponCode(code))
+
+
+def applied(code: str, discount: str) -> AppliedCoupon:
+    return AppliedCoupon(CouponCode(code), Money.of(discount))
+
+
+def test_a_percent_coupon_is_limited_by_its_cap() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "SSD 4TB", 1, "ssd-4tb")],
+        [an_offer("kabum-ssd", "ssd-4tb", KABUM, card("2000.00"))],
+        shipping((KABUM, "0.00")),
+        [a_coupon("TATU10", KABUM, percent_off("10", cap="100.00"))],
+    )
+    solution = solved(problem)
+
+    assert solution.coupon_uses == (use(KABUM, "TATU10"),)
+    assert plan_of(problem, solution).pay_now == Money.of("1900.00")
+
+
+def test_a_coupon_whose_minimum_is_not_met_is_not_used() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "SSD 4TB", 1, "ssd-4tb")],
+        [an_offer("kabum-ssd", "ssd-4tb", KABUM, card("1400.00"))],
+        shipping((KABUM, "0.00")),
+        [
+            a_coupon(
+                "TATU10",
+                KABUM,
+                percent_off("10", cap="100.00"),
+                minimum=minimum_of("1500.00", CouponMinimumBase.ELIGIBLE_ITEMS),
+            )
+        ],
+    )
+    solution = solved(problem)
+
+    assert solution.coupon_uses == ()
+    assert plan_of(problem, solution).pay_now == Money.of("1400.00")
+
+
+def test_the_better_of_two_non_stackable_coupons_is_used() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "SSD 4TB", 1, "ssd-4tb")],
+        [an_offer("kabum-ssd", "ssd-4tb", KABUM, card("2000.00"))],
+        shipping((KABUM, "0.00")),
+        [
+            a_coupon("TATU10", KABUM, percent_off("10", cap="150.00")),
+            a_coupon("DESCONTO100", KABUM, amount_off("100.00"), stackable=False),
+        ],
+    )
+    solution = solved(problem)
+
+    assert solution.coupon_uses == (use(KABUM, "TATU10"),)
+    assert plan_of(problem, solution).pay_now == Money.of("1850.00")
+
+
+def test_a_fixed_coupon_above_the_eligible_subtotal_gives_only_the_eligible_subtotal() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "SSD", 1, "ssd"), a_line(2, "Cabo", 1, "cabo")],
+        [
+            an_offer("kabum-ssd", "ssd", KABUM, card("500.00")),
+            an_offer("kabum-cabo", "cabo", KABUM, card("150.00")),
+        ],
+        shipping((KABUM, "0.00")),
+        [a_coupon("CABO200", KABUM, amount_off("200.00"), eligible=("cabo",))],
+    )
+    solution = solved(problem)
+    plan = plan_of(problem, solution)
+
+    assert solution.coupon_uses == (use(KABUM, "CABO200"),)
+    assert plan.source_orders[0].coupons == (applied("CABO200", "150.00"),)
+    assert plan.pay_now == Money.of("500.00")
+
+
+def test_two_stackable_coupons_are_both_used() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "SSD 2TB", 1, "ssd-2tb")],
+        [an_offer("kabum-ssd", "ssd-2tb", KABUM, card("1000.00"))],
+        shipping((KABUM, "0.00")),
+        [
+            a_coupon("CLUBE50", KABUM, amount_off("50.00"), stackable=True),
+            a_coupon("APP30", KABUM, amount_off("30.00"), stackable=True),
+        ],
+    )
+    solution = solved(problem)
+
+    assert solution.coupon_uses == (use(KABUM, "APP30"), use(KABUM, "CLUBE50"))
+    assert plan_of(problem, solution).pay_now == Money.of("920.00")
+
+
+def test_a_coupon_moves_an_item_to_another_source() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "SSD 2TB", 1, "ssd-2tb")],
+        [
+            an_offer("kabum-ssd", "ssd-2tb", KABUM, card("1000.00")),
+            an_offer("pichau-ssd", "ssd-2tb", PICHAU, card("950.00")),
+        ],
+        shipping((KABUM, "0.00"), (PICHAU, "0.00")),
+        [a_coupon("KABUM100", KABUM, amount_off("100.00"))],
+    )
+    solution = solved(problem)
+
+    assert solution.allocations == (allocation(1, "kabum-ssd", 1),)
+    assert solution.coupon_uses == (use(KABUM, "KABUM100"),)
+    assert plan_of(problem, solution).pay_now == Money.of("900.00")
+
+
+def test_a_coupon_minimum_on_the_whole_order_drives_grouping() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "SSD", 1, "ssd"), a_line(2, "Memória", 1, "ram")],
+        [
+            an_offer("kabum-ssd", "ssd", KABUM, card("800.00")),
+            an_offer("kabum-ram", "ram", KABUM, card("800.00")),
+            an_offer("pichau-ssd", "ssd", PICHAU, card("750.00")),
+            an_offer("pichau-ram", "ram", PICHAU, card("750.00")),
+        ],
+        shipping((KABUM, "0.00"), (PICHAU, "0.00")),
+        [
+            a_coupon(
+                "KABUM200",
+                KABUM,
+                amount_off("200.00"),
+                minimum=minimum_of("1500.00", CouponMinimumBase.WHOLE_ORDER),
+                eligible=("ssd",),
+            )
+        ],
+    )
+    solution = solved(problem)
+
+    assert solution.allocations == (allocation(1, "kabum-ssd", 1), allocation(2, "kabum-ram", 1))
+    assert solution.coupon_uses == (use(KABUM, "KABUM200"),)
+    assert plan_of(problem, solution).pay_now == Money.of("1400.00")
+
+
+def two_mercado_livre_sellers_with(meli50_multi_use: bool) -> PlanProblem:
+    return built_with_coupons(
+        [a_line(1, "SSD", 1, "ssd"), a_line(2, "Memória", 1, "ram")],
+        [
+            an_offer("meli-a-ssd", "ssd", MELI_SELLER_A, card("500.00")),
+            an_offer("meli-b-ram", "ram", MELI_SELLER_B, card("300.00")),
+        ],
+        shipping((MELI_SELLER_A, "0.00"), (MELI_SELLER_B, "0.00")),
+        [
+            a_coupon("MELI50", MELI_SELLER_A, amount_off("50.00"), multi_use=meli50_multi_use),
+            a_coupon("MELI50", MELI_SELLER_B, amount_off("50.00"), multi_use=meli50_multi_use),
+        ],
+    )
+
+
+def test_a_single_use_code_is_used_on_one_order_of_the_plan() -> None:
+    problem = two_mercado_livre_sellers_with(meli50_multi_use=False)
+    solution = solved(problem)
+
+    assert len(solution.coupon_uses) == 1
+    assert solution.coupon_uses[0].code == CouponCode("MELI50")
+    assert plan_of(problem, solution).pay_now == Money.of("750.00")
+
+
+def test_a_multi_use_code_is_used_on_every_order_of_the_plan() -> None:
+    problem = two_mercado_livre_sellers_with(meli50_multi_use=True)
+    solution = solved(problem)
+
+    assert solution.coupon_uses == (use(MELI_SELLER_A, "MELI50"), use(MELI_SELLER_B, "MELI50"))
+    assert plan_of(problem, solution).pay_now == Money.of("700.00")
+
+
+def test_a_coupon_on_the_card_price_is_subtracted_from_the_pix_price() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "SSD 2TB", 1, "ssd-2tb")],
+        [an_offer("kabum-ssd", "ssd-2tb", KABUM, pix_and_card("900.00", "1000.00"))],
+        shipping((KABUM, "0.00")),
+        [a_coupon("TATU10", KABUM, percent_off("10"))],
+        coupon_price_bases=(CouponPriceBaseRule("Kabum", CouponPriceBase.CARD_PRICE),),
+    )
+    solution = solved(problem)
+    plan = plan_of(problem, solution)
+
+    assert solution.allocations == (allocation(1, "kabum-ssd", 1, PaymentMethod.PIX),)
+    assert solution.coupon_uses == (use(KABUM, "TATU10"),)
+    assert plan.source_orders[0].coupons == (applied("TATU10", "100.00"),)
+    assert plan.pay_now == Money.of("800.00")
+
+
+def test_stacked_coupons_never_take_an_order_below_zero() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "Cabo", 1, "cabo")],
+        [an_offer("kabum-cabo", "cabo", KABUM, card("200.00"))],
+        shipping((KABUM, "20.00")),
+        [
+            a_coupon("APP150", KABUM, amount_off("150.00"), stackable=True),
+            a_coupon("CLUBE150", KABUM, amount_off("150.00"), stackable=True),
+        ],
+    )
+    solution = solved(problem)
+    order = plan_of(problem, solution).source_orders[0]
+
+    assert solution.coupon_uses == (use(KABUM, "APP150"), use(KABUM, "CLUBE150"))
+    assert order.coupons == (applied("APP150", "150.00"), applied("CLUBE150", "50.00"))
+    assert order.total == Money.of("20.00")
+
+
+def test_paying_by_card_wins_when_only_the_card_price_meets_the_coupon_minimum() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "SSD 2TB", 1, "ssd-2tb")],
+        [an_offer("kabum-ssd", "ssd-2tb", KABUM, pix_and_card("950.00", "1000.00"))],
+        shipping((KABUM, "0.00")),
+        [
+            a_coupon(
+                "KABUM100",
+                KABUM,
+                amount_off("100.00"),
+                minimum=minimum_of("1000.00", CouponMinimumBase.ELIGIBLE_ITEMS),
+            )
+        ],
+    )
+    solution = solved(problem)
+
+    assert solution.allocations == (allocation(1, "kabum-ssd", 1),)
+    assert solution.coupon_uses == (use(KABUM, "KABUM100"),)
+    assert plan_of(problem, solution).pay_now == Money.of("900.00")
+
+
+def test_a_problem_without_coupons_uses_none() -> None:
+    problem = built(
+        [a_line(1, "Cabo", 1, "cabo")],
+        [an_offer("kabum-cabo", "cabo", KABUM, card("20.00"))],
+        shipping((KABUM, "15.00")),
+    )
+
+    assert solved(problem).coupon_uses == ()

@@ -1,14 +1,17 @@
+from collections import defaultdict
 from datetime import timedelta
 
 import highspy
 
 from cava.core.planning.application.ports.plan_solver import NoFeasiblePlan, SolverFailure, SolverGaveUp
+from cava.core.planning.domain.coupon import AmountOff, Coupon, CouponCode, CouponMinimumBase, PercentOff
 from cava.core.planning.domain.offer import Offer, OfferId
-from cava.core.planning.domain.plan_problem import Allocation, PlanProblem, PlanSolution
+from cava.core.planning.domain.plan_problem import Allocation, CouponUse, PlanProblem, PlanSolution
 from cava.core.planning.domain.values import OrderGroup, PaymentMethod, Quantity
 from cava.core.shared_kernel.result import Err, Ok, Result
 
 type AllocationKey = tuple[int, OfferId, PaymentMethod]
+type CouponKey = tuple[OrderGroup, CouponCode]
 
 # Prices are integral centavos, so an absolute gap below one centavo makes the optimum exact to the centavo.
 _MIP_ABSOLUTE_GAP = 0.005
@@ -16,9 +19,11 @@ _FEASIBLE_SOLUTION_STATUS = 2
 
 
 class HighsPlanSolver:
-    """Exact MILP over the valid (line, offer, payment method) pairs of §8, paying each placed order with one method.
+    """Exact MILP over the valid (line, offer, payment method) pairs of §8, paying each placed order with one method
+    and choosing the coupons of each placed order.
 
-    Prices become floats only here; the domain recomputes every total in Decimal from the allocations.
+    Prices become floats only here; the domain recomputes every total and every coupon discount in Decimal from the
+    allocations and the coupon uses.
     """
 
     def solve(self, problem: PlanProblem, time_limit: timedelta) -> Result[PlanSolution, SolverFailure]:
@@ -81,8 +86,106 @@ class HighsPlanSolver:
                         <= capacities[offer.offer_id] * payment_method_chosen[(offer.order_group, method)]
                     )
 
+        coupon_used = _add_coupon_constraints(highs, problem, units_bought, order_placed, capacities)
+
         highs.minimize()
-        return _solution_of(highs, units_bought)
+        return _solution_of(highs, units_bought, coupon_used)
+
+
+def _add_coupon_constraints(
+    highs: highspy.Highs,
+    problem: PlanProblem,
+    units_bought: dict[AllocationKey, highspy.highs_var],
+    order_placed: dict[OrderGroup, highspy.highs_var],
+    capacities: dict[OfferId, int],
+) -> dict[CouponKey, highspy.highs_var]:
+    """Adds z[k] (coupon k is used) and d[k] (its discount, rewarded in the objective) for every usable coupon.
+
+    d[k] is continuous: it only steers the choice, and the domain recomputes the exact half-up discount.
+    """
+    offers_by_id = {offer.offer_id: offer for offer in problem.offers}
+    coupon_used: dict[CouponKey, highspy.highs_var] = {}
+    coupon_discount: dict[CouponKey, highspy.highs_var] = {}
+    discount_bounds: dict[CouponKey, float] = {}
+    for coupon in problem.coupons:
+        key = (coupon.order_group, coupon.code)
+        discount_bounds[key] = _discount_bound_of(coupon, problem, capacities)
+        coupon_used[key] = highs.addBinary(obj=0.0)
+        coupon_discount[key] = highs.addVariable(lb=0.0, ub=discount_bounds[key], obj=-1.0)
+
+    for coupon in problem.coupons:
+        key = (coupon.order_group, coupon.code)
+        used, discount = coupon_used[key], coupon_discount[key]
+        eligible_base = [
+            float(problem.coupon_base_price_for(offer, method).amount) * variable
+            for (_, offer_id, method), variable in units_bought.items()
+            if (offer := offers_by_id[offer_id]).order_group == coupon.order_group and coupon.covers(offer.product_id)
+        ]
+        order_base = [
+            float(problem.coupon_base_price_for(offer, method).amount) * variable
+            for (_, offer_id, method), variable in units_bought.items()
+            if (offer := offers_by_id[offer_id]).order_group == coupon.order_group
+        ]
+        # c6 (BR-BP-9): a coupon is used only on its own placed order and only when its minimum is met.
+        highs.addConstr(used <= order_placed[coupon.order_group])
+        if coupon.minimum is not None:
+            minimum_base = eligible_base if coupon.minimum.base is CouponMinimumBase.ELIGIBLE_ITEMS else order_base
+            highs.addConstr(highs.qsum(minimum_base) >= float(coupon.minimum.amount.amount) * used)
+        # c7 (BR-BP-10): a percent coupon gives at most its rate of the eligible subtotal and its cap; a fixed one at
+        # most its face value and the eligible subtotal.
+        match coupon.discount:
+            case PercentOff(percent=percent):
+                highs.addConstr(discount <= float(percent / 100) * highs.qsum(eligible_base))
+                highs.addConstr(discount <= discount_bounds[key] * used)
+            case AmountOff(amount=amount):
+                highs.addConstr(discount <= float(amount.amount) * used)
+                highs.addConstr(discount <= highs.qsum(eligible_base))
+
+    coupons_by_group: defaultdict[OrderGroup, list[Coupon]] = defaultdict(list)
+    for coupon in problem.coupons:
+        coupons_by_group[coupon.order_group].append(coupon)
+    for group, group_coupons in coupons_by_group.items():
+        paid = [
+            float(offers_by_id[offer_id].unit_prices[method].amount) * variable
+            for (_, offer_id, method), variable in units_bought.items()
+            if offers_by_id[offer_id].order_group == group
+        ]
+        # No order goes negative (BR-BP-10): coupons never discount more than the items paid.
+        highs.addConstr(
+            highs.qsum([coupon_discount[(group, coupon.code)] for coupon in group_coupons]) <= highs.qsum(paid)
+        )
+        # c8 (BR-BP-11): at most one non-stackable coupon per order.
+        non_stackable = [coupon_used[(group, coupon.code)] for coupon in group_coupons if not coupon.is_stackable]
+        if len(non_stackable) >= 2:
+            highs.addConstr(highs.qsum(non_stackable) <= 1)
+
+    coupons_by_usage_key: defaultdict[tuple[str, CouponCode], list[Coupon]] = defaultdict(list)
+    for coupon in problem.coupons:
+        coupons_by_usage_key[coupon.usage_key].append(coupon)
+    for same_code_coupons in coupons_by_usage_key.values():
+        # BR-DSC-9: a single-use code is used on at most one order of the plan.
+        if len(same_code_coupons) >= 2 and not same_code_coupons[0].multi_use:
+            highs.addConstr(
+                highs.qsum([coupon_used[(coupon.order_group, coupon.code)] for coupon in same_code_coupons]) <= 1
+            )
+    return coupon_used
+
+
+def _discount_bound_of(coupon: Coupon, problem: PlanProblem, capacities: dict[OfferId, int]) -> float:
+    """The cap or face value; an uncapped percent coupon is bounded by its rate of the largest eligible base."""
+    match coupon.discount:
+        case AmountOff(amount=amount):
+            return float(amount.amount)
+        case PercentOff(cap=cap) if cap is not None:
+            return float(cap.amount)
+        case PercentOff(percent=percent):
+            largest_eligible_base = sum(
+                max(float(problem.coupon_base_price_for(offer, method).amount) for method in offer.unit_prices)
+                * capacities[offer.offer_id]
+                for offer in problem.offers
+                if offer.order_group == coupon.order_group and coupon.covers(offer.product_id)
+            )
+            return float(percent / 100) * largest_eligible_base
 
 
 def _capacity_of(offer: Offer, problem: PlanProblem) -> int:
@@ -93,18 +196,32 @@ def _capacity_of(offer: Offer, problem: PlanProblem) -> int:
 
 
 def _solution_of(
-    highs: highspy.Highs, units_bought: dict[AllocationKey, highspy.highs_var]
+    highs: highspy.Highs,
+    units_bought: dict[AllocationKey, highspy.highs_var],
+    coupon_used: dict[CouponKey, highspy.highs_var],
 ) -> Result[PlanSolution, SolverFailure]:
     status = highs.getModelStatus()
     if status == highspy.HighsModelStatus.kOptimal:
-        return Ok(PlanSolution(_allocations_of(highs, units_bought), proven_optimal=True))
+        return Ok(
+            PlanSolution(
+                _allocations_of(highs, units_bought),
+                proven_optimal=True,
+                coupon_uses=_coupon_uses_of(highs, coupon_used),
+            )
+        )
     if status in (highspy.HighsModelStatus.kInfeasible, highspy.HighsModelStatus.kUnboundedOrInfeasible):
         return Err(NoFeasiblePlan())
     if (
         status == highspy.HighsModelStatus.kTimeLimit
         and highs.getInfo().primal_solution_status == _FEASIBLE_SOLUTION_STATUS
     ):
-        return Ok(PlanSolution(_allocations_of(highs, units_bought), proven_optimal=False))
+        return Ok(
+            PlanSolution(
+                _allocations_of(highs, units_bought),
+                proven_optimal=False,
+                coupon_uses=_coupon_uses_of(highs, coupon_used),
+            )
+        )
     return Err(SolverGaveUp(highs.modelStatusToString(status)))
 
 
@@ -121,3 +238,8 @@ def _allocations_of(
             allocations, key=lambda allocation: (allocation.line_number, allocation.offer_id, allocation.payment_method)
         )
     )
+
+
+def _coupon_uses_of(highs: highspy.Highs, coupon_used: dict[CouponKey, highspy.highs_var]) -> tuple[CouponUse, ...]:
+    uses = [CouponUse(group, code) for (group, code), variable in coupon_used.items() if highs.val(variable) > 0.5]
+    return tuple(sorted(uses, key=lambda use: (use.order_group.sort_key, use.code.value)))
