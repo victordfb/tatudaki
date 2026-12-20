@@ -45,7 +45,20 @@ class AmountOff:
             raise ValueError(f"a fixed coupon amount must be positive, got {self.amount}")
 
 
-type CouponDiscount = PercentOff | AmountOff
+@dataclass(frozen=True, slots=True)
+class FreeShipping:
+    """Waives the shipping of the order it is used on (BR-BP-12); it never discounts items."""
+
+
+type CouponDiscount = PercentOff | AmountOff | FreeShipping
+
+
+class CouponVerification(StrEnum):
+    """Whether a coupon worked recently (BR-DSC-5); how a coupon gets its state belongs to Discounts (#26, #33)."""
+
+    VERIFIED = "verified"
+    UNVERIFIED = "unverified"
+    FAILED = "failed"
 
 
 class CouponMinimumBase(StrEnum):
@@ -96,6 +109,8 @@ class Coupon:
     stackable: bool | None = None  # None: unknown, treated as non-stackable (BR-DSC-6)
     multi_use: bool = False  # False: the code is used at most once per plan (BR-DSC-9)
     expires_at: datetime | None = None  # None: no known expiry
+    verification: CouponVerification = CouponVerification.UNVERIFIED  # unknown: never counted in the primary total
+    eligibility_known: bool = True  # False: e.g. category-limited; eligible_products is then a best guess (BR-DSC-2)
 
     def __post_init__(self) -> None:
         if self.eligible_products is not None:
@@ -107,7 +122,24 @@ class Coupon:
 
     @property
     def is_stackable(self) -> bool:
+        """Unknown stacking: a discount coupon is non-stackable (BR-DSC-6); a free-shipping coupon combines with a
+        discount coupon (BR-BP-12)."""
+        if self.is_free_shipping:
+            return self.stackable is not False
         return self.stackable is True
+
+    @property
+    def is_free_shipping(self) -> bool:
+        return isinstance(self.discount, FreeShipping)
+
+    @property
+    def is_failed(self) -> bool:
+        return self.verification is CouponVerification.FAILED
+
+    @property
+    def is_verified(self) -> bool:
+        """Counts in the primary total: verified, with known eligibility (BR-DSC-2, BR-DSC-5)."""
+        return self.verification is CouponVerification.VERIFIED and self.eligibility_known
 
     @property
     def usage_key(self) -> tuple[str, CouponCode]:
@@ -121,6 +153,8 @@ class Coupon:
                 return cap
             case AmountOff(amount=amount):
                 return amount
+            case FreeShipping():
+                return Money.zero()
 
     def is_expired_at(self, instant: datetime) -> bool:
         """Expiry is inclusive: a coupon expiring at 23:59 is still valid at 23:59."""
@@ -139,6 +173,15 @@ class Coupon:
             case CouponMinimumBase.WHOLE_ORDER:
                 return order_subtotal >= self.minimum.amount
 
+    def waives_shipping_for(self, eligible_subtotal: Money, order_subtotal: Money) -> bool:
+        """A free-shipping coupon waives shipping when the order holds an eligible item and meets its minimum, both
+        subtotals at the coupon base price before discounts (BR-BP-12, BR-DSC-8)."""
+        return (
+            self.is_free_shipping
+            and eligible_subtotal.is_positive()
+            and self.minimum_met_by(eligible_subtotal, order_subtotal)
+        )
+
     def discount_on(self, eligible_subtotal: Money) -> Money:
         """The discount on an eligible subtotal, half-up to the centavo, ignoring the minimum (BR-BP-10, BR-DSC-15)."""
         match self.discount:
@@ -147,3 +190,5 @@ class Coupon:
                 return discount if cap is None else min(discount, cap)
             case AmountOff(amount):
                 return min(amount, eligible_subtotal)
+            case FreeShipping():
+                return Money.zero()

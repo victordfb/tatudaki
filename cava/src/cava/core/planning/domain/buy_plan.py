@@ -2,6 +2,7 @@ import uuid
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Literal
 
 from cava.core.planning.domain.coupon import Coupon, CouponCode
 from cava.core.planning.domain.offer import Offer, OfferId
@@ -47,14 +48,31 @@ class AppliedCoupon:
 
 
 @dataclass(frozen=True, slots=True)
+class CouponOutcome:
+    """An order's charged shipping and coupons under one set of coupons; the optimistic total uses it (BR-BP-13)."""
+
+    shipping: Money
+    coupons: tuple[AppliedCoupon, ...] = ()
+    free_shipping_coupon: CouponCode | None = None
+
+    @property
+    def discount(self) -> Money:
+        return Money.total(coupon.discount for coupon in self.coupons)
+
+
+@dataclass(frozen=True, slots=True)
 class SourceOrder:
-    """One placed order per order group, paid with one payment method; shipping charged once; coupons never take the
-    order below zero (BR-BP-6, BR-BP-7, BR-BP-10)."""
+    """One placed order per order group, paid with one payment method; shipping charged once and waived by the
+    free-shipping threshold or a free-shipping coupon; coupons never take the order below zero; its totals count
+    verified coupons only, and the optimistic outcome shows the order if its unverified coupons also work (BR-BP-6,
+    BR-BP-7, BR-BP-10, BR-BP-12, BR-BP-13)."""
 
     order_group: OrderGroup
     items: tuple[PlannedItem, ...]
     shipping: Money
     coupons: tuple[AppliedCoupon, ...] = ()
+    free_shipping_coupon: CouponCode | None = None  # set only when it waives a positive fee (BR-BP-12)
+    optimistic_outcome: CouponOutcome | None = None  # None: unverified coupons change nothing on this order
 
     def __post_init__(self) -> None:
         if not self.items:
@@ -65,17 +83,25 @@ class SourceOrder:
                 f"the order at {self.order_group.display_name} mixes payment methods "
                 f"{sorted(method.value for method in methods)} (BR-BP-7)"
             )
-        seen_codes: set[CouponCode] = set()
-        for coupon in self.coupons:
-            if coupon.code in seen_codes:
-                raise ValueError(
-                    f"the order at {self.order_group.display_name} applies coupon {coupon.code.value} twice"
-                )
-            seen_codes.add(coupon.code)
-        if self.discount > self.subtotal:
+        _check_coupons(
+            self.order_group, self.coupons, self.free_shipping_coupon, self.shipping, self.subtotal, "primary"
+        )
+        if self.optimistic_outcome is None:
+            return
+        _check_coupons(
+            self.order_group,
+            self.optimistic_outcome.coupons,
+            self.optimistic_outcome.free_shipping_coupon,
+            self.optimistic_outcome.shipping,
+            self.subtotal,
+            "optimistic",
+        )
+        if self.optimistic_total > self.total:
             raise ValueError(
-                f"the coupons of the order at {self.order_group.display_name} exceed its subtotal (BR-BP-10)"
+                f"the optimistic total of the order at {self.order_group.display_name} exceeds its total (BR-BP-13)"
             )
+        if self.optimistic_outcome == CouponOutcome(self.shipping, self.coupons, self.free_shipping_coupon):
+            object.__setattr__(self, "optimistic_outcome", None)
 
     @property
     def payment_method(self) -> PaymentMethod:
@@ -93,6 +119,51 @@ class SourceOrder:
     def total(self) -> Money:
         return self.subtotal + self.shipping - self.discount
 
+    @property
+    def optimistic(self) -> CouponOutcome:
+        if self.optimistic_outcome is not None:
+            return self.optimistic_outcome
+        return CouponOutcome(self.shipping, self.coupons, self.free_shipping_coupon)
+
+    @property
+    def optimistic_total(self) -> Money:
+        return self.subtotal + self.optimistic.shipping - self.optimistic.discount
+
+
+def _check_coupons(
+    order_group: OrderGroup,
+    coupons: tuple[AppliedCoupon, ...],
+    free_shipping_coupon: CouponCode | None,
+    shipping: Money,
+    subtotal: Money,
+    which: Literal["primary", "optimistic"],
+) -> None:
+    """The invariants shared by an order's primary figures and its optimistic outcome (BR-BP-10, BR-BP-12)."""
+    optimistic = which == "optimistic"
+    group_name = order_group.display_name
+    seen_codes: set[CouponCode] = set()
+    codes = [coupon.code for coupon in coupons] + ([] if free_shipping_coupon is None else [free_shipping_coupon])
+    for code in codes:
+        if code in seen_codes:
+            raise ValueError(
+                f"the optimistic coupons of the order at {group_name} apply coupon {code.value} twice"
+                if optimistic
+                else f"the order at {group_name} applies coupon {code.value} twice"
+            )
+        seen_codes.add(code)
+    if free_shipping_coupon is not None and shipping.is_positive():
+        subject = f"the optimistic outcome of the order at {group_name}" if optimistic else f"the order at {group_name}"
+        raise ValueError(
+            f"{subject} uses free-shipping coupon {free_shipping_coupon.value} "
+            f"but charges shipping {shipping} (BR-BP-12)"
+        )
+    if Money.total(coupon.discount for coupon in coupons) > subtotal:
+        raise ValueError(
+            f"the optimistic coupons of the order at {group_name} exceed its subtotal (BR-BP-10)"
+            if optimistic
+            else f"the coupons of the order at {group_name} exceed its subtotal (BR-BP-10)"
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class BuyPlan:
@@ -109,6 +180,12 @@ class BuyPlan:
     def pay_now(self) -> Money:
         """What leaves the account at checkout: items plus shipping minus coupon discounts (BR-BP-15)."""
         return Money.total(order.total for order in self.source_orders)
+
+    @property
+    def optimistic_pay_now(self) -> Money:
+        """What would leave the account if the unverified coupons also work (BR-BP-13); for information, never the
+        plan's cost."""
+        return Money.total(order.optimistic_total for order in self.source_orders)
 
     @classmethod
     def from_solution(
@@ -172,26 +249,51 @@ class BuyPlan:
             if len(methods) > 1:
                 raise ValueError(f"the solution pays the order at {group.display_name} with {methods} (BR-BP-7)")
         coupons_by_group = _checked_coupons_by_group(problem, solution.coupon_uses, items_by_group)
-
-        source_orders = tuple(
-            SourceOrder(
-                order_group=group,
-                items=tuple(
-                    sorted(
-                        items_by_group[group],
-                        key=lambda item: (item.line_number, item.offer_id, item.payment_method.value),
+        for group, group_coupons in coupons_by_group.items():
+            for coupon in group_coupons:
+                if not coupon.is_verified:
+                    raise ValueError(
+                        f"the solution counts unverified coupon {coupon.code.value} at {group.display_name} "
+                        "in the primary total (BR-BP-13)"
                     )
-                ),
-                shipping=problem.shipping_for(group, Money.total(item.subtotal for item in items_by_group[group])),
-                coupons=_applied_coupons(problem, coupons_by_group.get(group, []), items_by_group[group], offers_by_id),
-            )
-            for group in sorted(items_by_group, key=lambda group: group.sort_key)
+        optimistic_coupons_by_group = (
+            coupons_by_group
+            if solution.optimistic_coupon_uses is None
+            else _checked_coupons_by_group(problem, solution.optimistic_coupon_uses, items_by_group)
         )
+
+        source_orders: list[SourceOrder] = []
+        for group in sorted(items_by_group, key=lambda group: group.sort_key):
+            items = sorted(
+                items_by_group[group], key=lambda item: (item.line_number, item.offer_id, item.payment_method.value)
+            )
+            subtotal = Money.total(item.subtotal for item in items)
+            shipping_before_coupons = problem.shipping_for(group, subtotal)
+            primary = _coupon_outcome(
+                problem, coupons_by_group.get(group, []), items, offers_by_id, shipping_before_coupons
+            )
+            optimistic = _coupon_outcome(
+                problem, optimistic_coupons_by_group.get(group, []), items, offers_by_id, shipping_before_coupons
+            )
+            # Only a time-limited optimistic solve can do worse; the optimistic total is never above the primary one.
+            optimistic_is_worse = (
+                subtotal + optimistic.shipping - optimistic.discount > subtotal + primary.shipping - primary.discount
+            )
+            source_orders.append(
+                SourceOrder(
+                    group,
+                    tuple(items),
+                    primary.shipping,
+                    primary.coupons,
+                    primary.free_shipping_coupon,
+                    None if optimistic_is_worse else optimistic,
+                )
+            )
         return cls(
             buy_plan_id=buy_plan_id,
             shopping_list_id=shopping_list.shopping_list_id,
             created_at=created_at,
-            source_orders=source_orders,
+            source_orders=tuple(source_orders),
         )
 
 
@@ -225,6 +327,42 @@ def _checked_coupons_by_group(
                 f"the solution uses single-use coupon {code.value} at {source} {len(uses)} times (BR-DSC-9)"
             )
     return coupons_by_group
+
+
+def _coupon_outcome(
+    problem: PlanProblem,
+    coupons: list[Coupon],
+    items: list[PlannedItem],
+    offers_by_id: dict[OfferId, Offer],
+    shipping_before_coupons: Money,
+) -> CouponOutcome:
+    """The charged shipping and exact discounts of one order under one coupon choice; a free-shipping coupon is kept
+    only when it waives a positive fee (BR-BP-12)."""
+    applied = _applied_coupons(
+        problem, [coupon for coupon in coupons if not coupon.is_free_shipping], items, offers_by_id
+    )
+    free_shipping = [coupon for coupon in coupons if coupon.is_free_shipping]
+    if not free_shipping:
+        return CouponOutcome(shipping_before_coupons, applied)
+    if len(free_shipping) > 1:
+        codes = sorted(coupon.code.value for coupon in free_shipping)
+        raise ValueError(
+            f"the solution uses free-shipping coupons {codes} at {free_shipping[0].order_group.display_name}; "
+            "one order uses one (BR-BP-12)"
+        )
+    coupon = free_shipping[0]
+    order_base_subtotal = Money.total(_coupon_base_subtotal(problem, item, offers_by_id) for item in items)
+    eligible_subtotal = Money.total(
+        _coupon_base_subtotal(problem, item, offers_by_id) for item in items if coupon.covers(item.product_id)
+    )
+    if not coupon.waives_shipping_for(eligible_subtotal, order_base_subtotal):
+        raise ValueError(
+            f"free-shipping coupon {coupon.code.value} at {coupon.order_group.display_name} misses its minimum "
+            "or has no eligible item (BR-BP-12)"
+        )
+    if shipping_before_coupons.is_positive():
+        return CouponOutcome(Money.zero(), applied, coupon.code)
+    return CouponOutcome(shipping_before_coupons, applied)
 
 
 def _applied_coupons(

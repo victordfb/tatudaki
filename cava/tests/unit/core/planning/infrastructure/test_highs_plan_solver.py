@@ -14,6 +14,7 @@ from cava.core.planning.domain.coupon import (
     CouponMinimumBase,
     CouponPriceBase,
     CouponPriceBaseRule,
+    CouponVerification,
     PercentOff,
 )
 from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
@@ -280,6 +281,7 @@ def a_coupon(
     eligible: tuple[str, ...] | None = None,
     stackable: bool | None = None,
     multi_use: bool = False,
+    verification: CouponVerification = CouponVerification.VERIFIED,
 ) -> Coupon:
     return Coupon(
         code=CouponCode(code),
@@ -289,6 +291,7 @@ def a_coupon(
         eligible_products=None if eligible is None else frozenset(ProductId(product) for product in eligible),
         stackable=stackable,
         multi_use=multi_use,
+        verification=verification,
     )
 
 

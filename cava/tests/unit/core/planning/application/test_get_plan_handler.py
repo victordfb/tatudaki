@@ -6,7 +6,7 @@ import pytest
 from cava.core.planning.application.handlers.get_plan_handler import GetPlanHandler
 from cava.core.planning.application.queries.get_plan import AppliedCouponView, GetPlan, PlannedItemView, PlanNotFound
 from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId
-from cava.core.planning.domain.coupon import AmountOff, Coupon, CouponCode
+from cava.core.planning.domain.coupon import AmountOff, Coupon, CouponCode, CouponVerification
 from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
 from cava.core.planning.domain.plan_problem import Allocation, CouponUse, PlanProblem, PlanSolution
 from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId
@@ -116,7 +116,9 @@ def test_the_view_carries_orders_items_and_totals(saved_plan: tuple[GetPlanHandl
 
 
 def test_the_view_carries_the_applied_coupons_and_the_discount_of_each_order() -> None:
-    handler, plan = a_saved_plan(Coupon(CouponCode("tatu60"), KABUM, AmountOff(Money.of("60.00"))))
+    handler, plan = a_saved_plan(
+        Coupon(CouponCode("tatu60"), KABUM, AmountOff(Money.of("60.00")), verification=CouponVerification.VERIFIED)
+    )
 
     result = handler.handle(GetPlan(plan.buy_plan_id.value))
 

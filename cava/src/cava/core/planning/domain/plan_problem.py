@@ -38,8 +38,8 @@ class PlanProblem:
     coupons usable on them.
 
     Offers carry their resolved prices: source PIX rules are already applied (BR-DSC-10). Coupons are the usable ones
-    only: not expired at the planning instant and with an eligible candidate offer in their group. Shipping rules carry
-    their free-shipping thresholds.
+    only: not failed, not expired at the planning instant and with an eligible candidate offer in their group; verified
+    and unverified ones are both kept. Shipping rules carry their free-shipping thresholds.
     """
 
     lines: tuple[Line, ...]
@@ -95,6 +95,7 @@ class PlanProblem:
                 coupon
                 for coupon in all_coupons
                 if planned_at is not None
+                and not coupon.is_failed
                 and not coupon.is_expired_at(planned_at)
                 and any(
                     offer.order_group == coupon.order_group and coupon.covers(offer.product_id)
@@ -141,6 +142,10 @@ class PlanProblem:
 
     def coupons_for(self, order_group: OrderGroup) -> tuple[Coupon, ...]:
         return tuple(coupon for coupon in self.coupons if coupon.order_group == order_group)
+
+    def verified_coupons(self) -> tuple[Coupon, ...]:
+        """The coupons of the primary total (BR-BP-13)."""
+        return tuple(coupon for coupon in self.coupons if coupon.is_verified)
 
     def coupon(self, order_group: OrderGroup, code: CouponCode) -> Coupon:
         for candidate in self.coupons:
@@ -228,3 +233,4 @@ class PlanSolution:
     allocations: tuple[Allocation, ...]
     proven_optimal: bool
     coupon_uses: tuple[CouponUse, ...] = ()
+    optimistic_coupon_uses: tuple[CouponUse, ...] | None = None  # None: unverified coupons change nothing

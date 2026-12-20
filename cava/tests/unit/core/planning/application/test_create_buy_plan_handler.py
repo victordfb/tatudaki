@@ -17,7 +17,14 @@ from cava.core.planning.application.commands.create_buy_plan import (
 from cava.core.planning.application.handlers.create_buy_plan_handler import CreateBuyPlanHandler
 from cava.core.planning.application.ports.plan_solver import NoFeasiblePlan, SolverFailure, SolverGaveUp
 from cava.core.planning.domain.buy_plan import AppliedCoupon, BuyPlanId
-from cava.core.planning.domain.coupon import AmountOff, Coupon, CouponCode, CouponPriceBase, CouponPriceBaseRule
+from cava.core.planning.domain.coupon import (
+    AmountOff,
+    Coupon,
+    CouponCode,
+    CouponPriceBase,
+    CouponPriceBaseRule,
+    CouponVerification,
+)
 from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.plan_problem import Allocation, CouponUse, PlanProblem, PlanSolution
 from cava.core.planning.domain.shopping_list import ShoppingList, ShoppingListId
@@ -221,7 +228,13 @@ def test_source_pix_rules_from_the_catalog_price_the_plan() -> None:
 
 
 def a_fixed_coupon(code: str, group: OrderGroup, amount: str, expires_at: datetime | None = None) -> Coupon:
-    return Coupon(CouponCode(code), group, AmountOff(Money.of(amount)), expires_at=expires_at)
+    return Coupon(
+        CouponCode(code),
+        group,
+        AmountOff(Money.of(amount)),
+        expires_at=expires_at,
+        verification=CouponVerification.VERIFIED,
+    )
 
 
 def test_coupons_and_price_bases_of_the_candidate_groups_reach_the_problem() -> None:

@@ -3,7 +3,14 @@ from decimal import Decimal
 
 import pytest
 
-from cava.core.planning.domain.buy_plan import AppliedCoupon, BuyPlan, BuyPlanId, PlannedItem, SourceOrder
+from cava.core.planning.domain.buy_plan import (
+    AppliedCoupon,
+    BuyPlan,
+    BuyPlanId,
+    CouponOutcome,
+    PlannedItem,
+    SourceOrder,
+)
 from cava.core.planning.domain.coupon import (
     AmountOff,
     Coupon,
@@ -13,6 +20,8 @@ from cava.core.planning.domain.coupon import (
     CouponMinimumBase,
     CouponPriceBase,
     CouponPriceBaseRule,
+    CouponVerification,
+    FreeShipping,
     PercentOff,
 )
 from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
@@ -251,15 +260,20 @@ def a_coupon(
     eligible: tuple[str, ...] | None = None,
     stackable: bool | None = None,
     multi_use: bool = False,
+    minimum_base: CouponMinimumBase = CouponMinimumBase.ELIGIBLE_ITEMS,
+    verification: CouponVerification = CouponVerification.VERIFIED,
+    eligibility_known: bool = True,
 ) -> Coupon:
     return Coupon(
         CouponCode(code),
         group,
         discount,
-        minimum=None if minimum is None else CouponMinimum(Money.of(minimum), CouponMinimumBase.ELIGIBLE_ITEMS),
+        minimum=None if minimum is None else CouponMinimum(Money.of(minimum), minimum_base),
         eligible_products=None if eligible is None else frozenset(ProductId(product) for product in eligible),
         stackable=stackable,
         multi_use=multi_use,
+        verification=verification,
+        eligibility_known=eligibility_known,
     )
 
 
@@ -278,12 +292,13 @@ def a_coupon_problem(
     *,
     shipping: str = "0.00",
     price_bases: list[CouponPriceBaseRule] | None = None,
+    shipping_rules: list[ShippingRule] | None = None,
 ) -> PlanProblem:
     groups = {offer.order_group for offer in offers}
     result = PlanProblem.build(
         shopping_list.lines,
         offers,
-        [ShippingRule(group, Money.of(shipping)) for group in groups],
+        shipping_rules or [ShippingRule(group, Money.of(shipping)) for group in groups],
         coupons=coupons,
         coupon_price_bases=price_bases or [],
         planned_at=NOW,
@@ -297,9 +312,19 @@ def plan_with_coupons(
     problem: PlanProblem,
     allocations: list[Allocation],
     uses: list[tuple[OrderGroup, str]],
+    optimistic_uses: list[tuple[OrderGroup, str]] | None = None,
 ) -> BuyPlan:
-    solution = PlanSolution(tuple(allocations), True, tuple(CouponUse(group, CouponCode(code)) for group, code in uses))
+    solution = PlanSolution(
+        tuple(allocations),
+        True,
+        coupon_uses_of(uses),
+        None if optimistic_uses is None else coupon_uses_of(optimistic_uses),
+    )
     return BuyPlan.from_solution(BuyPlanId.new(), shopping_list, problem, solution, NOW)
+
+
+def coupon_uses_of(uses: list[tuple[OrderGroup, str]]) -> tuple[CouponUse, ...]:
+    return tuple(CouponUse(group, CouponCode(code)) for group, code in uses)
 
 
 def applied(code: str, discount: str) -> AppliedCoupon:
@@ -598,3 +623,267 @@ def test_a_solution_buying_more_than_a_line_needs_is_rejected(kabum_ssd_order: S
 
     with pytest.raises(ValueError, match="BR-BP-19"):
         plan_of(kabum_ssd_order, problem, allocate(1, "kabum-ssd-1tb", 2))
+
+
+TERABYTE = OrderGroup("Terabyte")
+TERABYTE_FEE_45 = ShippingRule(TERABYTE, Money.of("45.00"))
+
+
+@pytest.fixture
+def terabyte_ssd_order() -> ShoppingList:
+    return a_shopping_list(LineDraft("SSD 1TB", 1, ("ssd-1tb",), False, ()))
+
+
+def terabyte_ssd_at(card_price: str) -> Offer:
+    return an_offer("terabyte-ssd-1tb", "ssd-1tb", TERABYTE, {CARD: card_price})
+
+
+def fretegratis(
+    *, stackable: bool | None = True, verification: CouponVerification = CouponVerification.VERIFIED, code: str = ""
+) -> Coupon:
+    return a_coupon(
+        code or "FRETEGRATIS",
+        FreeShipping(),
+        TERABYTE,
+        minimum="1000.00",
+        minimum_base=CouponMinimumBase.WHOLE_ORDER,
+        stackable=stackable,
+        verification=verification,
+    )
+
+
+TERABYTE_SSD = [allocate(1, "terabyte-ssd-1tb", 1)]
+
+
+def test_a_free_shipping_coupon_waives_the_fee_and_stacks_with_a_percent_coupon(
+    terabyte_ssd_order: ShoppingList,
+) -> None:
+    tera5 = a_coupon("TERA5", percent_off("5", "200.00"), TERABYTE, stackable=False)
+    problem = a_coupon_problem(
+        terabyte_ssd_order, [terabyte_ssd_at("1600.00")], [fretegratis(), tera5], shipping_rules=[TERABYTE_FEE_45]
+    )
+
+    plan = plan_with_coupons(
+        terabyte_ssd_order, problem, TERABYTE_SSD, [(TERABYTE, "FRETEGRATIS"), (TERABYTE, "TERA5")]
+    )
+
+    order = plan.source_orders[0]
+    assert order.shipping == Money.zero()
+    assert order.free_shipping_coupon == CouponCode("FRETEGRATIS")
+    assert order.coupons == (applied("TERA5", "80.00"),)
+    assert order.total == Money.of("1520.00")
+    assert plan.pay_now == Money.of("1520.00")
+
+
+def test_a_solution_using_a_free_shipping_coupon_below_its_minimum_is_rejected(
+    terabyte_ssd_order: ShoppingList,
+) -> None:
+    problem = a_coupon_problem(
+        terabyte_ssd_order, [terabyte_ssd_at("900.00")], [fretegratis()], shipping_rules=[TERABYTE_FEE_45]
+    )
+
+    with pytest.raises(
+        ValueError, match="FRETEGRATIS at Terabyte misses its minimum or has no eligible item \\(BR-BP-12\\)"
+    ):
+        plan_with_coupons(terabyte_ssd_order, problem, TERABYTE_SSD, [(TERABYTE, "FRETEGRATIS")])
+
+
+def test_a_solution_using_two_free_shipping_coupons_on_one_order_is_rejected(terabyte_ssd_order: ShoppingList) -> None:
+    coupons = [fretegratis(), fretegratis(code="FRETE2")]
+    problem = a_coupon_problem(
+        terabyte_ssd_order, [terabyte_ssd_at("1600.00")], coupons, shipping_rules=[TERABYTE_FEE_45]
+    )
+
+    with pytest.raises(ValueError, match="\\['FRETE2', 'FRETEGRATIS'\\] at Terabyte; one order uses one"):
+        plan_with_coupons(terabyte_ssd_order, problem, TERABYTE_SSD, [(TERABYTE, "FRETEGRATIS"), (TERABYTE, "FRETE2")])
+
+
+def test_a_free_shipping_coupon_is_not_listed_when_the_threshold_already_waives_the_fee(
+    terabyte_ssd_order: ShoppingList,
+) -> None:
+    free_from_1000 = ShippingRule(TERABYTE, Money.of("45.00"), Money.of("1000.00"))
+    problem = a_coupon_problem(
+        terabyte_ssd_order, [terabyte_ssd_at("1600.00")], [fretegratis()], shipping_rules=[free_from_1000]
+    )
+
+    plan = plan_with_coupons(terabyte_ssd_order, problem, TERABYTE_SSD, [(TERABYTE, "FRETEGRATIS")])
+
+    assert plan.source_orders[0].shipping == Money.zero()
+    assert plan.source_orders[0].free_shipping_coupon is None
+    assert plan.pay_now == Money.of("1600.00")
+
+
+def test_a_free_shipping_coupon_on_a_group_without_a_fee_is_not_listed(terabyte_ssd_order: ShoppingList) -> None:
+    problem = a_coupon_problem(terabyte_ssd_order, [terabyte_ssd_at("1600.00")], [fretegratis()])
+
+    plan = plan_with_coupons(terabyte_ssd_order, problem, TERABYTE_SSD, [(TERABYTE, "FRETEGRATIS")])
+
+    assert plan.source_orders[0].free_shipping_coupon is None
+    assert plan.source_orders[0].shipping == Money.zero()
+
+
+def test_a_non_stackable_free_shipping_coupon_cannot_join_a_non_stackable_discount_coupon(
+    terabyte_ssd_order: ShoppingList,
+) -> None:
+    tera5 = a_coupon("TERA5", percent_off("5", "200.00"), TERABYTE, stackable=False)
+    problem = a_coupon_problem(
+        terabyte_ssd_order,
+        [terabyte_ssd_at("1600.00")],
+        [fretegratis(stackable=False), tera5],
+        shipping_rules=[TERABYTE_FEE_45],
+    )
+
+    with pytest.raises(ValueError, match="stacks \\['FRETEGRATIS', 'TERA5'\\] at Terabyte \\(BR-BP-11\\)"):
+        plan_with_coupons(terabyte_ssd_order, problem, TERABYTE_SSD, [(TERABYTE, "FRETEGRATIS"), (TERABYTE, "TERA5")])
+
+
+def test_a_solution_counting_an_unverified_coupon_in_the_primary_total_is_rejected(
+    kabum_ssd_order: ShoppingList,
+) -> None:
+    tatu10 = a_coupon("TATU10", amount_off("150.00"), verification=CouponVerification.UNVERIFIED)
+    problem = a_coupon_problem(kabum_ssd_order, [kabum_ssd_at("2000.00")], [tatu10])
+
+    with pytest.raises(ValueError, match="unverified coupon TATU10 at Kabum in the primary total \\(BR-BP-13\\)"):
+        plan_with_coupons(kabum_ssd_order, problem, [allocate(1, "kabum-ssd-1tb", 1, PIX)], [(KABUM, "TATU10")])
+
+
+def test_a_solution_counting_a_coupon_with_unknown_eligibility_in_the_primary_total_is_rejected(
+    kabum_ssd_order: ShoppingList,
+) -> None:
+    tatu10 = a_coupon("TATU10", amount_off("150.00"), eligibility_known=False)
+    problem = a_coupon_problem(kabum_ssd_order, [kabum_ssd_at("2000.00")], [tatu10])
+
+    with pytest.raises(ValueError, match="BR-BP-13"):
+        plan_with_coupons(kabum_ssd_order, problem, [allocate(1, "kabum-ssd-1tb", 1, PIX)], [(KABUM, "TATU10")])
+
+
+def kabum_and_pichau_with_coupons() -> tuple[ShoppingList, PlanProblem]:
+    shopping_list = a_shopping_list(
+        LineDraft("SSD 1TB", 1, ("ssd-1tb",), False, ()), LineDraft("Cabo SATA", 1, ("cabo-sata",), False, ())
+    )
+    offers = [
+        an_offer("kabum-ssd-1tb", "ssd-1tb", KABUM, {PIX: "2000.00"}),
+        an_offer("pichau-cabo-sata", "cabo-sata", PICHAU, {PIX: "1200.00"}),
+    ]
+    coupons = [
+        a_coupon("TATU10", amount_off("150.00")),
+        a_coupon("PICH5", amount_off("60.00"), PICHAU, verification=CouponVerification.UNVERIFIED),
+    ]
+    return shopping_list, a_coupon_problem(shopping_list, offers, coupons)
+
+
+KABUM_AND_PICHAU = [allocate(1, "kabum-ssd-1tb", 1, PIX), allocate(2, "pichau-cabo-sata", 1, PIX)]
+
+
+def test_the_primary_total_counts_verified_coupons_and_the_optimistic_one_every_coupon() -> None:
+    shopping_list, problem = kabum_and_pichau_with_coupons()
+
+    plan = plan_with_coupons(
+        shopping_list, problem, KABUM_AND_PICHAU, [(KABUM, "TATU10")], [(KABUM, "TATU10"), (PICHAU, "PICH5")]
+    )
+
+    kabum_order, pichau_order = plan.source_orders
+    assert plan.pay_now == Money.of("3050.00")
+    assert plan.optimistic_pay_now == Money.of("2990.00")
+    assert kabum_order.optimistic_outcome is None
+    assert kabum_order.optimistic.coupons == (applied("TATU10", "150.00"),)
+    assert pichau_order.coupons == ()
+    assert pichau_order.optimistic.coupons == (applied("PICH5", "60.00"),)
+    assert pichau_order.optimistic_total == Money.of("1140.00")
+
+
+def test_without_an_optimistic_choice_both_totals_are_equal() -> None:
+    shopping_list, problem = kabum_and_pichau_with_coupons()
+
+    plan = plan_with_coupons(shopping_list, problem, KABUM_AND_PICHAU, [(KABUM, "TATU10")])
+
+    assert all(order.optimistic_outcome is None for order in plan.source_orders)
+    assert plan.optimistic_pay_now == plan.pay_now == Money.of("3050.00")
+
+
+def test_an_optimistic_choice_worse_than_the_primary_one_falls_back_to_the_primary_figures() -> None:
+    shopping_list, problem = kabum_and_pichau_with_coupons()
+
+    plan = plan_with_coupons(shopping_list, problem, KABUM_AND_PICHAU, [(KABUM, "TATU10")], [])
+
+    assert all(order.optimistic_outcome is None for order in plan.source_orders)
+    assert plan.optimistic_pay_now == Money.of("3050.00")
+
+
+def test_an_unverified_free_shipping_coupon_waives_the_fee_only_in_the_optimistic_total(
+    terabyte_ssd_order: ShoppingList,
+) -> None:
+    problem = a_coupon_problem(
+        terabyte_ssd_order,
+        [terabyte_ssd_at("1600.00")],
+        [fretegratis(verification=CouponVerification.UNVERIFIED)],
+        shipping_rules=[TERABYTE_FEE_45],
+    )
+
+    plan = plan_with_coupons(terabyte_ssd_order, problem, TERABYTE_SSD, [], [(TERABYTE, "FRETEGRATIS")])
+
+    order = plan.source_orders[0]
+    assert order.shipping == Money.of("45.00")
+    assert order.free_shipping_coupon is None
+    assert order.optimistic.shipping == Money.zero()
+    assert order.optimistic.free_shipping_coupon == CouponCode("FRETEGRATIS")
+    assert plan.pay_now == Money.of("1645.00")
+    assert plan.optimistic_pay_now == Money.of("1600.00")
+
+
+PIX_ITEM = (a_planned_item("kabum-ssd", PIX),)
+
+
+def test_a_source_order_cannot_use_a_free_shipping_coupon_and_charge_shipping() -> None:
+    with pytest.raises(
+        ValueError, match=r"the order at Kabum uses free-shipping coupon FRETEGRATIS but charges shipping 5\.00 BRL"
+    ):
+        SourceOrder(KABUM, PIX_ITEM, Money.of("5.00"), (), CouponCode("FRETEGRATIS"))
+
+
+def test_the_optimistic_outcome_cannot_use_a_free_shipping_coupon_and_charge_shipping() -> None:
+    outcome = CouponOutcome(Money.of("5.00"), (), CouponCode("FRETEGRATIS"))
+
+    with pytest.raises(ValueError, match="the optimistic outcome of the order at Kabum uses free-shipping coupon"):
+        SourceOrder(KABUM, PIX_ITEM, Money.of("5.00"), optimistic_outcome=outcome)
+
+
+def test_a_source_order_cannot_use_one_code_as_discount_and_free_shipping_coupon() -> None:
+    with pytest.raises(ValueError, match="applies coupon TATU10 twice"):
+        SourceOrder(KABUM, PIX_ITEM, Money.zero(), (applied("TATU10", "1.00"),), CouponCode("TATU10"))
+
+
+def test_the_optimistic_coupons_cannot_apply_one_code_twice() -> None:
+    outcome = CouponOutcome(Money.zero(), (applied("TATU10", "1.00"),), CouponCode("TATU10"))
+
+    with pytest.raises(ValueError, match="the optimistic coupons of the order at Kabum apply coupon TATU10 twice"):
+        SourceOrder(KABUM, PIX_ITEM, Money.zero(), optimistic_outcome=outcome)
+
+
+def test_the_optimistic_total_cannot_exceed_the_total() -> None:
+    with pytest.raises(ValueError, match="the optimistic total of the order at Kabum exceeds its total \\(BR-BP-13\\)"):
+        SourceOrder(
+            KABUM, PIX_ITEM, Money.zero(), (applied("TATU10", "4.00"),), optimistic_outcome=CouponOutcome(Money.zero())
+        )
+
+
+def test_the_optimistic_coupons_cannot_exceed_the_subtotal() -> None:
+    outcome = CouponOutcome(Money.zero(), (applied("TATU10", "10.01"),))
+
+    with pytest.raises(
+        ValueError, match="the optimistic coupons of the order at Kabum exceed its subtotal \\(BR-BP-10\\)"
+    ):
+        SourceOrder(KABUM, PIX_ITEM, Money.zero(), optimistic_outcome=outcome)
+
+
+def test_an_optimistic_outcome_equal_to_the_primary_figures_is_normalized_away() -> None:
+    coupons = (applied("TATU10", "4.00"),)
+
+    order = SourceOrder(
+        KABUM, PIX_ITEM, Money.of("5.00"), coupons, optimistic_outcome=CouponOutcome(Money.of("5.00"), coupons)
+    )
+
+    assert order.optimistic_outcome is None
+    assert order == SourceOrder(KABUM, PIX_ITEM, Money.of("5.00"), coupons)
+    assert order.optimistic == CouponOutcome(Money.of("5.00"), coupons)
+    assert order.optimistic_total == order.total == Money.of("11.00")

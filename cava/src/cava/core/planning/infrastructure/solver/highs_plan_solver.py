@@ -4,7 +4,14 @@ from datetime import timedelta
 import highspy
 
 from cava.core.planning.application.ports.plan_solver import NoFeasiblePlan, SolverFailure, SolverGaveUp
-from cava.core.planning.domain.coupon import AmountOff, Coupon, CouponCode, CouponMinimumBase, PercentOff
+from cava.core.planning.domain.coupon import (
+    AmountOff,
+    Coupon,
+    CouponCode,
+    CouponMinimumBase,
+    FreeShipping,
+    PercentOff,
+)
 from cava.core.planning.domain.offer import Offer, OfferId
 from cava.core.planning.domain.plan_problem import Allocation, CouponUse, PlanProblem, PlanSolution
 from cava.core.planning.domain.values import OrderGroup, PaymentMethod, Quantity
@@ -128,17 +135,18 @@ def _add_coupon_constraints(
 
     d[k] is continuous: it only steers the choice, and the domain recomputes the exact half-up discount.
     """
+    coupons = tuple(coupon for coupon in problem.verified_coupons() if not coupon.is_free_shipping)
     offers_by_id = {offer.offer_id: offer for offer in problem.offers}
     coupon_used: dict[CouponKey, highspy.highs_var] = {}
     coupon_discount: dict[CouponKey, highspy.highs_var] = {}
     discount_bounds: dict[CouponKey, float] = {}
-    for coupon in problem.coupons:
+    for coupon in coupons:
         key = (coupon.order_group, coupon.code)
         discount_bounds[key] = _discount_bound_of(coupon, problem, capacities)
         coupon_used[key] = highs.addBinary(obj=0.0)
         coupon_discount[key] = highs.addVariable(lb=0.0, ub=discount_bounds[key], obj=-1.0)
 
-    for coupon in problem.coupons:
+    for coupon in coupons:
         key = (coupon.order_group, coupon.code)
         used, discount = coupon_used[key], coupon_discount[key]
         eligible_base = [
@@ -167,7 +175,7 @@ def _add_coupon_constraints(
                 highs.addConstr(discount <= highs.qsum(eligible_base))
 
     coupons_by_group: defaultdict[OrderGroup, list[Coupon]] = defaultdict(list)
-    for coupon in problem.coupons:
+    for coupon in coupons:
         coupons_by_group[coupon.order_group].append(coupon)
     for group, group_coupons in coupons_by_group.items():
         paid = [
@@ -185,7 +193,7 @@ def _add_coupon_constraints(
             highs.addConstr(highs.qsum(non_stackable) <= 1)
 
     coupons_by_usage_key: defaultdict[tuple[str, CouponCode], list[Coupon]] = defaultdict(list)
-    for coupon in problem.coupons:
+    for coupon in coupons:
         coupons_by_usage_key[coupon.usage_key].append(coupon)
     for same_code_coupons in coupons_by_usage_key.values():
         # BR-DSC-9: a single-use code is used on at most one order of the plan.
@@ -201,6 +209,8 @@ def _discount_bound_of(coupon: Coupon, problem: PlanProblem, capacities: dict[Of
     match coupon.discount:
         case AmountOff(amount=amount):
             return float(amount.amount)
+        case FreeShipping():
+            return 0.0
         case PercentOff(cap=cap) if cap is not None:
             return float(cap.amount)
         case PercentOff(percent=percent):

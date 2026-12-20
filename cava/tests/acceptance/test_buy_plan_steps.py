@@ -274,6 +274,7 @@ def single_use_coupon_at_every_seller(fixture_document: FixtureDocument, code: s
                 "seller": seller,
                 "discount": {"amount": _fixture_money(amount)},
                 "multi_use": False,
+                "verification": "verified",
             }
         )
 
@@ -548,9 +549,15 @@ def _add_coupon(
     stackable: bool | None = None,
     expires_at: str | None = None,
     eligible_products: list[str] | None = None,
+    verification: str = "verified",
 ) -> None:
-    """The coupon belongs to the source of the last added offer; "verified" in the Gherkin is descriptive only (#7)."""
-    coupon: FixtureDocument = {"code": code, "source": fixture_document["offers"][-1]["source"], "discount": discount}
+    """The coupon belongs to the source of the last added offer."""
+    coupon: FixtureDocument = {
+        "code": code,
+        "source": fixture_document["offers"][-1]["source"],
+        "discount": discount,
+        "verification": verification,
+    }
     optional_terms = {
         "minimum": minimum,
         "stackable": stackable,
