@@ -6,6 +6,7 @@ from datetime import timedelta
 import highspy
 
 from cava.core.planning.application.ports.plan_solver import NoFeasiblePlan, SolverFailure, SolverGaveUp
+from cava.core.planning.domain.cashback import CashbackKind, CashbackRule
 from cava.core.planning.domain.coupon import (
     AmountOff,
     Coupon,
@@ -30,7 +31,8 @@ _FEASIBLE_SOLUTION_STATUS = 2
 class HighsPlanSolver:
     """Exact MILP over the valid (line, offer, payment method) pairs of §8, paying each placed order with one method,
     choosing the coupons of each placed order and waiving shipping on orders that reach their free-shipping threshold
-    or use a free-shipping coupon. The plan uses verified coupons only; when unverified coupons exist, a second solve
+    or use a free-shipping coupon, and earning the best cashback; both solves minimize the real total (BR-BP-15). The
+    plan uses verified coupons only; when unverified coupons exist, a second solve
     with the plan's allocations fixed chooses the coupons of the optimistic total (BR-BP-13).
 
     Prices become floats only here; the domain recomputes every total and every coupon discount in Decimal from the
@@ -125,8 +127,13 @@ def _solve_model(
                     <= capacities[offer.offer_id] * payment_method_chosen[(offer.order_group, method)]
                 )
 
-    coupon_used = _add_coupon_constraints(highs, problem, coupons, units_bought, order_placed, capacities)
+    coupon_used, coupon_discount = _add_coupon_constraints(
+        highs, problem, coupons, units_bought, order_placed, capacities
+    )
     _add_free_shipping_constraints(highs, problem, coupons, units_bought, order_placed, coupon_used)
+    _add_cashback_constraints(
+        highs, problem, coupons, units_bought, order_placed, coupon_used, coupon_discount, capacities
+    )
 
     highs.minimize()
     return _solution_of(highs, units_bought, coupon_used)
@@ -139,7 +146,7 @@ def _add_coupon_constraints(
     units_bought: dict[AllocationKey, highspy.highs_var],
     order_placed: dict[OrderGroup, highspy.highs_var],
     capacities: dict[OfferId, int],
-) -> dict[CouponKey, highspy.highs_var]:
+) -> tuple[dict[CouponKey, highspy.highs_var], dict[CouponKey, highspy.highs_var]]:
     """Adds z[k] (coupon k is used) for every given coupon and d[k] (its discount, rewarded in the objective) for every
     discount coupon; a free-shipping coupon is rewarded through the shipping it waives.
 
@@ -227,7 +234,7 @@ def _add_coupon_constraints(
             highs.addConstr(
                 highs.qsum([coupon_used[(coupon.order_group, coupon.code)] for coupon in same_code_coupons]) <= 1
             )
-    return coupon_used
+    return coupon_used, coupon_discount
 
 
 def _add_free_shipping_constraints(
@@ -268,6 +275,74 @@ def _add_free_shipping_constraints(
             waivers.append(threshold_reached)
         # c5b (BR-BP-12): a used free-shipping coupon also waives the fee.
         highs.addConstr(shipping_waived <= highs.qsum(waivers))
+
+
+def _add_cashback_constraints(
+    highs: highspy.Highs,
+    problem: PlanProblem,
+    coupons: tuple[Coupon, ...],
+    units_bought: dict[AllocationKey, highspy.highs_var],
+    order_placed: dict[OrderGroup, highspy.highs_var],
+    coupon_used: dict[CouponKey, highspy.highs_var],
+    coupon_discount: dict[CouponKey, highspy.highs_var],
+    capacities: dict[OfferId, int],
+) -> None:
+    """Adds cashback[g,r] (rewarded in the objective) and earns[g,r] for every order group and cashback rule of its
+    source (§8 constraint 9); the domain picks the portal and recomputes the exact half-up cashback."""
+    offers_by_id = {offer.offer_id: offer for offer in problem.offers}
+    for group in problem.order_groups():
+        rules = problem.cashback_rules_for(group)
+        if not rules:
+            continue
+        paid = [
+            float(offers_by_id[offer_id].unit_prices[method].amount) * variable
+            for (_, offer_id, method), variable in units_bought.items()
+            if offers_by_id[offer_id].order_group == group
+        ]
+        group_coupons = [coupon for coupon in coupons if coupon.order_group == group]
+        group_discounts = [
+            coupon_discount[(group, coupon.code)] for coupon in group_coupons if not coupon.is_free_shipping
+        ]
+        base_terms = paid + [-1.0 * discount for discount in group_discounts]
+        portal_earns: list[highspy.highs_var] = []
+        for rule in rules:
+            rate = float(rule.percent / 100)
+            bound = _cashback_bound_of(rule, group, problem, capacities)
+            earns = highs.addBinary(obj=0.0)
+            cashback = highs.addVariable(lb=0.0, ub=bound, obj=-1.0)
+            # c9 (BR-DSC-11): cashback is at most its rate of the items paid minus the order's coupon discounts,
+            # shipping excluded.
+            highs.addConstr(cashback <= rate * highs.qsum(base_terms))
+            # c9b (BR-DSC-11): cashback is earned only on a placed order, within its cap, when the items subtotal
+            # before coupons meets the minimum.
+            highs.addConstr(earns <= order_placed[group])
+            highs.addConstr(cashback <= bound * earns)
+            if rule.minimum is not None:
+                highs.addConstr(highs.qsum(paid) >= float(rule.minimum.amount) * earns)
+            # c9d (BR-DSC-12): a used coupon from outside its provider voids a "void with outside coupons" rule.
+            if rule.void_with_outside_coupons:
+                for coupon in group_coupons:
+                    if coupon.cashback_provider != rule.provider:
+                        highs.addConstr(earns + coupon_used[(group, coupon.code)] <= 1)
+            if rule.kind is CashbackKind.PORTAL:
+                portal_earns.append(earns)
+        # c9c (BR-DSC-12): one portal per order; the source's own program stacks with it.
+        if len(portal_earns) >= 2:
+            highs.addConstr(highs.qsum(portal_earns) <= 1)
+
+
+def _cashback_bound_of(
+    rule: CashbackRule, group: OrderGroup, problem: PlanProblem, capacities: dict[OfferId, int]
+) -> float:
+    """The cap; an uncapped rule is bounded by its rate of the largest possible order."""
+    if rule.cap is not None:
+        return float(rule.cap.amount)
+    largest_order = sum(
+        max(float(price.amount) for price in offer.unit_prices.values()) * capacities[offer.offer_id]
+        for offer in problem.offers
+        if offer.order_group == group
+    )
+    return float(rule.percent / 100) * largest_order
 
 
 def _discount_bound_of(coupon: Coupon, problem: PlanProblem, capacities: dict[OfferId, int]) -> float:

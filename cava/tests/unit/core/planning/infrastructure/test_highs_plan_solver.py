@@ -5,6 +5,7 @@ import pytest
 
 from cava.core.planning.application.ports.plan_solver import NoFeasiblePlan
 from cava.core.planning.domain.buy_plan import AppliedCoupon, BuyPlan, BuyPlanId
+from cava.core.planning.domain.cashback import CashbackKind, CashbackRule, EarnedCashback
 from cava.core.planning.domain.coupon import (
     AmountOff,
     Coupon,
@@ -283,6 +284,7 @@ def a_coupon(
     stackable: bool | None = None,
     multi_use: bool = False,
     verification: CouponVerification = CouponVerification.VERIFIED,
+    cashback_provider: str | None = None,
 ) -> Coupon:
     return Coupon(
         code=CouponCode(code),
@@ -293,6 +295,7 @@ def a_coupon(
         stackable=stackable,
         multi_use=multi_use,
         verification=verification,
+        cashback_provider=cashback_provider,
     )
 
 
@@ -314,9 +317,17 @@ def built_with_coupons(
     rules: tuple[ShippingRule, ...],
     coupons: list[Coupon],
     coupon_price_bases: tuple[CouponPriceBaseRule, ...] = (),
+    *,
+    cashback_rules: tuple[CashbackRule, ...] = (),
 ) -> PlanProblem:
     match PlanProblem.build(
-        lines, offers, rules, coupons=coupons, coupon_price_bases=coupon_price_bases, planned_at=NOW
+        lines,
+        offers,
+        rules,
+        coupons=coupons,
+        coupon_price_bases=coupon_price_bases,
+        cashback_rules=cashback_rules,
+        planned_at=NOW,
     ):
         case Ok(problem):
             return problem
@@ -856,3 +867,240 @@ def test_a_free_shipping_coupon_needs_an_eligible_item_in_the_order() -> None:
     assert solution.allocations == (allocation(1, "kabum-ssd", 1), allocation(2, "pichau-cabo", 1))
     assert solution.coupon_uses == ()
     assert plan_of(problem, solution).pay_now == Money.of("555.00")
+
+
+MELIUZ = "Méliuz"
+
+
+def a_cashback_rule(
+    source: str,
+    percent: str,
+    *,
+    provider: str = MELIUZ,
+    kind: CashbackKind = CashbackKind.PORTAL,
+    cap: str | None = None,
+    minimum: str | None = None,
+    void_with_outside_coupons: bool = False,
+    provider_enabled: bool = True,
+) -> CashbackRule:
+    return CashbackRule(
+        source=source,
+        provider=provider,
+        kind=kind,
+        percent=Decimal(percent),
+        cap=None if cap is None else Money.of(cap),
+        minimum=None if minimum is None else Money.of(minimum),
+        void_with_outside_coupons=void_with_outside_coupons,
+        provider_enabled=provider_enabled,
+    )
+
+
+def earned(provider: str, kind: CashbackKind, amount: str) -> EarnedCashback:
+    return EarnedCashback(provider, kind, Money.of(amount))
+
+
+def ssd_at_kabum_for(price: str, coupons: list[Coupon], *cashback_rules: CashbackRule) -> PlanProblem:
+    return built_with_coupons(
+        [a_line(1, "SSD 4TB", 1, "ssd-4tb")],
+        [an_offer("kabum-ssd", "ssd-4tb", KABUM, {PaymentMethod.PIX: price})],
+        shipping((KABUM, "0.00")),
+        coupons,
+        cashback_rules=cashback_rules,
+    )
+
+
+MELIUZ_AT_KABUM = a_cashback_rule("Kabum", "3", cap="50.00", minimum="500.00")
+VOIDABLE_MELIUZ_AT_KABUM = a_cashback_rule("Kabum", "3", cap="50.00", minimum="500.00", void_with_outside_coupons=True)
+
+
+def test_the_coupon_is_used_and_the_cashback_is_capped() -> None:
+    problem = ssd_at_kabum_for("2000.00", [a_coupon("CUPOM100", KABUM, amount_off("100.00"))], MELIUZ_AT_KABUM)
+    solution = solved(problem)
+    plan = plan_of(problem, solution)
+
+    assert solution.coupon_uses == (use(KABUM, "CUPOM100"),)
+    assert plan.source_orders[0].earned_cashback == (earned(MELIUZ, CashbackKind.PORTAL, "50.00"),)
+    assert plan.pay_now == Money.of("1900.00")
+    assert plan.cashback == Money.of("50.00")
+    assert plan.real_total == Money.of("1850.00")
+
+
+def test_cashback_moves_the_item_to_a_dearer_source() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "SSD 2TB", 1, "ssd-2tb")],
+        [
+            an_offer("kabum-ssd", "ssd-2tb", KABUM, card("1000.00")),
+            an_offer("pichau-ssd", "ssd-2tb", PICHAU, card("1030.00")),
+        ],
+        shipping((KABUM, "0.00"), (PICHAU, "0.00")),
+        [],
+        cashback_rules=(a_cashback_rule("Pichau", "10"),),
+    )
+    solution = solved(problem)
+    plan = plan_of(problem, solution)
+
+    assert solution.allocations == (allocation(1, "pichau-ssd", 1),)
+    assert plan.pay_now == Money.of("1030.00")
+    assert plan.cashback == Money.of("103.00")
+    assert plan.real_total == Money.of("927.00")
+
+
+def test_the_cashback_minimum_is_met_before_coupons() -> None:
+    problem = ssd_at_kabum_for("520.00", [a_coupon("FIXO30", KABUM, amount_off("30.00"))], MELIUZ_AT_KABUM)
+    solution = solved(problem)
+    plan = plan_of(problem, solution)
+
+    assert solution.coupon_uses == (use(KABUM, "FIXO30"),)
+    assert plan.cashback == Money.of("14.70")
+    assert plan.real_total == Money.of("475.30")
+
+
+def test_an_order_below_the_cashback_minimum_earns_nothing() -> None:
+    problem = ssd_at_kabum_for("499.99", [], MELIUZ_AT_KABUM)
+    plan = plan_of(problem, solved(problem))
+
+    assert plan.cashback == Money.zero()
+    assert plan.real_total == Money.of("499.99")
+
+
+def test_an_order_earns_only_the_best_of_two_portals() -> None:
+    problem = ssd_at_kabum_for("2000.00", [], MELIUZ_AT_KABUM, a_cashback_rule("Kabum", "5", provider="Cuponomia"))
+    plan = plan_of(problem, solved(problem))
+
+    assert plan.source_orders[0].earned_cashback == (earned("Cuponomia", CashbackKind.PORTAL, "100.00"),)
+    assert plan.real_total == Money.of("1900.00")
+
+
+def test_the_sources_own_program_stacks_with_the_portal() -> None:
+    problem = ssd_at_kabum_for(
+        "2000.00",
+        [],
+        a_cashback_rule("Kabum", "5", provider="Cuponomia"),
+        a_cashback_rule("Kabum", "1", provider="Kabum", kind=CashbackKind.SOURCE_PROGRAM),
+    )
+    plan = plan_of(problem, solved(problem))
+
+    assert plan.source_orders[0].earned_cashback == (
+        earned("Cuponomia", CashbackKind.PORTAL, "100.00"),
+        earned("Kabum", CashbackKind.SOURCE_PROGRAM, "20.00"),
+    )
+    assert plan.cashback == Money.of("120.00")
+    assert plan.real_total == Money.of("1880.00")
+
+
+@pytest.mark.parametrize(
+    ("coupon_amount", "expected_coupon_uses", "expected_cashback", "expected_real_total"),
+    [
+        ("100.00", (use(KABUM, "TATU10"),), "0.00", "1900.00"),
+        ("30.00", (), "50.00", "1950.00"),
+    ],
+)
+def test_an_outside_coupon_is_weighed_against_the_cashback_it_voids(
+    coupon_amount: str,
+    expected_coupon_uses: tuple[CouponUse, ...],
+    expected_cashback: str,
+    expected_real_total: str,
+) -> None:
+    problem = ssd_at_kabum_for(
+        "2000.00", [a_coupon("TATU10", KABUM, amount_off(coupon_amount))], VOIDABLE_MELIUZ_AT_KABUM
+    )
+    solution = solved(problem)
+    plan = plan_of(problem, solution)
+
+    assert solution.coupon_uses == expected_coupon_uses
+    assert plan.cashback == Money.of(expected_cashback)
+    assert plan.real_total == Money.of(expected_real_total)
+
+
+def test_a_coupon_from_the_same_portal_keeps_the_cashback() -> None:
+    problem = ssd_at_kabum_for(
+        "2000.00",
+        [a_coupon("MELIUZ100", KABUM, amount_off("100.00"), cashback_provider=MELIUZ)],
+        VOIDABLE_MELIUZ_AT_KABUM,
+    )
+    solution = solved(problem)
+    plan = plan_of(problem, solution)
+
+    assert solution.coupon_uses == (use(KABUM, "MELIUZ100"),)
+    assert plan.pay_now == Money.of("1900.00")
+    assert plan.cashback == Money.of("50.00")
+    assert plan.real_total == Money.of("1850.00")
+
+
+def test_a_disabled_cashback_rule_never_reaches_the_model() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "SSD 2TB", 1, "ssd-2tb")],
+        [
+            an_offer("kabum-ssd", "ssd-2tb", KABUM, card("1000.00")),
+            an_offer("pichau-ssd", "ssd-2tb", PICHAU, card("1030.00")),
+        ],
+        shipping((KABUM, "0.00"), (PICHAU, "0.00")),
+        [],
+        cashback_rules=(a_cashback_rule("Pichau", "10", provider_enabled=False),),
+    )
+    solution = solved(problem)
+    plan = plan_of(problem, solution)
+
+    assert problem.cashback_rules == ()
+    assert solution.allocations == (allocation(1, "kabum-ssd", 1),)
+    assert plan.cashback == Money.zero()
+    assert plan.real_total == Money.of("1000.00")
+
+
+def test_the_optimistic_solve_skips_an_unverified_coupon_that_voids_more_cashback() -> None:
+    problem = ssd_at_kabum_for(
+        "2000.00",
+        [a_coupon("TATU30", KABUM, amount_off("30.00"), verification=CouponVerification.UNVERIFIED)],
+        VOIDABLE_MELIUZ_AT_KABUM,
+    )
+    solution = solved(problem)
+    plan = plan_of(problem, solution)
+
+    assert solution.optimistic_coupon_uses == ()
+    assert plan.optimistic_cashback == plan.cashback == Money.of("50.00")
+    assert plan.optimistic_real_total == plan.real_total == Money.of("1950.00")
+
+
+def test_the_optimistic_solve_uses_an_unverified_coupon_that_keeps_the_cashback() -> None:
+    problem = ssd_at_kabum_for(
+        "2000.00",
+        [
+            a_coupon(
+                "MELIUZ100",
+                KABUM,
+                amount_off("100.00"),
+                verification=CouponVerification.UNVERIFIED,
+                cashback_provider=MELIUZ,
+            )
+        ],
+        VOIDABLE_MELIUZ_AT_KABUM,
+    )
+    solution = solved(problem)
+    plan = plan_of(problem, solution)
+
+    assert solution.optimistic_coupon_uses == (use(KABUM, "MELIUZ100"),)
+    assert plan.real_total == Money.of("1950.00")
+    assert plan.optimistic_pay_now == Money.of("1900.00")
+    assert plan.optimistic_cashback == Money.of("50.00")
+    assert plan.optimistic_real_total == Money.of("1850.00")
+
+
+def test_a_marketplace_rule_earns_per_seller_order_with_its_own_cap() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "SSD", 1, "ssd"), a_line(2, "Memória", 1, "ram")],
+        [
+            an_offer("meli-a-ssd", "ssd", MELI_SELLER_A, card("500.00")),
+            an_offer("meli-b-ram", "ram", MELI_SELLER_B, card("150.00")),
+        ],
+        shipping((MELI_SELLER_A, "0.00"), (MELI_SELLER_B, "0.00")),
+        [],
+        cashback_rules=(a_cashback_rule("Mercado Livre", "10", cap="20.00"),),
+    )
+    plan = plan_of(problem, solved(problem))
+
+    assert [order.earned_cashback for order in plan.source_orders] == [
+        (earned(MELIUZ, CashbackKind.PORTAL, "20.00"),),
+        (earned(MELIUZ, CashbackKind.PORTAL, "15.00"),),
+    ]
+    assert plan.cashback == Money.of("35.00")
+    assert plan.real_total == Money.of("615.00")
