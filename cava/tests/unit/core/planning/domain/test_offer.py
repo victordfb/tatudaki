@@ -1,8 +1,9 @@
 from datetime import date, datetime
+from decimal import Decimal
 
 import pytest
 
-from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
+from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, ProductId
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
 from cava.core.shared_kernel.money import Money
@@ -90,3 +91,75 @@ def test_shipping_rule_accepts_a_free_shipping_fee() -> None:
 def test_shipping_rule_rejects_a_negative_fee() -> None:
     with pytest.raises(ValueError, match="negative"):
         ShippingRule(OrderGroup("Kabum"), Money.of("-0.01"))
+
+
+KABUM_PIX_10 = PixDiscountRule("Kabum", Decimal("10"))
+
+
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_pix_rule_needs_a_source(blank: str) -> None:
+    with pytest.raises(ValueError, match="source"):
+        PixDiscountRule(blank, Decimal("10"))
+
+
+@pytest.mark.parametrize("percent", [10, 10.0, "10"])
+def test_pix_rule_percent_must_be_a_decimal(percent: object) -> None:
+    with pytest.raises(TypeError, match="Decimal"):
+        PixDiscountRule("Kabum", percent)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("percent", ["0", "100", "-5", "100.01"])
+def test_pix_rule_percent_must_be_between_0_and_100(percent: str) -> None:
+    with pytest.raises(ValueError, match="Kabum"):
+        PixDiscountRule("Kabum", Decimal(percent))
+
+
+@pytest.mark.parametrize(
+    ("card_price", "percent", "expected_pix_price"),
+    [("1099.90", "10", "989.91"), ("0.05", "10", "0.05"), ("100.00", "12.5", "87.50")],
+)
+def test_pix_rule_prices_per_unit_rounding_half_up(card_price: str, percent: str, expected_pix_price: str) -> None:
+    rule = PixDiscountRule("Kabum", Decimal(percent))
+
+    assert rule.pix_price_for(Money.of(card_price)) == Money.of(expected_pix_price)
+
+
+def test_pix_rule_leaves_no_price_when_it_rounds_to_zero() -> None:
+    assert PixDiscountRule("Kabum", Decimal("99.5")).pix_price_for(Money.of("0.01")) is None
+
+
+def test_listing_pix_price_beats_the_source_rule() -> None:
+    offer = an_offer(
+        unit_prices=frozendict({PaymentMethod.CARD: Money.of("1099.90"), PaymentMethod.PIX: Money.of("956.91")})
+    )
+
+    assert offer.with_pix_rule(KABUM_PIX_10) is offer
+
+
+def test_source_rule_derives_pix_for_a_card_only_listing_and_keeps_the_card_price() -> None:
+    offer = an_offer(unit_prices=frozendict({PaymentMethod.CARD: Money.of("1099.90")}))
+
+    priced = offer.with_pix_rule(KABUM_PIX_10)
+
+    assert priced.unit_prices == frozendict(
+        {PaymentMethod.CARD: Money.of("1099.90"), PaymentMethod.PIX: Money.of("989.91")}
+    )
+    assert type(priced.unit_prices) is frozendict
+    assert priced.offer_id == offer.offer_id
+
+
+def test_source_rule_leaves_a_pix_only_listing_unchanged() -> None:
+    offer = an_offer(unit_prices=frozendict({PaymentMethod.PIX: Money.of("55.00")}))
+
+    assert offer.with_pix_rule(KABUM_PIX_10) is offer
+
+
+def test_source_rule_leaves_a_listing_card_only_when_the_derived_price_rounds_to_zero() -> None:
+    offer = an_offer(unit_prices=frozendict({PaymentMethod.CARD: Money.of("0.01")}))
+
+    assert offer.with_pix_rule(PixDiscountRule("Kabum", Decimal("99.5"))) is offer
+
+
+def test_a_rule_of_another_source_cannot_price_the_offer() -> None:
+    with pytest.raises(ValueError, match="Terabyte"):
+        an_offer().with_pix_rule(PixDiscountRule("Terabyte", Decimal("10")))

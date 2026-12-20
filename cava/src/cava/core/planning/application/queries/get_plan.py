@@ -24,6 +24,7 @@ class SourceOrderView:
     source: str
     seller: str | None
     display_name: str
+    payment_method: str  # "pix" | "card"
     items: tuple[PlannedItemView, ...]
     subtotal: Money
     shipping: Money

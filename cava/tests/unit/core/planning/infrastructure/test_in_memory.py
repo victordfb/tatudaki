@@ -1,8 +1,9 @@
 import uuid
 from datetime import datetime, timedelta
+from decimal import Decimal
 
 from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId, PlannedItem, SourceOrder
-from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
+from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
 from cava.core.planning.infrastructure.in_memory import (
@@ -62,6 +63,19 @@ def test_offer_catalog_returns_the_shipping_rules_of_the_requested_groups() -> N
     catalog = InMemoryOfferCatalog([], [kabum_rule, pichau_rule])
 
     assert catalog.shipping_rules_for(frozenset({PICHAU, TERABYTE})) == (pichau_rule,)
+
+
+def test_offer_catalog_returns_the_pix_rules_of_the_requested_sources_in_insertion_order() -> None:
+    pichau_rule = PixDiscountRule("Pichau", Decimal("12"))
+    terabyte_rule = PixDiscountRule("Terabyte", Decimal("5"))
+    kabum_rule = PixDiscountRule("Kabum", Decimal("10"))
+    catalog = InMemoryOfferCatalog([], [], [pichau_rule, terabyte_rule, kabum_rule])
+
+    assert catalog.pix_rules_for(frozenset({"Kabum", "Pichau", "Mercado Livre"})) == (pichau_rule, kabum_rule)
+
+
+def test_offer_catalog_has_no_pix_rules_by_default() -> None:
+    assert InMemoryOfferCatalog([], []).pix_rules_for(frozenset({"Kabum"})) == ()
 
 
 def test_shopping_list_repository_stores_by_id() -> None:

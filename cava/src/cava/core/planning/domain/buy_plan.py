@@ -37,7 +37,7 @@ class PlannedItem:
 
 @dataclass(frozen=True, slots=True)
 class SourceOrder:
-    """One placed order per order group; its shipping is charged once (BR-BP-6)."""
+    """One placed order per order group, paid with one payment method; shipping charged once (BR-BP-6, BR-BP-7)."""
 
     order_group: OrderGroup
     items: tuple[PlannedItem, ...]
@@ -46,6 +46,16 @@ class SourceOrder:
     def __post_init__(self) -> None:
         if not self.items:
             raise ValueError(f"the order at {self.order_group.display_name} has no items")
+        methods = {item.payment_method for item in self.items}
+        if len(methods) > 1:
+            raise ValueError(
+                f"the order at {self.order_group.display_name} mixes payment methods "
+                f"{sorted(method.value for method in methods)} (BR-BP-7)"
+            )
+
+    @property
+    def payment_method(self) -> PaymentMethod:
+        return self.items[0].payment_method
 
     @property
     def subtotal(self) -> Money:
@@ -124,6 +134,10 @@ class BuyPlan:
                 raise ValueError(
                     f"offer {offer_id.value} allows {available_units} units, the solution takes {units} (BR-BP-3)"
                 )
+        for group, items in items_by_group.items():
+            methods = sorted({item.payment_method.value for item in items})
+            if len(methods) > 1:
+                raise ValueError(f"the solution pays the order at {group.display_name} with {methods} (BR-BP-7)")
 
         source_orders = tuple(
             SourceOrder(

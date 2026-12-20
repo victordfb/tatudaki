@@ -1,6 +1,8 @@
+import dataclasses
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
+from decimal import Decimal
 
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, ProductId
 from cava.core.shared_kernel.money import Money
@@ -17,6 +19,8 @@ class OfferId:
 
 @dataclass(frozen=True, slots=True)
 class Offer:
+    """A listing as last seen; unit_prices[CARD] is the single-payment (1x) price, instalments are ignored (BR-BP-8)."""
+
     offer_id: OfferId
     product_id: ProductId
     order_group: OrderGroup
@@ -51,6 +55,22 @@ class Offer:
     def unit_price_for(self, payment_method: PaymentMethod) -> Money | None:
         return self.unit_prices.get(payment_method)
 
+    def with_pix_rule(self, rule: PixDiscountRule) -> Offer:
+        """Prices PIX from the source rule only when the listing shows no PIX price of its own (BR-DSC-10)."""
+        if rule.source != self.order_group.source:
+            raise ValueError(
+                f"the PIX rule of {rule.source} cannot price offer {self.offer_id.value} at {self.order_group.source}"
+            )
+        card_price = self.unit_prices.get(PaymentMethod.CARD)
+        if PaymentMethod.PIX in self.unit_prices or card_price is None:
+            return self
+        derived_pix_price = rule.pix_price_for(card_price)
+        if derived_pix_price is None:
+            return self
+        return dataclasses.replace(
+            self, unit_prices=frozendict({**self.unit_prices, PaymentMethod.PIX: derived_pix_price})
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class ShippingRule:
@@ -62,3 +82,28 @@ class ShippingRule:
     def __post_init__(self) -> None:
         if self.fee.is_negative():
             raise ValueError(f"the shipping fee of {self.order_group.display_name} cannot be negative, got {self.fee}")
+
+
+@dataclass(frozen=True, slots=True)
+class PixDiscountRule:
+    """A source's advertised PIX discount over the card (1x) price; a listing's own PIX price wins (BR-DSC-10)."""
+
+    source: str
+    discount_percent: Decimal
+
+    def __post_init__(self) -> None:
+        if not self.source.strip():
+            raise ValueError("a PIX rule needs a source")
+        if type(self.discount_percent) is not Decimal:
+            raise TypeError(
+                f"the PIX discount of {self.source} needs a Decimal percent, got {type(self.discount_percent).__name__}"
+            )
+        if not Decimal(0) < self.discount_percent < Decimal(100):
+            raise ValueError(
+                f"the PIX discount of {self.source} must be between 0 and 100 percent, got {self.discount_percent}"
+            )
+
+    def pix_price_for(self, card_price: Money) -> Money | None:
+        """Per unit, half-up to the centavo; None when nothing is left to pay (the offer stays card only)."""
+        pix_price = Money.rounded_half_up(card_price.scaled_by(Decimal(100) - self.discount_percent) / Decimal(100))
+        return pix_price if pix_price.is_positive() else None

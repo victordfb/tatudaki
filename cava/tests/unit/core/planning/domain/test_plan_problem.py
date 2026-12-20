@@ -1,8 +1,9 @@
 from datetime import datetime
+from decimal import Decimal
 
 import pytest
 
-from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
+from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.plan_problem import LinesWithoutOffers, MissingShippingRules, PlanProblem
 from cava.core.planning.domain.shopping_list import Line
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, ProductId, Quantity
@@ -125,3 +126,44 @@ def test_shipping_fee_lookup() -> None:
     assert problem.shipping_fee_for(KABUM) == Money.of("25.00")
     with pytest.raises(KeyError):
         problem.shipping_fee_for(ML_XYZ)
+
+
+def test_pix_rules_price_only_the_offers_of_their_source() -> None:
+    terabyte = OrderGroup("Terabyte")
+    offers = [an_offer("kabum-ssd", "ssd", KABUM), an_offer("terabyte-ssd", "ssd", terabyte)]
+
+    result = PlanProblem.build(
+        [a_line(1, "SSD", "ssd")], offers, free_shipping(KABUM, terabyte), [PixDiscountRule("Kabum", Decimal("10"))]
+    )
+
+    assert isinstance(result, Ok)
+    problem = result.value
+    assert problem.offer(OfferId("kabum-ssd")).unit_price_for(PaymentMethod.PIX) == Money.of("90.00")
+    assert problem.offer(OfferId("terabyte-ssd")).unit_price_for(PaymentMethod.PIX) is None
+
+
+def test_a_marketplace_source_rule_prices_its_sellers_offers() -> None:
+    result = PlanProblem.build(
+        [a_line(1, "SSD", "ssd")],
+        [an_offer("xyz-ssd", "ssd", ML_XYZ)],
+        free_shipping(ML_XYZ),
+        [PixDiscountRule("Mercado Livre", Decimal("5"))],
+    )
+
+    assert isinstance(result, Ok)
+    assert result.value.offer(OfferId("xyz-ssd")).unit_price_for(PaymentMethod.PIX) == Money.of("95.00")
+
+
+def test_two_pix_rules_for_one_source_are_a_programming_error() -> None:
+    rules = [PixDiscountRule("Kabum", Decimal("10")), PixDiscountRule("Kabum", Decimal("5"))]
+
+    with pytest.raises(ValueError, match="two PIX rules for Kabum"):
+        PlanProblem.build([a_line(1, "SSD", "ssd")], [an_offer("kabum-ssd", "ssd", KABUM)], free_shipping(KABUM), rules)
+
+
+def test_without_pix_rules_offers_keep_their_listed_prices() -> None:
+    offer = an_offer("kabum-ssd", "ssd", KABUM)
+
+    problem = built([a_line(1, "SSD", "ssd")], [offer], free_shipping(KABUM))
+
+    assert problem.offers == (offer,)

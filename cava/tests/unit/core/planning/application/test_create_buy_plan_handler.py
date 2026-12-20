@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from decimal import Decimal
 
 import pytest
 
@@ -16,7 +17,7 @@ from cava.core.planning.application.commands.create_buy_plan import (
 from cava.core.planning.application.handlers.create_buy_plan_handler import CreateBuyPlanHandler
 from cava.core.planning.application.ports.plan_solver import NoFeasiblePlan, SolverFailure, SolverGaveUp
 from cava.core.planning.domain.buy_plan import BuyPlanId
-from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
+from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.plan_problem import Allocation, PlanProblem, PlanSolution
 from cava.core.planning.domain.shopping_list import ShoppingList, ShoppingListId
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
@@ -93,6 +94,7 @@ class HandlerFixture:
         solver_outcome: Result[PlanSolution, SolverFailure] = RYZEN_SPLIT_SOLVED,
         offers: tuple[Offer, ...] = RYZEN_OFFERS,
         shipping_rules: tuple[ShippingRule, ...] = FREE_SHIPPING,
+        pix_rules: tuple[PixDiscountRule, ...] = (),
     ) -> None:
         self.shopping_lists = RecordingShoppingListRepository()
         self.buy_plans = InMemoryBuyPlanRepository()
@@ -100,7 +102,7 @@ class HandlerFixture:
         self.handler = CreateBuyPlanHandler(
             self.shopping_lists,
             self.buy_plans,
-            InMemoryOfferCatalog(offers, shipping_rules),
+            InMemoryOfferCatalog(offers, shipping_rules, pix_rules),
             self.solver,
             FakeClock(NOW),
         )
@@ -188,3 +190,26 @@ def test_solver_failures_are_mapped_and_nothing_is_saved(
 
     assert result == Err(expected_error)
     assert fixture.nothing_persisted()
+
+
+def test_source_pix_rules_from_the_catalog_price_the_plan() -> None:
+    b650_offer = an_offer("kabum-b650", "b650", KABUM, "1099.90")
+    solution = PlanSolution((Allocation(1, OfferId("kabum-b650"), PaymentMethod.PIX, Quantity(1)),), True)
+    fixture = HandlerFixture(
+        solver_outcome=Ok(solution),
+        offers=(b650_offer,),
+        shipping_rules=(ShippingRule(KABUM, Money.zero()),),
+        pix_rules=(PixDiscountRule("Kabum", Decimal("10")), PixDiscountRule("Pichau", Decimal("15"))),
+    )
+
+    result = fixture.handler.handle(CreateBuyPlan("B650", (ShoppingListLine("Placa-mãe B650", 1, ("b650",)),)))
+
+    assert isinstance(result, Ok)
+    [(problem, _)] = fixture.solver.received
+    assert problem.offer(OfferId("kabum-b650")).unit_price_for(PaymentMethod.PIX) == Money.of("989.91")
+    buy_plan = fixture.buy_plans.get(BuyPlanId(result.value.buy_plan_id))
+    assert buy_plan is not None
+    [order] = buy_plan.source_orders
+    assert order.payment_method is PaymentMethod.PIX
+    assert order.items[0].unit_price == Money.of("989.91")
+    assert result.value.pay_now == Money.of("989.91")
