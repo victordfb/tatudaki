@@ -18,7 +18,13 @@ from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE, FakeClock
 from cava.core.shared_kernel.money import Money, format_brl
 from cava.core.shared_kernel.result import Err, Ok, Result
 
-scenarios("buy_plan.feature", "payment_methods.feature", "coupons.feature", "free_shipping.feature")
+scenarios(
+    "buy_plan.feature",
+    "payment_methods.feature",
+    "coupons.feature",
+    "free_shipping.feature",
+    "free_shipping_coupons.feature",
+)
 
 type FixtureDocument = dict[str, Any]
 
@@ -274,8 +280,72 @@ def single_use_coupon_at_every_seller(fixture_document: FixtureDocument, code: s
                 "seller": seller,
                 "discount": {"amount": _fixture_money(amount)},
                 "multi_use": False,
+                "verification": "verified",
             }
         )
+
+
+@given(
+    parsers.re(
+        rf"a (?P<source>\w+) order subtotal R\$ (?P<amount>{AMOUNT}), shipping R\$ (?P<fee>{AMOUNT}), no threshold"
+    )
+)
+def card_order_with_shipping_and_no_threshold(
+    fixture_document: FixtureDocument, source: str, amount: str, fee: str
+) -> None:
+    product = _add_line(fixture_document, f"Pedido {source}", 1)
+    _add_order_group(fixture_document, source, fee)
+    _add_offer(fixture_document, source, product, amount)
+
+
+@given(
+    parsers.re(
+        rf"(?P<free_code>[A-Z0-9]+) stackable free shipping min R\$ (?P<minimum>{AMOUNT}) "
+        rf"and {CODE} (?P<percent>[\d.]+)% non-stackable cap R\$ (?P<cap>{AMOUNT})"
+    )
+)
+def stackable_free_shipping_and_non_stackable_percent_coupons(
+    fixture_document: FixtureDocument, free_code: str, minimum: str, code: str, percent: str, cap: str
+) -> None:
+    _add_coupon(
+        fixture_document,
+        free_code,
+        {"free_shipping": True},
+        minimum={"amount": _fixture_money(minimum), "base": "whole_order"},
+        stackable=True,
+    )
+    _add_coupon(fixture_document, code, {"percent": percent, "cap": _fixture_money(cap)}, stackable=False)
+
+
+@given(parsers.re(rf"(?P<verification>verified|unverified) {CODE} free shipping min R\$ (?P<minimum>{AMOUNT})"))
+def free_shipping_coupon_with_minimum(
+    fixture_document: FixtureDocument, verification: str, code: str, minimum: str
+) -> None:
+    _add_coupon(
+        fixture_document,
+        code,
+        {"free_shipping": True},
+        minimum={"amount": _fixture_money(minimum), "base": "whole_order"},
+        verification=verification,
+    )
+
+
+@given(parsers.re(rf"(?P<verification>verified|unverified) {CODE} worth R\$ (?P<amount>{AMOUNT})"))
+def fixed_coupon_with_verification(
+    fixture_document: FixtureDocument, verification: str, code: str, amount: str
+) -> None:
+    _add_coupon(fixture_document, code, {"amount": _fixture_money(amount)}, verification=verification)
+
+
+@given(parsers.re(rf"verified {CODE} worth R\$ (?P<amount>{AMOUNT}) limited to an unknown category"))
+def verified_fixed_coupon_with_unknown_eligibility(fixture_document: FixtureDocument, code: str, amount: str) -> None:
+    _add_coupon(fixture_document, code, {"amount": _fixture_money(amount)}, eligibility_known=False)
+
+
+@given(parsers.re(rf"{CODE} is marked failed"))
+def coupon_marked_failed(fixture_document: FixtureDocument, code: str) -> None:
+    [coupon] = [coupon for coupon in fixture_document.get("coupons", []) if coupon["code"] == code]
+    coupon["verification"] = "failed"
 
 
 @when("fixture.json is planned with CreateBuyPlan", target_fixture="planned")
@@ -414,6 +484,56 @@ def coupon_applied_to_orders(planned: PlannedFixture, code: str, count: str) -> 
     assert len(orders_with_the_code) == int(count)
 
 
+@then(
+    parsers.re(
+        rf"shipping R\$ (?P<shipping>{AMOUNT}), {CODE} discount R\$ (?P<discount>{AMOUNT}), "
+        rf"pay now R\$ (?P<pay_now>{AMOUNT})"
+    )
+)
+def single_order_shipping_coupon_and_pay_now(
+    planned: PlannedFixture, shipping: str, code: str, discount: str, pay_now: str
+) -> None:
+    [order] = planned.view.source_orders
+    assert order.shipping == _money(shipping)
+    assert [(coupon.code, coupon.discount) for coupon in order.coupons] == [(code, _money(discount))]
+    assert planned.view.pay_now == _money(pay_now)
+
+
+@then(parsers.re(rf"{CODE} waives the (?P<source>[\w ]+?) shipping"))
+def free_shipping_coupon_waives_the_shipping(planned: PlannedFixture, code: str, source: str) -> None:
+    [order] = [order for order in planned.view.source_orders if order.source == source]
+    assert order.free_shipping_coupon == code
+
+
+@then(
+    parsers.re(
+        rf"the primary total includes -(?P<primary>{AMOUNT}) only and the optimistic total -(?P<optimistic>{AMOUNT})"
+    )
+)
+def primary_and_optimistic_discounts(planned: PlannedFixture, primary: str, optimistic: str) -> None:
+    orders = planned.view.source_orders
+    assert Money.total(order.discount for order in orders) == _money(primary)
+    assert Money.total(order.optimistic.discount for order in orders) == _money(optimistic)
+    assert planned.view.pay_now == Money.total(order.subtotal + order.shipping for order in orders) - _money(primary)
+    assert planned.view.optimistic_pay_now == Money.total(
+        order.subtotal + order.optimistic.shipping for order in orders
+    ) - _money(optimistic)
+
+
+@then(parsers.re(rf"{CODE} is excluded from both totals"))
+def coupon_excluded_from_both_totals(planned: PlannedFixture, code: str) -> None:
+    for order in planned.view.source_orders:
+        discount_codes = [coupon.code for coupon in (*order.coupons, *order.optimistic.coupons)]
+        free_shipping_codes = [order.free_shipping_coupon, order.optimistic.free_shipping_coupon]
+        assert code not in discount_codes
+        assert code not in free_shipping_codes
+
+
+@then(parsers.parse("the optimistic total is R$ {total}"))
+def optimistic_plan_total(planned: PlannedFixture, total: str) -> None:
+    assert planned.view.optimistic_pay_now == _money(total)
+
+
 @then("the ListPlans query returns it with its total and creation time")
 def list_plans_returns_the_plan(planned: PlannedFixture) -> None:
     # A fresh engine and mediator prove the plan was read back from the database file, not from memory.
@@ -542,20 +662,28 @@ def _add_offer(
 def _add_coupon(
     fixture_document: FixtureDocument,
     code: str,
-    discount: dict[str, str],
+    discount: dict[str, Any],
     *,
     minimum: dict[str, str] | None = None,
     stackable: bool | None = None,
     expires_at: str | None = None,
     eligible_products: list[str] | None = None,
+    verification: str = "verified",
+    eligibility_known: bool | None = None,
 ) -> None:
-    """The coupon belongs to the source of the last added offer; "verified" in the Gherkin is descriptive only (#7)."""
-    coupon: FixtureDocument = {"code": code, "source": fixture_document["offers"][-1]["source"], "discount": discount}
+    """The coupon belongs to the source of the last added offer."""
+    coupon: FixtureDocument = {
+        "code": code,
+        "source": fixture_document["offers"][-1]["source"],
+        "discount": discount,
+        "verification": verification,
+    }
     optional_terms = {
         "minimum": minimum,
         "stackable": stackable,
         "expires_at": expires_at,
         "eligible_products": eligible_products,
+        "eligibility_known": eligibility_known,
     }
     coupon |= {key: value for key, value in optional_terms.items() if value is not None}
     fixture_document.setdefault("coupons", []).append(coupon)

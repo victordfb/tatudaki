@@ -9,6 +9,7 @@ from cava.core.planning.domain.coupon import (
     CouponCode,
     CouponPriceBase,
     CouponPriceBaseRule,
+    CouponVerification,
 )
 from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.plan_problem import LinesWithoutOffers, MissingShippingRules, PlanProblem
@@ -206,6 +207,8 @@ def a_coupon(
     eligible: tuple[str, ...] | None = None,
     multi_use: bool = False,
     expires_at: datetime | None = None,
+    verification: CouponVerification = CouponVerification.UNVERIFIED,
+    eligibility_known: bool = True,
 ) -> Coupon:
     return Coupon(
         CouponCode(code),
@@ -214,6 +217,8 @@ def a_coupon(
         eligible_products=None if eligible is None else frozenset(ProductId(product) for product in eligible),
         multi_use=multi_use,
         expires_at=expires_at,
+        verification=verification,
+        eligibility_known=eligibility_known,
     )
 
 
@@ -421,3 +426,34 @@ def test_the_price_base_of_another_source_does_not_apply() -> None:
 
     assert problem.coupon_base_price_for(kabum_offer, PIX) == Money.of("900.00")
     assert problem.coupon_base_price_for(pichau_offer, PIX) == Money.of("1000.00")
+
+
+def test_a_failed_coupon_is_dropped() -> None:
+    failed = a_coupon("PICH5", verification=CouponVerification.FAILED)
+    verified = a_coupon("TATU10", verification=CouponVerification.VERIFIED)
+
+    problem = built_with_coupons([an_offer("kabum-ssd", "ssd", KABUM)], [failed, verified])
+
+    assert problem.coupons == (verified,)
+
+
+def test_verified_and_unverified_coupons_are_both_kept() -> None:
+    unverified = a_coupon("PICH5", verification=CouponVerification.UNVERIFIED)
+    verified = a_coupon("TATU10", verification=CouponVerification.VERIFIED)
+
+    problem = built_with_coupons([an_offer("kabum-ssd", "ssd", KABUM)], [unverified, verified])
+
+    assert problem.coupons == (unverified, verified)
+
+
+def test_verified_coupons_keep_only_verified_ones_with_known_eligibility_in_order() -> None:
+    offers = [an_offer("kabum-ssd", "ssd", KABUM), an_offer("pichau-ssd", "ssd", PICHAU)]
+    kabum_black = a_coupon("BLACK100", verification=CouponVerification.VERIFIED)
+    kabum_category = a_coupon("CATEGORIA", verification=CouponVerification.VERIFIED, eligibility_known=False)
+    kabum_tatu = a_coupon("TATU10")
+    pichau_verified = a_coupon("AAA", PICHAU, verification=CouponVerification.VERIFIED)
+
+    problem = built_with_coupons(offers, [pichau_verified, kabum_tatu, kabum_category, kabum_black])
+
+    assert problem.coupons == (kabum_black, kabum_category, kabum_tatu, pichau_verified)
+    assert problem.verified_coupons() == (kabum_black, pichau_verified)

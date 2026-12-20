@@ -17,6 +17,8 @@ from cava.core.planning.domain.coupon import (
     CouponMinimumBase,
     CouponPriceBase,
     CouponPriceBaseRule,
+    CouponVerification,
+    FreeShipping,
     PercentOff,
 )
 from cava.core.planning.domain.offer import OfferId, PixDiscountRule, ShippingRule
@@ -244,6 +246,58 @@ def test_a_fixed_coupon_takes_the_defaults_of_its_absent_terms() -> None:
     )
 
 
+def test_a_free_shipping_coupon_is_read() -> None:
+    document = with_coupons(
+        FIXED_COUPON
+        | {
+            "code": "FRETEGRATIS",
+            "discount": {"free_shipping": True},
+            "minimum": {"amount": "1000.00", "base": "whole_order"},
+            "stackable": True,
+            "verification": "verified",
+            "eligibility_known": True,
+        }
+    )
+
+    [coupon] = parsed(document).coupon_catalog.coupons_for(frozenset({KABUM}))
+
+    assert coupon == Coupon(
+        CouponCode("FRETEGRATIS"),
+        KABUM,
+        FreeShipping(),
+        minimum=CouponMinimum(Money.of("1000.00"), CouponMinimumBase.WHOLE_ORDER),
+        stackable=True,
+        verification=CouponVerification.VERIFIED,
+    )
+
+
+@pytest.mark.parametrize(
+    ("verification", "expected"),
+    [
+        ("verified", CouponVerification.VERIFIED),
+        ("failed", CouponVerification.FAILED),
+        ("unverified", CouponVerification.UNVERIFIED),
+        ("absent", CouponVerification.UNVERIFIED),
+        (None, CouponVerification.UNVERIFIED),
+    ],
+)
+def test_coupon_verification_is_read_and_defaults_to_unverified(
+    verification: str | None, expected: CouponVerification
+) -> None:
+    terms = {} if verification == "absent" else {"verification": verification}
+
+    [coupon] = parsed(with_coupons(FIXED_COUPON | terms)).coupon_catalog.coupons_for(frozenset({KABUM}))
+
+    assert coupon.verification is expected
+
+
+@pytest.mark.parametrize(("terms", "expected"), [({"eligibility_known": False}, False), ({}, True)])
+def test_eligibility_known_is_read_and_defaults_to_true(terms: dict[str, Any], expected: bool) -> None:
+    [coupon] = parsed(with_coupons(FIXED_COUPON | terms)).coupon_catalog.coupons_for(frozenset({KABUM}))
+
+    assert coupon.eligibility_known is expected
+
+
 def test_a_null_stackable_is_unknown() -> None:
     [coupon] = parsed(with_coupons(FIXED_COUPON | {"stackable": None})).coupon_catalog.coupons_for(frozenset({KABUM}))
 
@@ -366,7 +420,7 @@ def with_mercado_livre_meli50(multi_use_of_loja_b: bool) -> Mutation:
     return mutate
 
 
-DISCOUNT_SHAPE = "'discount' in coupons[0] needs either 'percent' (with an optional 'cap') or 'amount'"
+DISCOUNT_SHAPE = "'discount' in coupons[0] needs either 'percent' (with an optional 'cap'), 'amount' or 'free_shipping'"
 
 
 @pytest.mark.parametrize(
@@ -376,6 +430,24 @@ DISCOUNT_SHAPE = "'discount' in coupons[0] needs either 'percent' (with an optio
         (with_coupon(setting(COUPON, "discount", {"amount": "5.00", "cap": "1.00"})), DISCOUNT_SHAPE),
         (with_coupon(setting(COUPON, "discount", {})), DISCOUNT_SHAPE),
         (with_coupon(setting(COUPON, "discount", "10%")), DISCOUNT_SHAPE),
+        (with_coupon(setting(COUPON, "discount", {"free_shipping": True, "amount": "5.00"})), DISCOUNT_SHAPE),
+        (
+            with_coupon(setting(COUPON, "discount", {"free_shipping": False})),
+            "'free_shipping' in coupons[0].discount must be true",
+        ),
+        (
+            with_coupon(setting(COUPON, "discount", {"free_shipping": "yes"})),
+            "'free_shipping' in coupons[0].discount must be true",
+        ),
+        (
+            with_coupon(setting(COUPON, "verification", "expired")),
+            "unknown coupon verification in coupons[0]: 'expired'",
+        ),
+        (with_coupon(setting(COUPON, "verification", True)), "'verification' in coupons[0] must be a string or null"),
+        (
+            with_coupon(setting(COUPON, "eligibility_known", "no")),
+            "'eligibility_known' in coupons[0] must be true or false",
+        ),
         (
             with_coupon(setting(COUPON, "discount", {"percent": 10})),
             "'percent' in coupons[0].discount must be a decimal string",

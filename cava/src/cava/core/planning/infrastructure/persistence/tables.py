@@ -46,6 +46,9 @@ source_orders = sa.Table(
     sa.Column("source", sa.Text, nullable=False),
     sa.Column("seller", sa.Text, nullable=True),
     sa.Column("shipping", sa.Text, nullable=False),
+    sa.Column("free_shipping_coupon", sa.Text, nullable=True),
+    sa.Column("optimistic_shipping", sa.Text, nullable=True),
+    sa.Column("optimistic_free_shipping_coupon", sa.Text, nullable=True),
 )
 
 planned_items = sa.Table(
@@ -71,6 +74,21 @@ planned_items = sa.Table(
 
 order_coupons = sa.Table(
     "order_coupons",
+    planning_metadata,
+    sa.Column("buy_plan_id", sa.Text, primary_key=True),
+    sa.Column("order_number", sa.Integer, primary_key=True, autoincrement=False),
+    sa.Column("coupon_number", sa.Integer, primary_key=True, autoincrement=False),
+    sa.Column("code", sa.Text, nullable=False),
+    sa.Column("discount", sa.Text, nullable=False),
+    sa.ForeignKeyConstraint(
+        ["buy_plan_id", "order_number"],
+        ["source_orders.buy_plan_id", "source_orders.order_number"],
+        ondelete="CASCADE",
+    ),
+)
+
+optimistic_order_coupons = sa.Table(
+    "optimistic_order_coupons",
     planning_metadata,
     sa.Column("buy_plan_id", sa.Text, primary_key=True),
     sa.Column("order_number", sa.Integer, primary_key=True, autoincrement=False),

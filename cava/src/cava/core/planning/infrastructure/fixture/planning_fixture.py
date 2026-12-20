@@ -17,6 +17,8 @@ from cava.core.planning.domain.coupon import (
     CouponMinimumBase,
     CouponPriceBase,
     CouponPriceBaseRule,
+    CouponVerification,
+    FreeShipping,
     PercentOff,
 )
 from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
@@ -161,7 +163,16 @@ def _coupon_from(value: Any, where: str) -> Coupon:
         value,
         where,
         required={"code", "source", "discount"},
-        optional={"seller", "minimum", "eligible_products", "stackable", "multi_use", "expires_at"},
+        optional={
+            "seller",
+            "minimum",
+            "eligible_products",
+            "stackable",
+            "multi_use",
+            "expires_at",
+            "verification",
+            "eligibility_known",
+        },
     )
     expires_at_text = _optional_str(coupon, "expires_at", where)
     return Coupon(
@@ -173,6 +184,12 @@ def _coupon_from(value: Any, where: str) -> Coupon:
         stackable=_optional_tri_state(coupon, "stackable", where),
         multi_use=_optional_bool(coupon, "multi_use", where, default=False),
         expires_at=None if expires_at_text is None else datetime.fromisoformat(expires_at_text),
+        verification=_enum_member(
+            CouponVerification,
+            _optional_str(coupon, "verification", where) or CouponVerification.UNVERIFIED.value,
+            f"coupon verification in {where}",
+        ),
+        eligibility_known=_optional_bool(coupon, "eligibility_known", where, default=True),
     )
 
 
@@ -186,7 +203,13 @@ def _coupon_discount_from(value: Any, where: str) -> CouponDiscount:
         )
     if keys == {"amount"}:
         return AmountOff(Money.of(_require_str(value, "amount", discount_where)))
-    raise _FixtureProblem(f"'discount' in {where} needs either 'percent' (with an optional 'cap') or 'amount'")
+    if keys == {"free_shipping"}:
+        if value["free_shipping"] is not True:
+            raise _FixtureProblem(f"'free_shipping' in {discount_where} must be true")
+        return FreeShipping()
+    raise _FixtureProblem(
+        f"'discount' in {where} needs either 'percent' (with an optional 'cap'), 'amount' or 'free_shipping'"
+    )
 
 
 def _coupon_minimum_from(value: Any, where: str) -> CouponMinimum:

@@ -11,6 +11,8 @@ from cava.core.planning.domain.coupon import (
     CouponMinimumBase,
     CouponPriceBase,
     CouponPriceBaseRule,
+    CouponVerification,
+    FreeShipping,
     PercentOff,
 )
 from cava.core.planning.domain.values import OrderGroup, ProductId
@@ -22,15 +24,26 @@ NATAL_EXPIRY = datetime(2026, 12, 19, 23, 59, tzinfo=BUSINESS_TIME_ZONE)
 
 
 def a_coupon(
-    discount: PercentOff | AmountOff,
+    discount: PercentOff | AmountOff | FreeShipping,
     *,
     code: str = "TATU10",
     group: OrderGroup = KABUM,
     minimum: CouponMinimum | None = None,
     stackable: bool | None = None,
     expires_at: datetime | None = None,
+    verification: CouponVerification = CouponVerification.UNVERIFIED,
+    eligibility_known: bool = True,
 ) -> Coupon:
-    return Coupon(CouponCode(code), group, discount, minimum=minimum, stackable=stackable, expires_at=expires_at)
+    return Coupon(
+        CouponCode(code),
+        group,
+        discount,
+        minimum=minimum,
+        stackable=stackable,
+        expires_at=expires_at,
+        verification=verification,
+        eligibility_known=eligibility_known,
+    )
 
 
 def ten_percent(cap: str | None = None) -> PercentOff:
@@ -162,9 +175,21 @@ def test_a_coupon_without_expiry_never_expires() -> None:
     assert not a_coupon(ten_percent()).is_expired_at(datetime(2099, 1, 1, tzinfo=BUSINESS_TIME_ZONE))
 
 
-@pytest.mark.parametrize(("stackable", "expected"), [(None, False), (False, False), (True, True)])
-def test_unknown_stackability_counts_as_non_stackable(stackable: bool | None, expected: bool) -> None:
-    assert a_coupon(ten_percent(), stackable=stackable).is_stackable is expected
+@pytest.mark.parametrize(
+    ("discount", "stackable", "expected"),
+    [
+        (ten_percent(), None, False),
+        (ten_percent(), True, True),
+        (ten_percent(), False, False),
+        (FreeShipping(), None, True),
+        (FreeShipping(), True, True),
+        (FreeShipping(), False, False),
+    ],
+)
+def test_unknown_stackability_is_non_stackable_for_a_discount_and_stackable_for_free_shipping(
+    discount: PercentOff | FreeShipping, stackable: bool | None, expected: bool
+) -> None:
+    assert a_coupon(discount, stackable=stackable).is_stackable is expected
 
 
 def test_usage_key_is_the_source_and_the_code() -> None:
@@ -187,3 +212,70 @@ def test_max_discount_is_the_cap_or_the_face_value() -> None:
     assert a_coupon(ten_percent("100.00")).max_discount == Money.of("100.00")
     assert a_coupon(ten_percent()).max_discount is None
     assert a_coupon(AmountOff(Money.of("50.00"))).max_discount == Money.of("50.00")
+
+
+def test_a_free_shipping_coupon_never_discounts_items() -> None:
+    free_shipping = a_coupon(FreeShipping(), code="FRETEGRATIS")
+
+    assert free_shipping.discount_on(Money.of("1600.00")) == Money.zero()
+    assert free_shipping.max_discount == Money.zero()
+
+
+def test_only_a_free_shipping_discount_makes_a_free_shipping_coupon() -> None:
+    assert a_coupon(FreeShipping()).is_free_shipping
+    assert not a_coupon(ten_percent()).is_free_shipping
+    assert not a_coupon(AmountOff(Money.of("50.00"))).is_free_shipping
+
+
+def test_a_coupon_is_unverified_with_known_eligibility_by_default() -> None:
+    coupon = Coupon(CouponCode("TATU10"), KABUM, ten_percent())
+
+    assert coupon.verification is CouponVerification.UNVERIFIED
+    assert coupon.eligibility_known is True
+    assert not coupon.is_verified
+
+
+@pytest.mark.parametrize(
+    ("verification", "eligibility_known", "expected"),
+    [
+        (CouponVerification.VERIFIED, True, True),
+        (CouponVerification.VERIFIED, False, False),
+        (CouponVerification.UNVERIFIED, True, False),
+        (CouponVerification.FAILED, True, False),
+    ],
+)
+def test_only_a_verified_coupon_with_known_eligibility_counts_as_verified(
+    verification: CouponVerification, eligibility_known: bool, expected: bool
+) -> None:
+    coupon = a_coupon(ten_percent(), verification=verification, eligibility_known=eligibility_known)
+
+    assert coupon.is_verified is expected
+
+
+@pytest.mark.parametrize(
+    ("verification", "expected"),
+    [(CouponVerification.FAILED, True), (CouponVerification.UNVERIFIED, False), (CouponVerification.VERIFIED, False)],
+)
+def test_only_a_failed_coupon_is_failed(verification: CouponVerification, expected: bool) -> None:
+    assert a_coupon(ten_percent(), verification=verification).is_failed is expected
+
+
+@pytest.mark.parametrize(("order_subtotal", "expected"), [("999.99", False), ("1000.00", True)])
+def test_a_free_shipping_coupon_waives_shipping_from_its_whole_order_minimum(
+    order_subtotal: str, expected: bool
+) -> None:
+    fretegratis = a_coupon(
+        FreeShipping(), code="FRETEGRATIS", minimum=CouponMinimum(Money.of("1000.00"), CouponMinimumBase.WHOLE_ORDER)
+    )
+
+    assert fretegratis.waives_shipping_for(Money.of(order_subtotal), Money.of(order_subtotal)) is expected
+
+
+def test_a_free_shipping_coupon_without_an_eligible_item_waives_nothing() -> None:
+    fretegratis = a_coupon(FreeShipping(), code="FRETEGRATIS")
+
+    assert not fretegratis.waives_shipping_for(Money.zero(), Money.of("500.00"))
+
+
+def test_a_discount_coupon_never_waives_shipping() -> None:
+    assert not a_coupon(ten_percent()).waives_shipping_for(Money.of("500.00"), Money.of("500.00"))
