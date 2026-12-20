@@ -4,7 +4,7 @@ Product document: [docs/product.md](docs/product.md) (problem, language, archite
 
 ## Development Pipeline
 
-- **Base branch:** `main`. Work on a branch per issue, open a PR, squash-merge.
+- **Base branch:** `main`. Work on a branch per issue, open a PR, merge it with a merge commit (no squash).
 - **Labels:** component (`cava`, `store`, `relay`, `contract`, `platform`) + type (`type:feature`, `type:chore`, `type:bug`, `type:epic`) + size (`size:S|M|L`) + priority (`priority:high|medium|low`). Epics link their issues as sub-issues; "Depends on" is also recorded as GitHub "blocked by".
 - **GitHub Project:** "TatuDaki" #3 — https://github.com/users/victordfb/projects/3 (Status Todo/In Progress/Done, Size S/M/L, Priority P0/P1/P2 = high/medium/low). Every new issue is added to it with Size and Priority set from its labels.
 - **Commit messages:** first line `feat:`, `fix:` or `chore:` + description; exactly one blank line; last line the issue number (`#12`). Never any `Co-Authored-By` or other trailer or attribution line, in commits or PR bodies.
