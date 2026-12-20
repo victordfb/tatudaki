@@ -13,7 +13,11 @@ from cava.core.planning.application.commands.create_buy_plan import BuyPlanCreat
 from cava.core.planning.application.queries.get_plan import AppliedCouponView, BuyPlanView, GetPlan
 from cava.core.planning.application.queries.list_plans import ListPlans
 from cava.core.planning.infrastructure.fixture.planning_fixture import load_planning_fixture
-from cava.core.planning.infrastructure.in_memory import InMemoryCouponCatalog, InMemoryOfferCatalog
+from cava.core.planning.infrastructure.in_memory import (
+    InMemoryCashbackCatalog,
+    InMemoryCouponCatalog,
+    InMemoryOfferCatalog,
+)
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE, FakeClock
 from cava.core.shared_kernel.money import Money, format_brl
 from cava.core.shared_kernel.result import Err, Ok, Result
@@ -544,6 +548,7 @@ def list_plans_returns_the_plan(planned: PlannedFixture) -> None:
             clock=FakeClock(PLANNING_INSTANT),
             offer_catalog=InMemoryOfferCatalog((), ()),
             coupon_catalog=InMemoryCouponCatalog(),
+            cashback_catalog=InMemoryCashbackCatalog(),
         )
         summaries = _value_of(mediator.send(ListPlans()))
     finally:
@@ -569,6 +574,7 @@ def _plan(fixture_document: FixtureDocument, tmp_path: Path) -> PlannedFixture:
             clock=FakeClock(PLANNING_INSTANT),
             offer_catalog=fixture.offer_catalog,
             coupon_catalog=fixture.coupon_catalog,
+            cashback_catalog=fixture.cashback_catalog,
         )
         created = _value_of(mediator.send(fixture.create_buy_plan))
         view = _value_of(mediator.send(GetPlan(created.buy_plan_id)))

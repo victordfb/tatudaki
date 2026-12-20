@@ -25,6 +25,8 @@ class BuyPlanCreated:
     buy_plan_id: UUID
     shopping_list_id: UUID
     pay_now: Money
+    cashback: Money
+    real_total: Money
 
 
 @dataclass(frozen=True, slots=True)

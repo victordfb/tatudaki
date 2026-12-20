@@ -1,9 +1,10 @@
 import uuid
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Literal
 
+from cava.core.planning.domain.cashback import CashbackKind, CashbackRule, EarnedCashback, earned_cashback
 from cava.core.planning.domain.coupon import Coupon, CouponCode
 from cava.core.planning.domain.offer import Offer, OfferId
 from cava.core.planning.domain.plan_problem import CouponUse, PlanProblem, PlanSolution
@@ -49,23 +50,29 @@ class AppliedCoupon:
 
 @dataclass(frozen=True, slots=True)
 class CouponOutcome:
-    """An order's charged shipping and coupons under one set of coupons; the optimistic total uses it (BR-BP-13)."""
+    """An order's charged shipping, coupons and the cashback they leave under one set of coupons; the optimistic total
+    uses it (BR-BP-13, BR-BP-15)."""
 
     shipping: Money
     coupons: tuple[AppliedCoupon, ...] = ()
     free_shipping_coupon: CouponCode | None = None
+    earned_cashback: tuple[EarnedCashback, ...] = ()
 
     @property
     def discount(self) -> Money:
         return Money.total(coupon.discount for coupon in self.coupons)
+
+    @property
+    def cashback(self) -> Money:
+        return Money.total(earned.amount for earned in self.earned_cashback)
 
 
 @dataclass(frozen=True, slots=True)
 class SourceOrder:
     """One placed order per order group, paid with one payment method; shipping charged once and waived by the
     free-shipping threshold or a free-shipping coupon; coupons never take the order below zero; its totals count
-    verified coupons only, and the optimistic outcome shows the order if its unverified coupons also work (BR-BP-6,
-    BR-BP-7, BR-BP-10, BR-BP-12, BR-BP-13)."""
+    verified coupons only, and the optimistic outcome shows the order if its unverified coupons also work; its real
+    total subtracts the cashback it earns later (BR-BP-6, BR-BP-7, BR-BP-10, BR-BP-12, BR-BP-13, BR-BP-15)."""
 
     order_group: OrderGroup
     items: tuple[PlannedItem, ...]
@@ -73,6 +80,7 @@ class SourceOrder:
     coupons: tuple[AppliedCoupon, ...] = ()
     free_shipping_coupon: CouponCode | None = None  # set only when it waives a positive fee (BR-BP-12)
     optimistic_outcome: CouponOutcome | None = None  # None: unverified coupons change nothing on this order
+    earned_cashback: tuple[EarnedCashback, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.items:
@@ -86,21 +94,25 @@ class SourceOrder:
         _check_coupons(
             self.order_group, self.coupons, self.free_shipping_coupon, self.shipping, self.subtotal, "primary"
         )
-        if self.optimistic_outcome is None:
+        _check_cashback(self.order_group, self.earned_cashback, self.subtotal - self.discount, "primary")
+        outcome = self.optimistic_outcome
+        if outcome is None:
             return
         _check_coupons(
             self.order_group,
-            self.optimistic_outcome.coupons,
-            self.optimistic_outcome.free_shipping_coupon,
-            self.optimistic_outcome.shipping,
+            outcome.coupons,
+            outcome.free_shipping_coupon,
+            outcome.shipping,
             self.subtotal,
             "optimistic",
         )
-        if self.optimistic_total > self.total:
+        _check_cashback(self.order_group, outcome.earned_cashback, self.subtotal - outcome.discount, "optimistic")
+        if self.optimistic_real_total > self.real_total:
             raise ValueError(
-                f"the optimistic total of the order at {self.order_group.display_name} exceeds its total (BR-BP-13)"
+                f"the optimistic real total of the order at {self.order_group.display_name} exceeds its real total "
+                "(BR-BP-13)"
             )
-        if self.optimistic_outcome == CouponOutcome(self.shipping, self.coupons, self.free_shipping_coupon):
+        if outcome == self._primary_outcome:
             object.__setattr__(self, "optimistic_outcome", None)
 
     @property
@@ -120,14 +132,30 @@ class SourceOrder:
         return self.subtotal + self.shipping - self.discount
 
     @property
+    def cashback(self) -> Money:
+        return Money.total(earned.amount for earned in self.earned_cashback)
+
+    @property
+    def real_total(self) -> Money:
+        return self.total - self.cashback
+
+    @property
     def optimistic(self) -> CouponOutcome:
         if self.optimistic_outcome is not None:
             return self.optimistic_outcome
-        return CouponOutcome(self.shipping, self.coupons, self.free_shipping_coupon)
+        return self._primary_outcome
 
     @property
     def optimistic_total(self) -> Money:
         return self.subtotal + self.optimistic.shipping - self.optimistic.discount
+
+    @property
+    def optimistic_real_total(self) -> Money:
+        return self.optimistic_total - self.optimistic.cashback
+
+    @property
+    def _primary_outcome(self) -> CouponOutcome:
+        return CouponOutcome(self.shipping, self.coupons, self.free_shipping_coupon, self.earned_cashback)
 
 
 def _check_coupons(
@@ -165,6 +193,39 @@ def _check_coupons(
         )
 
 
+def _check_cashback(
+    order_group: OrderGroup,
+    earned: tuple[EarnedCashback, ...],
+    subtotal_after_coupons: Money,
+    which: Literal["primary", "optimistic"],
+) -> None:
+    """The cashback invariants shared by an order's primary figures and its optimistic outcome (BR-DSC-11,
+    BR-DSC-12)."""
+    group_name = order_group.display_name
+    subject = (
+        f"the optimistic outcome of the order at {group_name}"
+        if which == "optimistic"
+        else f"the order at {group_name}"
+    )
+    seen_providers: set[str] = set()
+    for cashback in earned:
+        if cashback.provider in seen_providers:
+            raise ValueError(f"{subject} earns cashback from {cashback.provider} twice")
+        seen_providers.add(cashback.provider)
+        if cashback.amount > subtotal_after_coupons:
+            raise ValueError(
+                f"{subject} cashback from {cashback.provider} exceeds what its items cost after coupons (BR-DSC-11)"
+            )
+    portals = sorted(cashback.provider for cashback in earned if cashback.kind is CashbackKind.PORTAL)
+    if len(portals) > 1:
+        raise ValueError(f"{subject} earns cashback from portals {portals}; one order uses one portal (BR-DSC-12)")
+    source_programs = sorted(cashback.provider for cashback in earned if cashback.kind is CashbackKind.SOURCE_PROGRAM)
+    if len(source_programs) > 1:
+        raise ValueError(
+            f"{subject} earns cashback from own programs {source_programs}; a source has one own program (BR-DSC-12)"
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class BuyPlan:
     buy_plan_id: BuyPlanId
@@ -186,6 +247,23 @@ class BuyPlan:
         """What would leave the account if the unverified coupons also work (BR-BP-13); for information, never the
         plan's cost."""
         return Money.total(order.optimistic_total for order in self.source_orders)
+
+    @property
+    def cashback(self) -> Money:
+        return Money.total(order.cashback for order in self.source_orders)
+
+    @property
+    def real_total(self) -> Money:
+        """What the plan really costs once the cashback comes back; the optimizer minimizes it (BR-BP-15)."""
+        return self.pay_now - self.cashback
+
+    @property
+    def optimistic_cashback(self) -> Money:
+        return Money.total(order.optimistic.cashback for order in self.source_orders)
+
+    @property
+    def optimistic_real_total(self) -> Money:
+        return self.optimistic_pay_now - self.optimistic_cashback
 
     @classmethod
     def from_solution(
@@ -269,16 +347,24 @@ class BuyPlan:
             )
             subtotal = Money.total(item.subtotal for item in items)
             shipping_before_coupons = problem.shipping_for(group, subtotal)
-            primary = _coupon_outcome(
-                problem, coupons_by_group.get(group, []), items, offers_by_id, shipping_before_coupons
+            cashback_rules = problem.cashback_rules_for(group)
+            primary_coupons = coupons_by_group.get(group, [])
+            optimistic_coupons = optimistic_coupons_by_group.get(group, [])
+            primary = _with_cashback(
+                _coupon_outcome(problem, primary_coupons, items, offers_by_id, shipping_before_coupons),
+                primary_coupons,
+                subtotal,
+                cashback_rules,
             )
-            optimistic = _coupon_outcome(
-                problem, optimistic_coupons_by_group.get(group, []), items, offers_by_id, shipping_before_coupons
+            optimistic = _with_cashback(
+                _coupon_outcome(problem, optimistic_coupons, items, offers_by_id, shipping_before_coupons),
+                optimistic_coupons,
+                subtotal,
+                cashback_rules,
             )
-            # Only a time-limited optimistic solve can do worse; the optimistic total is never above the primary one.
-            optimistic_is_worse = (
-                subtotal + optimistic.shipping - optimistic.discount > subtotal + primary.shipping - primary.discount
-            )
+            # Only a time-limited optimistic solve can do worse; the optimistic real total is never above the primary
+            # one.
+            optimistic_is_worse = _real_total_of(subtotal, optimistic) > _real_total_of(subtotal, primary)
             source_orders.append(
                 SourceOrder(
                     group,
@@ -287,6 +373,7 @@ class BuyPlan:
                     primary.coupons,
                     primary.free_shipping_coupon,
                     None if optimistic_is_worse else optimistic,
+                    primary.earned_cashback,
                 )
             )
         return cls(
@@ -363,6 +450,22 @@ def _coupon_outcome(
     if shipping_before_coupons.is_positive():
         return CouponOutcome(Money.zero(), applied, coupon.code)
     return CouponOutcome(shipping_before_coupons, applied)
+
+
+def _with_cashback(
+    outcome: CouponOutcome, coupons: list[Coupon], items_subtotal: Money, rules: tuple[CashbackRule, ...]
+) -> CouponOutcome:
+    """The cashback an order earns under one coupon choice; only the coupons it really uses (discounting, or waiving
+    a positive fee) can void a rule (BR-DSC-12)."""
+    used_codes = {coupon.code for coupon in outcome.coupons}
+    if outcome.free_shipping_coupon is not None:
+        used_codes.add(outcome.free_shipping_coupon)
+    used_coupons = [coupon for coupon in coupons if coupon.code in used_codes]
+    return replace(outcome, earned_cashback=earned_cashback(rules, items_subtotal, outcome.discount, used_coupons))
+
+
+def _real_total_of(subtotal: Money, outcome: CouponOutcome) -> Money:
+    return subtotal + outcome.shipping - outcome.discount - outcome.cashback
 
 
 def _applied_coupons(

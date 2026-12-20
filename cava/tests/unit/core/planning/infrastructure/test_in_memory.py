@@ -3,12 +3,14 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId, PlannedItem, SourceOrder
+from cava.core.planning.domain.cashback import CashbackKind, CashbackRule
 from cava.core.planning.domain.coupon import AmountOff, Coupon, CouponCode, CouponPriceBase, CouponPriceBaseRule
 from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
 from cava.core.planning.infrastructure.in_memory import (
     InMemoryBuyPlanRepository,
+    InMemoryCashbackCatalog,
     InMemoryCouponCatalog,
     InMemoryOfferCatalog,
     InMemoryShoppingListRepository,
@@ -108,6 +110,20 @@ def test_coupon_catalog_is_empty_by_default() -> None:
 
     assert catalog.coupons_for(frozenset({KABUM})) == ()
     assert catalog.coupon_price_bases_for(frozenset({"Kabum"})) == ()
+
+
+def test_cashback_catalog_returns_the_rules_of_the_requested_sources_in_insertion_order() -> None:
+    pichau_meliuz = CashbackRule("Pichau", "Méliuz", CashbackKind.PORTAL, Decimal("2"))
+    terabyte_meliuz = CashbackRule("Terabyte", "Méliuz", CashbackKind.PORTAL, Decimal("4"))
+    kabum_program = CashbackRule("Kabum", "Kabum", CashbackKind.SOURCE_PROGRAM, Decimal("1"))
+    catalog = InMemoryCashbackCatalog([pichau_meliuz, terabyte_meliuz, kabum_program])
+
+    assert catalog.cashback_rules_for(frozenset({"Kabum", "Pichau"})) == (pichau_meliuz, kabum_program)
+    assert catalog.cashback_rules_for(frozenset({"Mercado Livre"})) == ()
+
+
+def test_cashback_catalog_is_empty_by_default() -> None:
+    assert InMemoryCashbackCatalog().cashback_rules_for(frozenset({"Kabum"})) == ()
 
 
 def test_shopping_list_repository_stores_by_id() -> None:

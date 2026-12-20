@@ -10,7 +10,11 @@ from cava.app.database import create_database_engine, upgrade_database
 from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan, InvalidShoppingList
 from cava.core.planning.application.queries.get_plan import GetPlan, PlanNotFound
 from cava.core.planning.application.queries.list_plans import ListPlans
-from cava.core.planning.infrastructure.in_memory import InMemoryCouponCatalog, InMemoryOfferCatalog
+from cava.core.planning.infrastructure.in_memory import (
+    InMemoryCashbackCatalog,
+    InMemoryCouponCatalog,
+    InMemoryOfferCatalog,
+)
 from cava.core.shared_kernel.clock import SaoPauloClock
 from cava.core.shared_kernel.messaging import Mediator, NoHandlerRegistered, Query
 from cava.core.shared_kernel.result import Err, Ok
@@ -30,6 +34,7 @@ def mediator(tmp_path: Path) -> Mediator:
         clock=SaoPauloClock(),
         offer_catalog=InMemoryOfferCatalog((), ()),
         coupon_catalog=InMemoryCouponCatalog(),
+        cashback_catalog=InMemoryCashbackCatalog(),
     )
 
 

@@ -122,6 +122,19 @@ def test_coupon_cannot_expire_at_a_naive_datetime() -> None:
         a_coupon(ten_percent(), expires_at=datetime(2026, 12, 19, 23, 59))
 
 
+def test_a_coupon_without_a_cashback_provider_comes_from_outside_any_portal() -> None:
+    assert a_coupon(ten_percent()).cashback_provider is None
+    assert Coupon(CouponCode("MELIUZ100"), KABUM, ten_percent(), cashback_provider="Méliuz").cashback_provider == (
+        "Méliuz"
+    )
+
+
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_a_coupon_cashback_provider_cannot_be_blank(blank: str) -> None:
+    with pytest.raises(ValueError, match="coupon TATU10 has a blank cashback provider"):
+        Coupon(CouponCode("TATU10"), KABUM, ten_percent(), cashback_provider=blank)
+
+
 @pytest.mark.parametrize(("cap", "expected_discount"), [("100.00", "100.00"), ("150.00", "150.00"), (None, "200.00")])
 def test_percent_discount_is_limited_by_its_cap(cap: str | None, expected_discount: str) -> None:
     assert a_coupon(ten_percent(cap)).discount_on(Money.of("2000.00")) == Money.of(expected_discount)
