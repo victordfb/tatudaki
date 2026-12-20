@@ -8,7 +8,14 @@ from sqlalchemy import Engine
 from sqlalchemy.exc import IntegrityError
 
 from cava.app.database import create_database_engine, upgrade_database
-from cava.core.planning.domain.buy_plan import AppliedCoupon, BuyPlan, BuyPlanId, PlannedItem, SourceOrder
+from cava.core.planning.domain.buy_plan import (
+    AppliedCoupon,
+    BuyPlan,
+    BuyPlanId,
+    CouponOutcome,
+    PlannedItem,
+    SourceOrder,
+)
 from cava.core.planning.domain.coupon import CouponCode
 from cava.core.planning.domain.offer import OfferId
 from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId
@@ -144,6 +151,99 @@ def test_the_loaded_discount_and_totals_include_the_applied_coupons(
     assert loaded.source_orders[0].total == Money.of("2847.85")
     assert loaded.source_orders[1].discount == Money.of("0.00")
     assert loaded.pay_now == Money.of("3956.75")
+
+
+def a_buy_plan_with_a_free_shipping_coupon_and_an_optimistic_outcome_on_its_second_order(
+    shopping_list_id: ShoppingListId,
+) -> BuyPlan:
+    buy_plan = a_buy_plan(shopping_list_id)
+    kabum_order, mercado_livre_order = buy_plan.source_orders
+    mercado_livre_order = replace(
+        mercado_livre_order,
+        shipping=Money.zero(),
+        free_shipping_coupon=CouponCode("FRETEGRATIS"),
+        optimistic_outcome=CouponOutcome(
+            shipping=Money.zero(),
+            coupons=(
+                AppliedCoupon(CouponCode("MELI50"), Money.of("50.00")),
+                AppliedCoupon(CouponCode("XYZ5"), Money.of("53.95")),
+            ),
+            free_shipping_coupon=CouponCode("FRETEGRATIS"),
+        ),
+    )
+    return replace(buy_plan, source_orders=(kabum_order, mercado_livre_order))
+
+
+def test_free_shipping_coupons_and_optimistic_outcomes_are_read_back_on_their_own_source_order(
+    engine: Engine, saved_shopping_list: ShoppingList
+) -> None:
+    repository = SqliteBuyPlanRepository(engine)
+    buy_plan = a_buy_plan_with_a_free_shipping_coupon_and_an_optimistic_outcome_on_its_second_order(
+        saved_shopping_list.shopping_list_id
+    )
+
+    repository.add(buy_plan)
+    loaded = repository.get(buy_plan.buy_plan_id)
+
+    assert loaded == buy_plan
+    assert loaded is not None
+    kabum_order, mercado_livre_order = loaded.source_orders
+    assert (kabum_order.free_shipping_coupon, kabum_order.optimistic_outcome) == (None, None)
+    assert mercado_livre_order.free_shipping_coupon == CouponCode("FRETEGRATIS")
+    assert mercado_livre_order.optimistic_outcome is not None
+    assert [coupon.code.value for coupon in mercado_livre_order.optimistic_outcome.coupons] == ["MELI50", "XYZ5"]
+    assert mercado_livre_order.optimistic_outcome.free_shipping_coupon == CouponCode("FRETEGRATIS")
+    assert mercado_livre_order.coupons == ()
+
+
+def test_an_optimistic_outcome_without_a_free_shipping_coupon_is_read_back_unchanged(
+    engine: Engine, saved_shopping_list: ShoppingList
+) -> None:
+    repository = SqliteBuyPlanRepository(engine)
+    buy_plan = a_buy_plan(saved_shopping_list.shopping_list_id)
+    kabum_order, mercado_livre_order = buy_plan.source_orders
+    optimistic_outcome = CouponOutcome(Money.of("29.90"), (AppliedCoupon(CouponCode("MELI50"), Money.of("50.00")),))
+    buy_plan = replace(
+        buy_plan, source_orders=(kabum_order, replace(mercado_livre_order, optimistic_outcome=optimistic_outcome))
+    )
+
+    repository.add(buy_plan)
+    loaded = repository.get(buy_plan.buy_plan_id)
+
+    assert loaded == buy_plan
+    assert loaded is not None
+    assert loaded.source_orders[1].optimistic_outcome == optimistic_outcome
+
+
+def test_a_plan_without_free_shipping_coupons_or_optimistic_outcomes_loads_none_for_both(
+    engine: Engine, saved_shopping_list: ShoppingList
+) -> None:
+    repository = SqliteBuyPlanRepository(engine)
+    buy_plan = a_buy_plan(saved_shopping_list.shopping_list_id)
+
+    repository.add(buy_plan)
+    loaded = repository.get(buy_plan.buy_plan_id)
+
+    assert loaded is not None
+    assert [(order.free_shipping_coupon, order.optimistic_outcome) for order in loaded.source_orders] == [
+        (None, None),
+        (None, None),
+    ]
+    assert loaded.optimistic_pay_now == loaded.pay_now
+
+
+def test_the_optimistic_pay_now_survives_the_round_trip(engine: Engine, saved_shopping_list: ShoppingList) -> None:
+    repository = SqliteBuyPlanRepository(engine)
+    buy_plan = a_buy_plan_with_a_free_shipping_coupon_and_an_optimistic_outcome_on_its_second_order(
+        saved_shopping_list.shopping_list_id
+    )
+
+    repository.add(buy_plan)
+    loaded = repository.get(buy_plan.buy_plan_id)
+
+    assert loaded is not None
+    assert loaded.pay_now == Money.of("4076.90")
+    assert loaded.optimistic_pay_now == Money.of("3972.95")
 
 
 def test_each_loaded_order_is_paid_with_the_method_of_its_items(

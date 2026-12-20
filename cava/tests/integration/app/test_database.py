@@ -15,6 +15,7 @@ PLANNING_TABLES = {
     "source_orders",
     "planned_items",
     "order_coupons",
+    "optimistic_order_coupons",
 }
 
 
@@ -32,7 +33,7 @@ def test_upgrade_creates_the_planning_tables_and_records_the_revision(engine: En
     upgrade_database(engine)
 
     assert set(inspect(engine).get_table_names()) == PLANNING_TABLES | {"alembic_version"}
-    assert applied_revisions(engine) == ["planning_0002"]
+    assert applied_revisions(engine) == ["planning_0003"]
 
 
 def test_upgrading_an_up_to_date_database_changes_nothing(engine: Engine) -> None:
@@ -41,7 +42,7 @@ def test_upgrading_an_up_to_date_database_changes_nothing(engine: Engine) -> Non
     upgrade_database(engine)
 
     assert set(inspect(engine).get_table_names()) == PLANNING_TABLES | {"alembic_version"}
-    assert applied_revisions(engine) == ["planning_0002"]
+    assert applied_revisions(engine) == ["planning_0003"]
 
 
 def test_the_table_definitions_match_the_migrated_schema(engine: Engine) -> None:

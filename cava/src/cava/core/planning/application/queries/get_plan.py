@@ -26,6 +26,17 @@ class AppliedCouponView:
 
 
 @dataclass(frozen=True, slots=True)
+class OptimisticOrderView:
+    """The order if its unverified coupons also work; equal to the primary figures when they change nothing."""
+
+    shipping: Money
+    coupons: tuple[AppliedCouponView, ...]
+    free_shipping_coupon: str | None
+    discount: Money
+    total: Money
+
+
+@dataclass(frozen=True, slots=True)
 class SourceOrderView:
     source: str
     seller: str | None
@@ -35,8 +46,10 @@ class SourceOrderView:
     subtotal: Money
     shipping: Money
     coupons: tuple[AppliedCouponView, ...]
+    free_shipping_coupon: str | None
     discount: Money
     total: Money  # subtotal + shipping - discount
+    optimistic: OptimisticOrderView
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +60,7 @@ class BuyPlanView:
     created_at: datetime
     source_orders: tuple[SourceOrderView, ...]
     pay_now: Money
+    optimistic_pay_now: Money
 
 
 @dataclass(frozen=True, slots=True)

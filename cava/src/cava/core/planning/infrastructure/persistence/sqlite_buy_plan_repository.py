@@ -2,9 +2,16 @@ from collections import defaultdict
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Connection, Engine, Row, insert, select
+from sqlalchemy import Connection, Engine, Row, Table, insert, select
 
-from cava.core.planning.domain.buy_plan import AppliedCoupon, BuyPlan, BuyPlanId, PlannedItem, SourceOrder
+from cava.core.planning.domain.buy_plan import (
+    AppliedCoupon,
+    BuyPlan,
+    BuyPlanId,
+    CouponOutcome,
+    PlannedItem,
+    SourceOrder,
+)
 from cava.core.planning.domain.coupon import CouponCode
 from cava.core.planning.domain.offer import OfferId
 from cava.core.planning.domain.shopping_list import ShoppingListId
@@ -17,6 +24,7 @@ from cava.core.planning.infrastructure.persistence.sqlite_values import (
 )
 from cava.core.planning.infrastructure.persistence.tables import (
     buy_plans,
+    optimistic_order_coupons,
     order_coupons,
     planned_items,
     source_orders,
@@ -47,6 +55,13 @@ class SqliteBuyPlanRepository:
                         "source": source_order.order_group.source,
                         "seller": source_order.order_group.seller,
                         "shipping": money_to_text(source_order.shipping),
+                        "free_shipping_coupon": _code_text(source_order.free_shipping_coupon),
+                        "optimistic_shipping": None
+                        if source_order.optimistic_outcome is None
+                        else money_to_text(source_order.optimistic_outcome.shipping),
+                        "optimistic_free_shipping_coupon": None
+                        if source_order.optimistic_outcome is None
+                        else _code_text(source_order.optimistic_outcome.free_shipping_coupon),
                     }
                     for order_number, source_order in numbered_orders
                 ],
@@ -71,19 +86,22 @@ class SqliteBuyPlanRepository:
                     for item_number, item in enumerate(source_order.items, start=1)
                 ],
             )
-            coupon_rows = [
-                {
-                    "buy_plan_id": buy_plan_id,
-                    "order_number": order_number,
-                    "coupon_number": coupon_number,
-                    "code": coupon.code.value,
-                    "discount": money_to_text(coupon.discount),
-                }
-                for order_number, source_order in numbered_orders
-                for coupon_number, coupon in enumerate(source_order.coupons, start=1)
-            ]
-            if coupon_rows:  # SQLAlchemy rejects an executemany without parameters
-                connection.execute(insert(order_coupons), coupon_rows)
+            _insert_coupons(
+                connection,
+                order_coupons,
+                buy_plan_id,
+                [(order_number, source_order.coupons) for order_number, source_order in numbered_orders],
+            )
+            _insert_coupons(
+                connection,
+                optimistic_order_coupons,
+                buy_plan_id,
+                [
+                    (order_number, source_order.optimistic_outcome.coupons)
+                    for order_number, source_order in numbered_orders
+                    if source_order.optimistic_outcome is not None
+                ],
+            )
 
     def get(self, buy_plan_id: BuyPlanId) -> BuyPlan | None:
         with self._engine.connect() as connection:
@@ -110,16 +128,8 @@ def _load_buy_plan(connection: Connection, plan_row: Row[Any]) -> BuyPlan:
     for item_row in item_rows:
         items_by_order_number[item_row.order_number].append(_planned_item_from(item_row))
 
-    coupon_rows = connection.execute(
-        select(order_coupons)
-        .where(order_coupons.c.buy_plan_id == plan_row.id)
-        .order_by(order_coupons.c.order_number, order_coupons.c.coupon_number)
-    )
-    coupons_by_order_number: defaultdict[int, list[AppliedCoupon]] = defaultdict(list)
-    for coupon_row in coupon_rows:
-        coupons_by_order_number[coupon_row.order_number].append(
-            AppliedCoupon(CouponCode(coupon_row.code), text_to_money(coupon_row.discount))
-        )
+    coupons_by_order_number = _coupons_by_order_number(connection, order_coupons, plan_row.id)
+    optimistic_coupons_by_order_number = _coupons_by_order_number(connection, optimistic_order_coupons, plan_row.id)
 
     order_rows = connection.execute(
         select(source_orders).where(source_orders.c.buy_plan_id == plan_row.id).order_by(source_orders.c.order_number)
@@ -134,10 +144,63 @@ def _load_buy_plan(connection: Connection, plan_row: Row[Any]) -> BuyPlan:
                 items=tuple(items_by_order_number[order_row.order_number]),
                 shipping=text_to_money(order_row.shipping),
                 coupons=tuple(coupons_by_order_number[order_row.order_number]),
+                free_shipping_coupon=_code_of(order_row.free_shipping_coupon),
+                optimistic_outcome=None
+                if order_row.optimistic_shipping is None
+                else CouponOutcome(
+                    shipping=text_to_money(order_row.optimistic_shipping),
+                    coupons=tuple(optimistic_coupons_by_order_number[order_row.order_number]),
+                    free_shipping_coupon=_code_of(order_row.optimistic_free_shipping_coupon),
+                ),
             )
             for order_row in order_rows
         ),
     )
+
+
+def _insert_coupons(
+    connection: Connection,
+    coupon_table: Table,
+    buy_plan_id: str,
+    coupons_by_order_number: list[tuple[int, tuple[AppliedCoupon, ...]]],
+) -> None:
+    coupon_rows = [
+        {
+            "buy_plan_id": buy_plan_id,
+            "order_number": order_number,
+            "coupon_number": coupon_number,
+            "code": coupon.code.value,
+            "discount": money_to_text(coupon.discount),
+        }
+        for order_number, coupons in coupons_by_order_number
+        for coupon_number, coupon in enumerate(coupons, start=1)
+    ]
+    if coupon_rows:  # SQLAlchemy rejects an executemany without parameters
+        connection.execute(insert(coupon_table), coupon_rows)
+
+
+def _coupons_by_order_number(
+    connection: Connection, coupon_table: Table, buy_plan_id: str
+) -> defaultdict[int, list[AppliedCoupon]]:
+    coupon_rows = connection.execute(
+        select(coupon_table)
+        .where(coupon_table.c.buy_plan_id == buy_plan_id)
+        .order_by(coupon_table.c.order_number, coupon_table.c.coupon_number)
+    )
+    coupons_by_order_number: defaultdict[int, list[AppliedCoupon]] = defaultdict(list)
+    for coupon_row in coupon_rows:
+        coupons_by_order_number[coupon_row.order_number].append(
+            AppliedCoupon(CouponCode(coupon_row.code), text_to_money(coupon_row.discount))
+        )
+    return coupons_by_order_number
+
+
+def _code_text(code: CouponCode | None) -> str | None:
+    return None if code is None else code.value
+
+
+def _code_of(text: str | None) -> CouponCode | None:
+    return None if text is None else CouponCode(text)
 
 
 def _planned_item_from(item_row: Row[Any]) -> PlannedItem:
