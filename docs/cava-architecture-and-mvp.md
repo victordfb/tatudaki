@@ -1,0 +1,536 @@
+# Cava: Architecture and MVP Plan
+
+> TatuDaki's private buying engine. Give it a shopping list, it finds the cheapest way to buy it.
+
+Status: fifth draft (20 Dec 2026). Ready to start the engineering plan (§8 exact model, §17 handoff). Adds requests from the store over Kafka, deadlines and quote mode (§10b), to match `tatudaki-store-design.md`. MVP is a **Python desktop app** that collects data by **scraping in a real browser (Playwright)**.
+Remaining choices are marked **[DECIDE]**. No code is written yet.
+
+---
+
+## 1. What Cava is (and is not)
+
+**Cava does one job: find the optimal buy.** Buy, purchase and order optimization belongs to Cava and nothing else.
+
+> **Input:** a list of items and quantities (e.g. everything needed for 3 PCs).
+> **Output:** the cheapest way to buy all of it: which store or seller for each item, how many units, which coupon goes on each order, how to pay, the shipping, the cashback, and the total.
+
+It also **monitors prices 5 times a day**, so the answer is always fresh and the team is alerted when buying gets cheaper.
+
+**Cava is generic.** It can buy anything: PC parts, monitors, chairs, cables, packaging. It knows about prices, shipping, coupons, cashback, stock and sellers. It does **not** know what a CPU or a motherboard is.
+
+**Not Cava's job** (belongs to the store app, TatuDaki): what to buy, which parts are compatible, which builds to sell, store prices and margins. The store app decides *what*; Cava decides *where and how* for the least money.
+
+---
+
+## 2. MVP shape
+
+| Topic | MVP decision |
+|---|---|
+| App type | **Desktop app** (Windows), runs on our machine |
+| Language | **Python** (optimization libraries, flexibility to test other connector types) |
+| Data collection | **Scraping only**, through a real browser driven by **Playwright** |
+| Inputs | Shopping lists from the desktop screen or a file, and **purchase and quote requests from the store over Kafka** (§10b) |
+| Alerts | **In-app + Windows notifications**, behind a pluggable alert interface |
+| Architecture | **Clean architecture**, so connectors, alert channels, storage and UI can be swapped later |
+| Later | When TatuDaki sells and has a site: official APIs and affiliate feeds as new connectors, other alert channels, maybe a server version |
+
+---
+
+## 3. Big picture
+
+```
+   Store app (TatuDaki) or a person
+        │  shopping list: [item, quantity, alternatives, used allowed?]
+        ▼
+ ┌─────────────────────────── CAVA ───────────────────────────┐
+ │                                                            │
+ │  1. COLLECT          2. IDENTIFY         3. DISCOUNTS      │
+ │  prices, stock,  ──► same product   ◄──  coupons, PIX,     │
+ │  shipping rules      across sources      cashback + rules  │
+ │  (Playwright)                                              │
+ │        │                   │                   │           │
+ │        └───────────► 4. OPTIMIZE ◄─────────────┘           │
+ │                     cheapest combination of                │
+ │                     sources + shipping + discounts         │
+ │                            │                               │
+ │  5. MONITOR: re-collect 5×/day, re-optimize, alert         │
+ └────────────────────────────┼───────────────────────────────┘
+                              ▼
+        Buy plan: orders per store, items, coupon, payment,
+        shipping, cashback, total, savings ──► a person buys
+```
+
+---
+
+## 4. Module 1: Collect (prices, stock, shipping)
+
+One **connector** per source. A connector knows how to read its source and turn it into standard **offers**:
+
+| Field | Example |
+|---|---|
+| source / seller | `kabum` / `kabum` (or a Mercado Livre seller id) |
+| product identifiers | EAN/GTIN, manufacturer part number, brand + model, title |
+| price (card) / price (PIX) | 4,299.90 / 3,869.91 |
+| stock, max per customer | in stock / "limite de 2 por CPF" |
+| condition | new / used / refurbished |
+| url, seen_at | link and timestamp |
+
+Plus, per source, its **shipping rules** (§7).
+
+**First sources:** Kabum, Pichau, Terabyte, Mercado Livre. Then Amazon BR, Magazine Luiza, OLX and others. A new source works for every kind of product.
+
+**How we collect (MVP): browser scraping with Playwright.** The app opens a real browser (Chromium), runs searches, reads product pages, and uses each site's shipping calculator with our CEP. Rules:
+- Slow and polite: a few seconds between pages per site, one site at a time per browser, caching of pages that didn't change.
+- Respect each site's terms and robots.txt. No personal data of sellers beyond what's needed (LGPD).
+- A persistent browser profile per site, so cookies, CEP and (later) a logged-in buyer account survive between runs. A logged-in account also shows account coupons (e.g. Mercado Livre).
+- Headless by default, visible window when debugging or when a site asks for a human check.
+
+**Connector health check:** if a site changes and the data looks wrong (zero results, prices off by 10×), its offers are marked stale and an alert is raised, instead of the optimizer using bad data.
+
+**Why connectors stay:** every connector implements the same interface, so the rest of Cava doesn't know *how* data was fetched. Later a connector can be replaced by an official API or affiliate feed without touching the optimizer.
+
+---
+
+## 5. Module 2: Identify (same product, different listings)
+
+Generic, no category knowledge:
+1. **Exact codes first:** EAN/GTIN, manufacturer part number.
+2. **Brand + model text match** when codes are missing.
+3. **AI-assisted match** for what's left (a language model compares the title with the few closest known products). Optional, behind its own interface.
+4. **Review queue:** uncertain matches go to a person once; the answer is remembered.
+
+**Alternatives come from the caller, not from Cava.** A shopping list line can say "item A, or B, or C are all acceptable". Cava buys whichever is cheapest overall.
+
+**Condition comes from the caller too.** Every line is **new only** by default; a line can say **used allowed**, and only then are used offers considered for it.
+
+---
+
+## 6. Module 3: Discounts (coupons, PIX, cashback)
+
+| Discount type | Example | Rules stored |
+|---|---|---|
+| Store coupon, % off | `TATU10`: 10% off | min order, cap, eligible items/categories, expiry, stackable? |
+| Store coupon, fixed value | R$ 100 off over R$ 1,500 | min order, expiry |
+| Free shipping coupon | | min order, region |
+| Payment discount | 12% off on PIX | per store, sometimes per product |
+| **Cashback** | 3% back via a cashback site or store program | %, cap, min order; **counted in the total** |
+| Marketplace account coupons | Mercado Livre coupons | tied to our buyer account |
+
+**Cashback is counted** as a reduction of the total. The plan shows it on its own line ("you pay R$ X now, R$ Y comes back later") so cash flow stays visible.
+
+**Where coupons come from (MVP):** scraping store promo pages and coupon/cashback aggregator sites, plus coupons entered by hand. Each coupon is **verified** (worked recently) or **unverified**; the plan shows the total with verified coupons and the total if unverified ones also work.
+
+---
+
+## 7. Shipping model
+
+Shipping is per **order** (one per store, or per seller on marketplaces), not per item. Per source, in order of accuracy:
+1. **Real quote** for the basket to our CEP, read from the site's shipping calculator.
+2. **Rule:** fixed fee, free above R$ X, or fee per item / weight band.
+3. **Estimate table** from past orders, until real quotes exist.
+
+Delivery time is stored too (seller handling + shipping days to our CEP), so every offer has an **expected arrival date** and a plan can respect a **deadline** (§10b).
+
+---
+
+## 8. Module 4: Optimize (the core)
+
+### The problem
+For every line of the list, choose how many units to buy from which offer, so that:
+- each line gets its full quantity (from the item or its accepted alternatives),
+- only new offers are used unless the line allows used,
+- no offer gives more than its stock or "max per customer" limit,
+- each order pays its shipping, which depends on what's in it,
+- each order uses the coupons whose rules it meets (min value, eligible items, cap, stacking),
+- each order uses the cheapest allowed payment method, and earns its cashback,
+- **any number of orders** is allowed: the only goal is the lowest price,
+
+and the **grand total (after cashback) is as low as possible**.
+
+### Extra items to unlock a discount
+Cava may **add or move items** to reach a free-shipping threshold or a coupon minimum, when it lowers the total. Two cases:
+- **Grouping:** buying related items of the list from the same store so the order reaches the threshold (always allowed).
+- **Extra units:** buying a little more than needed (e.g. one more item from the list or from a "useful extras" list the caller provides) only if the discount gained is bigger than the extra cost. Extras are always shown separately in the plan.
+
+### How it's solved
+A "basket purchase" problem, solved exactly with **mixed-integer linear programming** (free solver: HiGHS or Google OR-Tools):
+- integer variable: units of item *i* from offer *o*;
+- yes/no variable: "order at store/seller *s* is placed" (switches on its shipping);
+- yes/no variable per coupon and order, with the coupon's rules as constraints;
+- thresholds (free shipping, coupon minimums) as constraints on each order's subtotal.
+
+At TatuDaki's size (tens of items, tens of sources, hundreds of offers) it solves in under a second, and the result is provably the cheapest for the data collected.
+
+### Exact model (for implementation)
+
+**Sets**
+- `L` shopping list lines; line `l` needs `q_l` units, accepts products `P_l`, and has `used_allowed_l`. The list may have a deadline `D`.
+- `O` offers; offer `o` has product `p(o)`, condition, order group `g(o)` (a store, or a seller on a marketplace), stock/limit `u_o`.
+- `M` payment methods (PIX, card...); `c_{o,m}` unit price of offer `o` paid with `m` (missing = not allowed).
+- `G` order groups; group `g` has shipping rule (fee `f_g`, free-shipping threshold `T_g`, or a quote).
+- `C` coupons; coupon `k` belongs to group `g(k)`, has eligible offers `E_k`, percent `r_k` or fixed value `v_k`, minimum `min_k`, cap `cap_k`, stackable flag.
+- Cashback rule per group: rate `b_g`, cap `bcap_g`.
+
+**Valid pairs:** offer `o` can serve line `l` only if `p(o) ∈ P_l`, (offer is new, or `used_allowed_l`), and (no deadline, or expected arrival `a_o ≤ D`). This last filter is constraint 10.
+
+**Variables**
+| Variable | Type | Meaning |
+|---|---|---|
+| `x[l,o,m]` | integer ≥ 0 | units of offer `o` bought for line `l`, paid with `m` |
+| `y[g]` | 0/1 | an order is placed with group `g` |
+| `w[g,m]` | 0/1 | order `g` is paid with method `m` |
+| `free[g]` | 0/1 | order `g` reaches free shipping |
+| `z[k]` | 0/1 | coupon `k` is used |
+| `d[k]` | ≥ 0 | discount from coupon `k` |
+| `cb[g]` | ≥ 0 | cashback earned on order `g` |
+
+**Helper expressions**
+- Subtotal: `S[g] = Σ c_{o,m} · x[l,o,m]` over offers of `g`.
+- Eligible subtotal for coupon `k`: `S_k = Σ c_{o,m} · x[l,o,m]` over `o ∈ E_k`.
+- Shipping: `ship[g] = f_g · (y[g] − free[g])`.
+
+**Constraints**
+1. Demand: `Σ_{o,m} x[l,o,m] ≥ q_l` for each line (≥ lets the solver buy an extra unit when that lowers the total; extras beyond `q_l` are reported separately and can be capped per line).
+2. Stock and per-customer limits: `Σ_{l,m} x[l,o,m] ≤ u_o`.
+3. Order switch: `x[l,o,m] ≤ BIG · y[g(o)]`.
+4. One payment method per order: `Σ_m w[g,m] = y[g]` and `x[l,o,m] ≤ BIG · w[g(o),m]`.
+5. Free shipping: `S[g] ≥ T_g · free[g]`, `free[g] ≤ y[g]`.
+6. Coupon usable only on a placed order: `z[k] ≤ y[g(k)]`; minimum: `S_k ≥ min_k · z[k]` (or `S[g]` if the minimum is on the whole order).
+7. Coupon value: percent `d[k] ≤ r_k · S_k`; fixed `d[k] ≤ v_k`; and `d[k] ≤ cap_k · z[k]` (cap = `v_k` for fixed coupons).
+8. Stacking: `Σ_{k ∈ g, not stackable} z[k] ≤ 1` per order group.
+9. Cashback: `cb[g] ≤ b_g · (S[g] − Σ_{k ∈ g} d[k])`, `cb[g] ≤ bcap_g · y[g]`.
+
+10. Deadline: offers with `a_o > D` are left out of the valid pairs. If that makes the problem infeasible, solve again with all offers, a variable `late ≥ a_o − D` for every used offer, and minimize lateness first, then cost; the plan is returned with `deadline_met = false`.
+
+**Objective:** minimize `Σ_g (S[g] + ship[g]) − Σ_k d[k] − Σ_g cb[g]`.
+
+**Extensions kept out of v1 but compatible with the model:** shipping quotes that depend on the exact basket (handled by a re-solve loop: solve, quote the chosen baskets, update fees, solve again until stable), minimum seller trust (filter offers), splitting one store into two orders to use a per-order coupon twice (duplicate the group).
+
+### What the plan looks like
+
+```
+Buy plan for "3 PCs, order #12"           Data from 20 Dec 14:00
+────────────────────────────────────────────────────────────────
+Order 1  Kabum      PIX   coupon TATU10 (verified)
+         3× Ryzen 5 7600 ........ R$ 3,147.00
+         3× SSD 1TB NVMe ........ R$ 1,199.70
+         shipping ............... R$     0.00 (free over R$ 300)
+         coupon ................. − R$  150.00
+         order total ............ R$ 4,196.70
+         cashback (later) ....... − R$  125.90
+Order 2  Mercado Livre · seller XYZ  ...
+...
+────────────────────────────────────────────────────────────────
+PAY NOW R$ 18,432.10 · CASHBACK R$ 410.00 · REAL TOTAL R$ 18,022.10
+vs. cheapest single store (Kabum): R$ 19,980.00 → saving R$ 1,957.90 (9.8%)
+```
+
+Every plan also shows the saving versus simpler options (all from one store; cheapest per item ignoring shipping and discounts).
+
+---
+
+## 9. Module 5: Monitor and alerts
+
+- **Watchlists:** items and saved shopping lists Cava keeps an eye on.
+- **Schedule:** collect prices **5 times a day** (configurable). The app runs in the Windows tray so the schedule keeps going with the window closed.
+- **Price history:** every price seen is stored with its time.
+- **Re-optimize after each run:** saved lists get a fresh plan.
+- **Alerts (MVP): in-app alert list + Windows notifications.** Triggers:
+  - a saved list got cheaper by more than X%,
+  - an item dropped below a target price or its 90-day low,
+  - a new verified coupon applies to a saved list,
+  - a connector stopped working.
+- **Alert providers are pluggable:** every channel implements one `AlertChannel` interface. WhatsApp, Telegram or e-mail can be added later without changing the rules that create alerts.
+
+---
+
+## 10. Seller trust (future)
+
+All sellers start with no history, so the MVP doesn't filter by trust. The data model already has a trust field per seller, and the optimizer has a "minimum trust" constraint that stays off until there's enough history (marketplace reputation + our own purchases).
+
+---
+
+## 10b. Requests from the store over Kafka
+
+The store (TatuDaki, see `tatudaki-store-design.md` §6) batches paid PC orders and sends Cava **one purchase request per batch** over Kafka. It also sends **quote requests** a few times a day to keep its prices current. Cava answers each one with a buy plan. The store still knows nothing about where things are bought; Cava still knows nothing about PCs.
+
+### Topics Cava uses
+
+| Topic | Direction | Content |
+|---|---|---|
+| `cava.purchase-requests` | store → Cava | request id, batch id, delivery CEP (the workshop), **deadline** (latest date all items must arrive), lines: quantity, accepted product identifiers (EAN/MPN/brand+model, main + alternatives), `used_allowed`, and opaque `refs` (which store orders each line serves) |
+| `cava.quote-requests` | store → Cava | same shape, `mode = quote` |
+| `cava.buy-plans` | Cava → store | request id, plan id + version, orders per source (items, coupon, payment, shipping, cashback), pay-now total, real total, **expected arrival per item**, deadline met yes/no, data timestamp |
+| `cava.quotes` | Cava → store | same shape as a buy plan, marked `mode = quote` |
+| `cava.purchases-recorded` | Cava → store | plan id, which source orders a person actually placed, real amounts paid, tracking if any |
+
+Message rules (shared with the store): JSON with `schema_version`; money as decimal strings in BRL; every message has a unique id. Cava's consumer is **idempotent** (a processed-message table; the same id twice does nothing), and Cava publishes through an **outbox** table written in the same transaction as the plan, so a crash never loses or duplicates a plan. Key = request/batch id.
+
+### Purchase mode vs quote mode
+
+| | Purchase | Quote |
+|---|---|---|
+| Who sends it | Store, when a batch of paid orders closes | Store's pricing job, a few times a day |
+| Data used | Refreshes prices of the requested items first if older than ~2 h, then plans | Uses the latest collected prices; no extra scraping |
+| Result | Buy plan shown in the panel as **to buy**, with an in-app/Windows alert | Answer only: nothing to buy, nothing shown as a task |
+| Kept watching? | Yes, until a person marks it bought: if a price changes before buying, Cava re-plans and publishes a new **plan version** for the same request | No |
+| After buying | Person marks source orders as placed → `cava.purchases-recorded` | — |
+
+Both go through the same `CreateBuyPlan` use case; mode only changes what happens before and after it.
+
+### Deadline
+
+Every shopping list can carry a **deadline** (latest arrival date at the destination CEP). Each offer has an **expected arrival date** = seller handling time + shipping days for our CEP (from the site's shipping calculator, else the source's estimate table). In the optimizer this is a filter: offers that would arrive after the deadline can't be used (§8 exact model, constraint 10).
+
+If no plan meets the deadline, Cava still answers, with `deadline_met = false`, the cheapest plan that **minimizes how late** the latest item is, and lists the late items. The store decides what to do (alert the team, warn the customer). Cava never silently drops the deadline.
+
+### Where it fits in the clean architecture
+
+- **Inbound adapter:** `KafkaRequestConsumer` reads both request topics, maps messages to a domain `ShoppingList` (mode, deadline, refs) and calls `CreateBuyPlan`. The file import and the desktop screen are just other inbound adapters to the same use case.
+- **Outbound port:** `PlanPublisher` (`publish_plan`, `publish_quote`, `publish_purchases_recorded`), with a Kafka adapter behind the outbox. A no-op adapter lets Cava run without Kafka.
+- New use case **`RecordPurchase`** (person marks source orders placed → saved + published).
+- Kafka broker location is decided on the store side (suggestion there: a single-node broker or Redpanda in Docker on the same machine).
+
+---
+
+## 11. Clean architecture
+
+Dependencies point **inward only**. The core (what Cava *is*) knows nothing about Playwright, SQLite, Windows or the UI.
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ FRAMEWORKS & UI  desktop UI · tray · scheduler · CLI          │
+│ ┌──────────────────────────────────────────────────────────┐ │
+│ │ ADAPTERS  Playwright connectors (kabum, pichau, ...)      │ │
+│ │           SQLite repositories · solver (HiGHS/OR-Tools)   │ │
+│ │           Windows toast + in-app alert channels           │ │
+│ │ ┌──────────────────────────────────────────────────────┐ │ │
+│ │ │ APPLICATION (use cases + ports/interfaces)           │ │ │
+│ │ │  CollectOffers · IdentifyProduct · CreateBuyPlan      │ │ │
+│ │ │  MonitorWatchlists · RaiseAlert · ReviewMatch         │ │ │
+│ │ │ ┌──────────────────────────────────────────────────┐ │ │ │
+│ │ │ │ DOMAIN  Product · Offer · Seller · Coupon ·       │ │ │ │
+│ │ │ │ Cashback · ShippingRule · ShoppingList · BuyPlan  │ │ │ │
+│ │ │ └──────────────────────────────────────────────────┘ │ │ │
+│ │ └──────────────────────────────────────────────────────┘ │ │
+│ └──────────────────────────────────────────────────────────┘ │
+└──────────────────────────────────────────────────────────────┘
+```
+
+**Ports (interfaces in the application layer), each with MVP adapters and future ones:**
+
+| Port | MVP adapter | Future adapters |
+|---|---|---|
+| `SourceConnector` (search, read offer, read shipping) | Playwright scrapers per store | Official APIs, affiliate feeds, HTTP scrapers |
+| `CouponProvider` | Scraped promo/aggregator pages, manual entry | Affiliate coupon feeds |
+| `ProductMatcher` | Codes + text rules | AI matcher |
+| `PlanSolver` | HiGHS or OR-Tools MILP | Any other solver |
+| `PlanPublisher` (outbound) | Kafka producer via outbox; no-op when Kafka is off | Webhooks, REST |
+| Inbound request adapters (call use cases) | Desktop screen, file import, Kafka consumer | REST API |
+| `Repositories` (offers, products, coupons, lists, plans, alerts) | SQLite | PostgreSQL for a server version |
+| `AlertChannel` | In-app list, Windows notification | WhatsApp, Telegram, e-mail |
+| `Scheduler` / `Clock` | In-app scheduler | OS task scheduler, server cron |
+
+**Suggested project layout:**
+
+```
+cava/
+  domain/          entities and pure rules (no imports from outside)
+  application/
+    ports/         interfaces listed above
+    use_cases/     CreateBuyPlan, CollectOffers, ...
+  adapters/
+    connectors/    kabum.py, pichau.py, terabyte.py, mercadolivre.py
+    coupons/
+    solver/
+    persistence/   sqlite/
+    alerts/        windows_toast.py, in_app.py
+    messaging/     kafka_consumer.py, kafka_publisher.py, outbox.py
+  ui/              desktop app (screens, tray)
+  main.py          wiring (dependency injection)
+tests/             domain and use cases tested without browser or DB
+```
+
+The optimizer lives in the application layer as a use case (`CreateBuyPlan`) that builds the model from domain objects and calls the `PlanSolver` port, so the math is testable with fake offers and no scraping.
+
+---
+
+## 12. Desktop app screens
+
+1. **Shopping list:** paste or type items + quantities, mark alternatives and "used allowed", set a deadline, or import a list from a file. Lists from the store arrive by Kafka and show here with their request id.
+2. **Buy plan:** orders, coupons, payment, shipping, cashback, saving; mark orders as bought.
+3. **Search item:** all current offers for one item, with history chart.
+4. **Watchlists and alerts.**
+5. **Review queue:** uncertain product matches.
+6. **Sources:** last run and health per connector, run now, open the browser for a site.
+
+Cava never buys on its own. A person places each order.
+
+---
+
+## 13. Data model (simplified)
+
+```
+products         (id, name, brand, model, ean, mpn)
+sources          (id, name, type, shipping_rule)
+sellers          (id, source_id, external_id, trust)            ← trust unused in MVP
+listings         (id, source_id, seller_id, product_id, url, condition, max_per_customer)
+price_snapshots  (listing_id, seen_at, price_card, price_pix, stock)
+coupons          (id, source_id, code, type, value, cap, min_order, eligibility, stackable, expires_at, verified_at)
+cashback_rules   (id, source_id, provider, percent, cap, min_order, valid_until)
+shopping_lists   (id, name, destination_cep, constraints, mode: purchase/quote, deadline, request_id, batch_id)
+list_lines       (list_id, quantity, acceptable product_ids, used_allowed, refs)
+plans            (id, list_id, version, created_at, pay_now, cashback, total, deadline_met, data_as_of, orders JSON with expected arrival per item)
+purchases        (plan_id, source_order, amount_paid, tracking, placed_at)
+processed_msgs   (message_id, processed_at)                       ← idempotent consumer
+outbox           (id, topic, key, payload, created_at, published_at)
+watchlists       (id, product_ids / list_id, schedule)
+alerts           (id, type, payload, created_at, seen)
+```
+
+---
+
+## 14. MVP plan
+
+| Step | What | Done when |
+|---|---|---|
+| 1 | **Project skeleton**: clean architecture layout, domain entities, ports, SQLite, tests | Use cases run with fake adapters |
+| 2 | **Optimizer v1** (with fake data): quantities, stock limits, shipping, PIX, coupons, cashback, extra items | Unit tests prove the cheapest plan on hand-made cases |
+| 3 | **Playwright connectors**: Kabum, Pichau, Terabyte, Mercado Livre | Offers for a test list of ~50 items collected reliably |
+| 4 | **Identify**: codes + text match + review queue | Same product recognized across the 4 sources |
+| 5 | **Shipping** via each site's calculator for our CEP | Within ~10% of real checkout |
+| 6 | **Coupons + cashback** v1: manual + one scraped source each | Plan applies them with their rules |
+| 7 | **Monitor**: 5×/day schedule, tray, history, in-app + Windows alerts | Alert fires when a saved list gets cheaper |
+| 8 | **Desktop UI** screens (§12) | Team pastes "parts for 3 PCs" and gets the plan |
+| 9 | **Kafka adapters**: consume purchase/quote requests, publish plans, quotes and purchases recorded (outbox, idempotent) | A request from the store produces a plan on `cava.buy-plans`; replaying it changes nothing |
+| 10 | More sources (Amazon BR, Magalu, OLX) | Added as new connectors only |
+
+Step 2 comes before scraping on purpose: the optimizer is the core value, and it can be built and proven with fake offers.
+
+**How we'll know it works:** for a real list (e.g. 3 PCs), Cava's plan is equal to or cheaper than a careful manual purchase, and the plan's total matches the real checkout within ~2%.
+
+---
+
+## 15. Stack
+
+| Layer | Choice |
+|---|---|
+| Language | **Python** ✅ |
+| Browser scraping | **Playwright** (Chromium) ✅ |
+| Optimizer | HiGHS (`highspy`) or Google OR-Tools, both free |
+| Storage | SQLite (local file), behind repositories |
+| Desktop UI | **[DECIDE]** PySide6 (Qt, native Windows look) is suggested; alternative: NiceGUI/pywebview (web-style UI in a window, easier to turn into a server app later) |
+| Notifications | Windows toast notifications via a small library, behind `AlertChannel` |
+| Messaging | Kafka client for Python (e.g. `confluent-kafka`), behind `PlanPublisher` and an inbound adapter |
+| Packaging | PyInstaller (one installer for Windows), Playwright browser downloaded on first run |
+
+---
+
+## 16. Decisions log
+
+| # | Question | Answer (Victor, 20 Dec) |
+|---|---|---|
+| 1 | Stack | Python ✅, desktop app, Playwright for now |
+| 2 | Checks per day | 5 |
+| 3 | Cashback | Counted in the total |
+| 4 | Extra items for free shipping / coupon minimum | Yes, when items are related and can be grouped, or the discount really increases |
+| 5 | Condition / trust / number of orders | New by default, used only where a line allows it; min seller trust later; unlimited orders |
+| 6 | Alerts | In-app + Windows now, pluggable providers, clean architecture |
+| 7 | Scope | Buy/purchase/order optimization belongs to Cava |
+| – | Data collection | Scraping only for now, keep connectors |
+| – | Store integration | Store sends purchase requests (batches of paid orders) and quote requests over Kafka; Cava answers with plans (from `tatudaki-store-design.md`) |
+
+**Still open:** desktop UI library (§15), destination CEP for shipping quotes.
+
+---
+
+## 17. Engineering handoff
+
+What an engineering plan can rely on. Everything here follows the clean architecture in §11.
+
+### 17.1 Port interfaces (Python sketch)
+
+```python
+class SourceConnector(Protocol):
+    source_id: str
+    def search(self, query: ProductQuery) -> list[Offer]: ...
+    def refresh(self, listing: ListingRef) -> Offer | None: ...           # None = gone
+    def shipping_quote(self, basket: list[BasketItem], cep: str) -> ShippingQuote | None: ...
+    def health(self) -> ConnectorHealth: ...
+
+class CouponProvider(Protocol):
+    def fetch(self, source_id: str) -> list[Coupon]: ...
+
+class CashbackProvider(Protocol):
+    def fetch(self, source_id: str) -> list[CashbackRule]: ...
+
+class ProductMatcher(Protocol):
+    def match(self, offer: Offer, candidates: list[Product]) -> MatchResult: ...  # product + confidence
+
+class PlanSolver(Protocol):
+    def solve(self, problem: PlanProblem, time_limit_s: float) -> BuyPlan: ...
+
+class AlertChannel(Protocol):
+    channel_id: str
+    def send(self, alert: Alert) -> None: ...
+
+class PlanPublisher(Protocol):
+    def publish_plan(self, plan: BuyPlan) -> None: ...                     # purchase mode, also new versions
+    def publish_quote(self, plan: BuyPlan) -> None: ...
+    def publish_purchases_recorded(self, record: PurchaseRecord) -> None: ...
+
+# Repositories: ProductRepo, OfferRepo, CouponRepo, ShoppingListRepo, PlanRepo, AlertRepo, ProcessedMessageRepo, OutboxRepo
+```
+
+Domain objects are plain dataclasses with no imports from adapters. Money is always `Decimal` in BRL, never float.
+
+### 17.2 Use cases
+
+| Use case | In | Out |
+|---|---|---|
+| `CollectOffers` | sources, product/watchlist | new price snapshots, health status |
+| `IdentifyProduct` | raw offer | linked product or review item |
+| `CreateBuyPlan` | shopping list (mode, deadline, refs), CEP, options | `BuyPlan` (orders, coupons, payment, shipping, cashback, extras, expected arrivals, deadline met, saving); published if it came from Kafka |
+| `MonitorWatchlists` | schedule tick | collections run, plans refreshed, alerts raised |
+| `RaiseAlert` | alert rule result | alert stored + sent to every enabled channel |
+| `ReviewMatch` | person's yes/no/new | match saved and reused |
+| `RecordPurchase` | person marks source orders placed | purchase saved, `cava.purchases-recorded` published, plan stops being re-planned |
+
+### 17.3 Quality targets
+
+| Topic | Target |
+|---|---|
+| Plan speed | ≤ 5 s for 50 lines × 500 offers (solver time limit, best plan returned if hit) |
+| Request handling | quote answered within 1 min; purchase plan within 30 min (includes refreshing stale prices) |
+| Messaging | at-least-once delivery, idempotent consumer, outbox publishing; Cava works with Kafka switched off |
+| Plan accuracy | plan total within 2% of real checkout |
+| Freshness | each watched item collected 5×/day; offers older than 24 h marked stale and excluded by default |
+| Scraping | ≥ 3 s between pages per site; a failing site never stops the others |
+| Robustness | connector failures are logged and alerted, never crash the app |
+| Data | all prices kept with timestamps (history is never deleted) |
+| Platform | Windows 10/11, single user, local SQLite file, runs in tray |
+
+### 17.4 Testing strategy
+
+- **Domain and optimizer:** unit tests with hand-made offers where the cheapest plan is known (free-shipping threshold, coupon minimum, cap, stacking, cashback, used vs new, stock limit, extra unit that pays off, extra unit that doesn't).
+- **Use cases:** tests with fake connectors, in-memory repositories and a fake alert channel.
+- **Connectors:** tests against saved HTML snapshots of each site (no network), plus a manual "live smoke test" command.
+- **End to end:** one real shopping list run by hand each week, compared with a manual purchase.
+
+### 17.5 Out of scope for the MVP
+
+- Buying automatically (a person always places the orders).
+- Product knowledge (compatibility, builds): belongs to the store app.
+- Official APIs and affiliate feeds, server/web version, multiple users.
+- Alert channels other than in-app and Windows notifications.
+- Seller trust filtering (model ready, switched off).
+
+### 17.6 Main risks
+
+| Risk | Mitigation |
+|---|---|
+| Sites change layout or block scraping | one connector per site, HTML snapshot tests, health alerts, slow polite pace, persistent browser profile |
+| Shipping quotes need the exact basket | re-solve loop (§8 extensions), estimate table as fallback |
+| Coupons are often fake or expired | verified/unverified flag, two totals in the plan |
+| Same product not recognized across sites | EAN/MPN first, review queue, remembered decisions |
+| Cashback paid late or not at all | shown on its own line; can be switched off per provider |
