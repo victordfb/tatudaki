@@ -1,0 +1,102 @@
+[project]
+name = "cava"
+version = "0.1.0"
+description = "TatuDaki's private buying engine (desktop app)."
+readme = "README.md"
+requires-python = ">=3.15,<3.16"
+dependencies = ["mediatr==1.3.2", "sqlalchemy>=2.1", "alembic>=1.20", "highspy>=1.16"]
+
+[dependency-groups]
+dev = ["pytest>=9.2", "pytest-bdd>=9.0", "ruff>=0.17", "mypy>=2.5", "import-linter>=2.18"]
+
+[build-system]
+requires = ["uv_build>=0.11,<0.15"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "N", "UP", "B", "SIM", "PT", "RUF"]
+
+[tool.mypy]
+strict = true
+files = ["src", "tests"]
+mypy_path = "src"
+explicit_package_bases = true
+
+[[tool.mypy.overrides]]
+module = ["mediatr", "mediatr.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["tests.*"]
+disallow_untyped_defs = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config"]
+bdd_features_base_dir = "tests/acceptance/features"
+
+[tool.importlinter]
+root_package = "cava"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Domain imports only the standard library and the shared kernel"
+type = "forbidden"
+source_modules = ["cava.core.*.domain"]
+forbidden_modules = [
+  "cava.core.*.application", "cava.core.*.infrastructure", "cava.desktop", "cava.app",
+  "sqlalchemy", "alembic", "highspy", "mediatr", "PySide6", "shiboken6", "playwright",
+  "confluent_kafka", "httpx", "requests",
+  "sqlite3", "socket", "ssl", "http", "urllib", "subprocess", "asyncio", "multiprocessing",
+  "threading", "os", "pathlib", "shutil", "tempfile", "logging",
+]
+
+[[tool.importlinter.contracts]]
+name = "Shared kernel imports only the standard library"
+type = "forbidden"
+source_modules = ["cava.core.shared_kernel"]
+forbidden_modules = [
+  "cava.core.collection", "cava.core.identification", "cava.core.discounts",
+  "cava.core.planning", "cava.core.monitoring", "cava.core.integration",
+  "cava.desktop", "cava.app",
+  "sqlalchemy", "alembic", "highspy", "mediatr", "PySide6", "shiboken6", "playwright",
+  "confluent_kafka", "httpx", "requests",
+  "sqlite3", "socket", "ssl", "http", "urllib", "subprocess", "asyncio", "multiprocessing",
+]
+# Filesystem modules (pathlib, os, importlib.resources) stay allowed here: #2 loads the shared holiday fixture.
+
+[[tool.importlinter.contracts]]
+name = "Application does not import infrastructure"
+type = "forbidden"
+source_modules = ["cava.core.*.application"]
+forbidden_modules = [
+  "cava.core.*.infrastructure", "cava.desktop", "cava.app",
+  "sqlalchemy", "alembic", "highspy", "mediatr", "PySide6", "shiboken6", "playwright",
+  "confluent_kafka", "httpx", "requests", "sqlite3",
+]
+
+[[tool.importlinter.contracts]]
+name = "Core never imports entry modules or the composition root"
+type = "forbidden"
+source_modules = ["cava.core"]
+forbidden_modules = ["cava.desktop", "cava.app"]
+
+[[tool.importlinter.contracts]]
+name = "Entry modules import only commands, queries and the mediator port"
+type = "forbidden"
+source_modules = ["cava.desktop"]
+forbidden_modules = [
+  "cava.core.*.domain", "cava.core.*.infrastructure", "cava.core.*.application.handlers",
+  "cava.app", "mediatr", "sqlalchemy", "alembic", "highspy", "sqlite3",
+]
+
+[[tool.importlinter.contracts]]
+name = "Bounded-context domains are independent"
+type = "independence"
+modules = [
+  "cava.core.collection.domain", "cava.core.identification.domain", "cava.core.discounts.domain",
+  "cava.core.planning.domain", "cava.core.monitoring.domain", "cava.core.integration.domain",
+]
