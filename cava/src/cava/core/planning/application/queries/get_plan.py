@@ -20,6 +20,12 @@ class PlannedItemView:
 
 
 @dataclass(frozen=True, slots=True)
+class AppliedCouponView:
+    code: str
+    discount: Money
+
+
+@dataclass(frozen=True, slots=True)
 class SourceOrderView:
     source: str
     seller: str | None
@@ -28,7 +34,9 @@ class SourceOrderView:
     items: tuple[PlannedItemView, ...]
     subtotal: Money
     shipping: Money
-    total: Money
+    coupons: tuple[AppliedCouponView, ...]
+    discount: Money
+    total: Money  # subtotal + shipping - discount
 
 
 @dataclass(frozen=True, slots=True)

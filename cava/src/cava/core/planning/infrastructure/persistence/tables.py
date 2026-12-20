@@ -1,6 +1,6 @@
 import sqlalchemy as sa
 
-# Mirrors migration planning_0001, which is the schema authority; a test keeps both identical.
+# Mirrors the planning migrations, which are the schema authority; a test keeps both identical.
 planning_metadata = sa.MetaData()
 
 shopping_lists = sa.Table(
@@ -62,6 +62,21 @@ planned_items = sa.Table(
     sa.Column("quantity", sa.Integer, nullable=False),
     sa.Column("unit_price", sa.Text, nullable=False),
     sa.Column("refs", sa.JSON, nullable=False),
+    sa.ForeignKeyConstraint(
+        ["buy_plan_id", "order_number"],
+        ["source_orders.buy_plan_id", "source_orders.order_number"],
+        ondelete="CASCADE",
+    ),
+)
+
+order_coupons = sa.Table(
+    "order_coupons",
+    planning_metadata,
+    sa.Column("buy_plan_id", sa.Text, primary_key=True),
+    sa.Column("order_number", sa.Integer, primary_key=True, autoincrement=False),
+    sa.Column("coupon_number", sa.Integer, primary_key=True, autoincrement=False),
+    sa.Column("code", sa.Text, nullable=False),
+    sa.Column("discount", sa.Text, nullable=False),
     sa.ForeignKeyConstraint(
         ["buy_plan_id", "order_number"],
         ["source_orders.buy_plan_id", "source_orders.order_number"],

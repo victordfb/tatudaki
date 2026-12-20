@@ -10,6 +10,7 @@ from cava.core.planning.application.commands.create_buy_plan import (
     PlanningFailed,
 )
 from cava.core.planning.application.ports.buy_plan_repository import BuyPlanRepository
+from cava.core.planning.application.ports.coupon_catalog import CouponCatalog
 from cava.core.planning.application.ports.offer_catalog import OfferCatalog
 from cava.core.planning.application.ports.plan_solver import NoFeasiblePlan, PlanSolver, SolverGaveUp
 from cava.core.planning.application.ports.shopping_list_repository import ShoppingListRepository
@@ -27,12 +28,14 @@ class CreateBuyPlanHandler:
         shopping_lists: ShoppingListRepository,
         buy_plans: BuyPlanRepository,
         offer_catalog: OfferCatalog,
+        coupon_catalog: CouponCatalog,
         plan_solver: PlanSolver,
         clock: Clock,
     ) -> None:
         self._shopping_lists = shopping_lists
         self._buy_plans = buy_plans
         self._offer_catalog = offer_catalog
+        self._coupon_catalog = coupon_catalog
         self._plan_solver = plan_solver
         self._clock = clock
 
@@ -54,13 +57,25 @@ class CreateBuyPlanHandler:
                 pass
 
         offers = self._offer_catalog.offers_for(shopping_list.product_ids())
-        shipping_rules = self._offer_catalog.shipping_rules_for(frozenset(offer.order_group for offer in offers))
-        pix_rules = self._offer_catalog.pix_rules_for(frozenset(offer.order_group.source for offer in offers))
-        match PlanProblem.build(shopping_list.lines, offers, shipping_rules, pix_rules=pix_rules):
+        order_groups = frozenset(offer.order_group for offer in offers)
+        sources = frozenset(group.source for group in order_groups)
+        shipping_rules = self._offer_catalog.shipping_rules_for(order_groups)
+        pix_rules = self._offer_catalog.pix_rules_for(sources)
+        coupons = self._coupon_catalog.coupons_for(order_groups)
+        coupon_price_bases = self._coupon_catalog.coupon_price_bases_for(sources)
+        match PlanProblem.build(
+            shopping_list.lines,
+            offers,
+            shipping_rules,
+            pix_rules=pix_rules,
+            coupons=coupons,
+            coupon_price_bases=coupon_price_bases,
+            planned_at=now,
+        ):
             case Err(LinesWithoutOffers(line_labels)):
                 return Err(NoOffersForLines(line_labels))
-            case Err(MissingShippingRules(order_groups)):
-                return Err(MissingShippingFees(tuple(group.display_name for group in order_groups)))
+            case Err(MissingShippingRules(groups_without_rules)):
+                return Err(MissingShippingFees(tuple(group.display_name for group in groups_without_rules)))
             case Ok(problem):
                 pass
 

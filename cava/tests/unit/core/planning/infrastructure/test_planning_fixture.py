@@ -9,6 +9,16 @@ from typing import Any
 import pytest
 
 from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan, ShoppingListLine
+from cava.core.planning.domain.coupon import (
+    AmountOff,
+    Coupon,
+    CouponCode,
+    CouponMinimum,
+    CouponMinimumBase,
+    CouponPriceBase,
+    CouponPriceBaseRule,
+    PercentOff,
+)
 from cava.core.planning.domain.offer import OfferId, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, ProductId
 from cava.core.planning.infrastructure.fixture.planning_fixture import (
@@ -163,6 +173,94 @@ def test_absent_pix_rules_mean_no_rules() -> None:
     assert parsed(PINNED_EXAMPLE).offer_catalog.pix_rules_for(frozenset({"Kabum"})) == ()
 
 
+PERCENT_COUPON: dict[str, Any] = {
+    "code": "tatu10",
+    "source": "Kabum",
+    "seller": None,
+    "discount": {"percent": "10", "cap": "100.00"},
+    "minimum": {"amount": "1500.00", "base": "eligible_items"},
+    "eligible_products": ["ryzen-5-7600"],
+    "stackable": False,
+    "multi_use": False,
+    "expires_at": "2026-12-19T23:59:00-03:00",
+}
+
+FIXED_COUPON: dict[str, Any] = {"code": "BLACK100", "source": "Kabum", "discount": {"amount": "100.00"}}
+
+
+def with_coupons(*coupons: dict[str, Any]) -> dict[str, Any]:
+    document = copy.deepcopy(PINNED_EXAMPLE)
+    document["coupons"] = [copy.deepcopy(coupon) for coupon in coupons]
+    return document
+
+
+def test_a_percent_coupon_with_every_term_is_read() -> None:
+    catalog = parsed(with_coupons(PERCENT_COUPON)).coupon_catalog
+
+    assert catalog.coupons_for(frozenset({KABUM})) == (
+        Coupon(
+            code=CouponCode("TATU10"),
+            order_group=KABUM,
+            discount=PercentOff(Decimal("10"), cap=Money.of("100.00")),
+            minimum=CouponMinimum(Money.of("1500.00"), CouponMinimumBase.ELIGIBLE_ITEMS),
+            eligible_products=frozenset({RYZEN}),
+            stackable=False,
+            multi_use=False,
+            expires_at=datetime(2026, 12, 19, 23, 59, tzinfo=BUSINESS_TIME_ZONE),
+        ),
+    )
+
+
+def test_a_fixed_coupon_takes_the_defaults_of_its_absent_terms() -> None:
+    [coupon] = parsed(with_coupons(FIXED_COUPON)).coupon_catalog.coupons_for(frozenset({KABUM}))
+
+    assert coupon == Coupon(CouponCode("BLACK100"), KABUM, AmountOff(Money.of("100.00")))
+    assert (coupon.minimum, coupon.eligible_products, coupon.stackable, coupon.multi_use, coupon.expires_at) == (
+        None,
+        None,
+        None,
+        False,
+        None,
+    )
+
+
+def test_a_null_stackable_is_unknown() -> None:
+    [coupon] = parsed(with_coupons(FIXED_COUPON | {"stackable": None})).coupon_catalog.coupons_for(frozenset({KABUM}))
+
+    assert coupon.stackable is None
+    assert not coupon.is_stackable
+
+
+def test_a_seller_coupon_belongs_to_the_seller_order_group() -> None:
+    document = with_coupons(FIXED_COUPON | {"source": "Mercado Livre", "seller": "Loja A", "multi_use": True})
+
+    [coupon] = parsed(document).coupon_catalog.coupons_for(frozenset({OrderGroup("Mercado Livre", "Loja A")}))
+
+    assert (coupon.order_group, coupon.multi_use) == (OrderGroup("Mercado Livre", "Loja A"), True)
+
+
+def test_coupon_price_bases_are_read() -> None:
+    document = copy.deepcopy(PINNED_EXAMPLE)
+    document["coupon_price_bases"] = [
+        {"source": "Kabum", "base": "card_price"},
+        {"source": "Pichau", "base": "pix_price"},
+    ]
+
+    catalog = parsed(document).coupon_catalog
+
+    assert catalog.coupon_price_bases_for(frozenset({"Kabum", "Pichau"})) == (
+        CouponPriceBaseRule("Kabum", CouponPriceBase.CARD_PRICE),
+        CouponPriceBaseRule("Pichau", CouponPriceBase.PIX_PRICE),
+    )
+
+
+def test_absent_coupon_keys_mean_an_empty_coupon_catalog() -> None:
+    catalog = parsed(PINNED_EXAMPLE).coupon_catalog
+
+    assert catalog.coupons_for(frozenset({KABUM})) == ()
+    assert catalog.coupon_price_bases_for(frozenset({"Kabum"})) == ()
+
+
 def test_invalid_json_is_rejected_with_its_source() -> None:
     result = parse_planning_fixture("{ not json", source="fixture.json")
 
@@ -206,6 +304,8 @@ def _at(document: dict[str, Any], path: tuple[str | int, ...]) -> Any:
 OFFER = ("offers", 0)
 LINE = ("shopping_list", "lines", 0)
 PIX_RULE = ("pix_rules", 0)
+COUPON = ("coupons", 0)
+PRICE_BASE = ("coupon_price_bases", 0)
 
 
 def with_pix_rule(mutation: Mutation | None = None) -> Mutation:
@@ -215,6 +315,91 @@ def with_pix_rule(mutation: Mutation | None = None) -> Mutation:
             mutation(document)
 
     return mutate
+
+
+def with_coupon(mutation: Mutation | None = None) -> Mutation:
+    def mutate(document: dict[str, Any]) -> None:
+        document["coupons"] = [copy.deepcopy(PERCENT_COUPON)]
+        if mutation is not None:
+            mutation(document)
+
+    return mutate
+
+
+def with_price_base(mutation: Mutation | None = None) -> Mutation:
+    def mutate(document: dict[str, Any]) -> None:
+        document["coupon_price_bases"] = [{"source": "Kabum", "base": "card_price"}]
+        if mutation is not None:
+            mutation(document)
+
+    return mutate
+
+
+def with_mercado_livre_meli50(multi_use_of_loja_b: bool) -> Mutation:
+    def mutate(document: dict[str, Any]) -> None:
+        document["coupons"] = [
+            FIXED_COUPON | {"code": "MELI50", "source": "Mercado Livre", "seller": "Loja A"},
+            FIXED_COUPON
+            | {"code": "MELI50", "source": "Mercado Livre", "seller": "Loja B", "multi_use": multi_use_of_loja_b},
+        ]
+
+    return mutate
+
+
+DISCOUNT_SHAPE = "'discount' in coupons[0] needs either 'percent' (with an optional 'cap') or 'amount'"
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected_reason"),
+    [
+        (with_coupon(setting(COUPON, "discount", {"percent": "10", "amount": "5.00"})), DISCOUNT_SHAPE),
+        (with_coupon(setting(COUPON, "discount", {"amount": "5.00", "cap": "1.00"})), DISCOUNT_SHAPE),
+        (with_coupon(setting(COUPON, "discount", {})), DISCOUNT_SHAPE),
+        (with_coupon(setting(COUPON, "discount", "10%")), DISCOUNT_SHAPE),
+        (
+            with_coupon(setting(COUPON, "discount", {"percent": 10})),
+            "'percent' in coupons[0].discount must be a decimal string",
+        ),
+        (with_coupon(setting(COUPON, "discount", {"percent": "100"})), "between 0 and 100 percent"),
+        (with_coupon(setting(COUPON, "minimum", {"amount": "1500.00"})), "missing key 'base' in coupons[0].minimum"),
+        (
+            with_coupon(setting(COUPON, "minimum", {"amount": "1500.00", "base": "cart"})),
+            "unknown minimum base in coupons[0].minimum: 'cart'",
+        ),
+        (with_coupon(setting(COUPON, "eligible_products", [])), "'eligible_products' in coupons[0] cannot be empty"),
+        (with_coupon(setting(COUPON, "stackable", "no")), "'stackable' in coupons[0] must be true, false or null"),
+        (with_coupon(setting(COUPON, "multi_use", None)), "'multi_use' in coupons[0] must be true or false"),
+        (with_coupon(setting(COUPON, "expires_at", "2026-12-19T23:59:00")), "naive"),
+        (with_coupon(setting(COUPON, "code", "TATU 10")), "cannot contain whitespace"),
+        (with_coupon(without(COUPON, "discount")), "missing key 'discount' in coupons[0]"),
+        (with_coupon(setting(COUPON, "category", "ssd")), "unknown key 'category' in coupons[0]"),
+        (with_coupon(appending("coupons", 0)), "duplicate coupon 'TATU10 at Kabum'"),
+        (
+            with_mercado_livre_meli50(multi_use_of_loja_b=True),
+            "coupon 'MELI50' at Mercado Livre is both single-use and multi-use",
+        ),
+        (setting((), "coupons", {}), "'coupons' in the document must be a list"),
+        (
+            with_price_base(setting(PRICE_BASE, "base", "boleto_price")),
+            "unknown coupon price base in coupon_price_bases[0]: 'boleto_price'",
+        ),
+        (with_price_base(without(PRICE_BASE, "base")), "missing key 'base' in coupon_price_bases[0]"),
+        (with_price_base(appending("coupon_price_bases", 0)), "duplicate coupon price base source 'Kabum'"),
+    ],
+)
+def test_malformed_coupons_are_rejected(mutation: Mutation, expected_reason: str) -> None:
+    document = copy.deepcopy(PINNED_EXAMPLE)
+    mutation(document)
+
+    assert expected_reason in rejection_of(document)
+
+
+def test_one_single_use_code_at_several_sellers_is_accepted() -> None:
+    document = copy.deepcopy(PINNED_EXAMPLE)
+    with_mercado_livre_meli50(multi_use_of_loja_b=False)(document)
+
+    sellers = frozenset({OrderGroup("Mercado Livre", "Loja A"), OrderGroup("Mercado Livre", "Loja B")})
+    assert len(parsed(document).coupon_catalog.coupons_for(sellers)) == 2
 
 
 @pytest.mark.parametrize(

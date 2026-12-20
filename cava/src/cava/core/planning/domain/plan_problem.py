@@ -1,6 +1,9 @@
+from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 
+from cava.core.planning.domain.coupon import Coupon, CouponCode, CouponPriceBase, CouponPriceBaseRule
 from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.shopping_list import Line
 from cava.core.planning.domain.values import OrderGroup, PaymentMethod, Quantity
@@ -31,14 +34,18 @@ type PlanProblemRejected = LinesWithoutOffers | MissingShippingRules
 
 @dataclass(frozen=True, slots=True)
 class PlanProblem:
-    """The lines to cover, the offers that can cover them (valid pairs, §8) and the shipping of their groups.
+    """The lines to cover, the offers that can cover them (valid pairs, §8), the shipping of their groups and the
+    coupons usable on them.
 
-    Offers carry their resolved prices: source PIX rules are already applied (BR-DSC-10).
+    Offers carry their resolved prices: source PIX rules are already applied (BR-DSC-10). Coupons are the usable ones
+    only: not expired at the planning instant and with an eligible candidate offer in their group.
     """
 
     lines: tuple[Line, ...]
     offers: tuple[Offer, ...]
     shipping_rules: tuple[ShippingRule, ...]
+    coupons: tuple[Coupon, ...] = ()
+    coupon_price_bases: tuple[CouponPriceBaseRule, ...] = ()
 
     @classmethod
     def build(
@@ -47,7 +54,14 @@ class PlanProblem:
         offers: Iterable[Offer],
         shipping_rules: Iterable[ShippingRule],
         pix_rules: Iterable[PixDiscountRule] = (),
+        *,
+        coupons: Iterable[Coupon] = (),
+        coupon_price_bases: Iterable[CouponPriceBaseRule] = (),
+        planned_at: datetime | None = None,
     ) -> Result[PlanProblem, PlanProblemRejected]:
+        all_coupons = tuple(coupons)
+        all_coupon_price_bases = tuple(coupon_price_bases)
+        _validate_coupons(all_coupons, all_coupon_price_bases, planned_at)
         rules_by_source: dict[str, PixDiscountRule] = {}
         for pix_rule in pix_rules:
             if pix_rule.source in rules_by_source:
@@ -75,11 +89,27 @@ class PlanProblem:
             return Err(MissingShippingRules(tuple(groups_without_rules)))
 
         used_groups = {offer.order_group for offer in candidate_offers}
+        usable_coupons = sorted(
+            (
+                coupon
+                for coupon in all_coupons
+                if planned_at is not None
+                and not coupon.is_expired_at(planned_at)
+                and any(
+                    offer.order_group == coupon.order_group and coupon.covers(offer.product_id)
+                    for offer in candidate_offers
+                )
+            ),
+            key=lambda coupon: (coupon.order_group.sort_key, coupon.code.value),
+        )
+        used_sources = {group.source for group in used_groups}
         return Ok(
             cls(
                 lines=tuple(lines),
                 offers=candidate_offers,
                 shipping_rules=tuple(rule for group, rule in rules_by_group.items() if group in used_groups),
+                coupons=tuple(usable_coupons),
+                coupon_price_bases=tuple(rule for rule in all_coupon_price_bases if rule.source in used_sources),
             )
         )
 
@@ -101,6 +131,64 @@ class PlanProblem:
                 return candidate
         raise KeyError(offer_id)
 
+    def coupons_for(self, order_group: OrderGroup) -> tuple[Coupon, ...]:
+        return tuple(coupon for coupon in self.coupons if coupon.order_group == order_group)
+
+    def coupon(self, order_group: OrderGroup, code: CouponCode) -> Coupon:
+        for candidate in self.coupons:
+            if candidate.order_group == order_group and candidate.code == code:
+                return candidate
+        raise KeyError((order_group, code))
+
+    def coupon_price_base_for(self, source: str) -> CouponPriceBase:
+        for rule in self.coupon_price_bases:
+            if rule.source == source:
+                return rule.base
+        return CouponPriceBase.PIX_PRICE
+
+    def coupon_base_price_for(self, offer: Offer, payment_method: PaymentMethod) -> Money:
+        """The unit price a coupon is computed on, shared by the solver and the domain (BR-DSC-8).
+
+        A PIX-paid order at a "coupon on card price" source uses the card (1x) price, or the PIX price for a PIX-only
+        listing; otherwise the coupon is computed on the price paid.
+        """
+        paid_price = offer.unit_price_for(payment_method)
+        if paid_price is None:
+            raise KeyError((offer.offer_id, payment_method))
+        card_price = offer.unit_price_for(PaymentMethod.CARD)
+        if (
+            payment_method is PaymentMethod.PIX
+            and self.coupon_price_base_for(offer.order_group.source) is CouponPriceBase.CARD_PRICE
+            and card_price is not None
+        ):
+            return card_price
+        return paid_price
+
+
+def _validate_coupons(
+    coupons: tuple[Coupon, ...], coupon_price_bases: tuple[CouponPriceBaseRule, ...], planned_at: datetime | None
+) -> None:
+    """Inconsistent coupon input is a catalog or programming error, never a rejected plan."""
+    seen_coupons: set[tuple[OrderGroup, CouponCode]] = set()
+    multi_use_by_key: defaultdict[tuple[str, CouponCode], set[bool]] = defaultdict(set)
+    for coupon in coupons:
+        if (coupon.order_group, coupon.code) in seen_coupons:
+            raise ValueError(f"two coupons {coupon.code.value} at {coupon.order_group.display_name}")
+        seen_coupons.add((coupon.order_group, coupon.code))
+        multi_use_by_key[coupon.usage_key].add(coupon.multi_use)
+    for (source, code), multi_use_values in multi_use_by_key.items():
+        if len(multi_use_values) > 1:
+            raise ValueError(f"coupon {code.value} at {source} is both single-use and multi-use")
+    seen_sources: set[str] = set()
+    for rule in coupon_price_bases:
+        if rule.source in seen_sources:
+            raise ValueError(f"two coupon price bases for {rule.source}")
+        seen_sources.add(rule.source)
+    if coupons and planned_at is None:
+        raise ValueError("planning with coupons needs the planning instant")
+    if planned_at is not None and (planned_at.tzinfo is None or planned_at.utcoffset() is None):
+        raise ValueError(f"the planning instant is a naive datetime {planned_at.isoformat()}")
+
 
 def _candidates(line: Line, offers: Iterable[Offer]) -> tuple[Offer, ...]:
     return tuple(
@@ -120,6 +208,15 @@ class Allocation:
 
 
 @dataclass(frozen=True, slots=True)
+class CouponUse:
+    """A solver decision: the coupon of this order group with this code is used (z[k] = 1)."""
+
+    order_group: OrderGroup
+    code: CouponCode
+
+
+@dataclass(frozen=True, slots=True)
 class PlanSolution:
     allocations: tuple[Allocation, ...]
     proven_optimal: bool
+    coupon_uses: tuple[CouponUse, ...] = ()

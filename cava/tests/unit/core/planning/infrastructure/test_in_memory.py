@@ -3,11 +3,13 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId, PlannedItem, SourceOrder
+from cava.core.planning.domain.coupon import AmountOff, Coupon, CouponCode, CouponPriceBase, CouponPriceBaseRule
 from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
 from cava.core.planning.infrastructure.in_memory import (
     InMemoryBuyPlanRepository,
+    InMemoryCouponCatalog,
     InMemoryOfferCatalog,
     InMemoryShoppingListRepository,
 )
@@ -76,6 +78,36 @@ def test_offer_catalog_returns_the_pix_rules_of_the_requested_sources_in_inserti
 
 def test_offer_catalog_has_no_pix_rules_by_default() -> None:
     assert InMemoryOfferCatalog([], []).pix_rules_for(frozenset({"Kabum"})) == ()
+
+
+def a_coupon(code: str, group: OrderGroup) -> Coupon:
+    return Coupon(CouponCode(code), group, AmountOff(Money.of("50.00")))
+
+
+def test_coupon_catalog_returns_the_coupons_of_the_requested_groups_in_insertion_order() -> None:
+    pichau_coupon = a_coupon("PICHAU50", PICHAU)
+    terabyte_coupon = a_coupon("TERA50", TERABYTE)
+    kabum_coupon = a_coupon("TATU50", KABUM)
+    catalog = InMemoryCouponCatalog([pichau_coupon, terabyte_coupon, kabum_coupon])
+
+    assert catalog.coupons_for(frozenset({KABUM, PICHAU})) == (pichau_coupon, kabum_coupon)
+    assert catalog.coupons_for(frozenset({OrderGroup("Mercado Livre", "XYZ")})) == ()
+
+
+def test_coupon_catalog_returns_the_price_bases_of_the_requested_sources_in_insertion_order() -> None:
+    pichau_base = CouponPriceBaseRule("Pichau", CouponPriceBase.PIX_PRICE)
+    terabyte_base = CouponPriceBaseRule("Terabyte", CouponPriceBase.CARD_PRICE)
+    kabum_base = CouponPriceBaseRule("Kabum", CouponPriceBase.CARD_PRICE)
+    catalog = InMemoryCouponCatalog(coupon_price_bases=[pichau_base, terabyte_base, kabum_base])
+
+    assert catalog.coupon_price_bases_for(frozenset({"Kabum", "Pichau"})) == (pichau_base, kabum_base)
+
+
+def test_coupon_catalog_is_empty_by_default() -> None:
+    catalog = InMemoryCouponCatalog()
+
+    assert catalog.coupons_for(frozenset({KABUM})) == ()
+    assert catalog.coupon_price_bases_for(frozenset({"Kabum"})) == ()
 
 
 def test_shopping_list_repository_stores_by_id() -> None:
