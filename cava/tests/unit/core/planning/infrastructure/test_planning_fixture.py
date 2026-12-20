@@ -2,13 +2,14 @@ import copy
 import json
 from collections.abc import Callable
 from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan, ShoppingListLine
-from cava.core.planning.domain.offer import OfferId, ShippingRule
+from cava.core.planning.domain.offer import OfferId, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, ProductId
 from cava.core.planning.infrastructure.fixture.planning_fixture import (
     FixtureRejected,
@@ -140,6 +141,28 @@ def test_an_offer_group_without_a_fee_is_left_to_the_handler() -> None:
     assert parsed(document).offer_catalog.shipping_rules_for(frozenset({OrderGroup("Mercado Livre")})) == ()
 
 
+def test_pix_rules_are_read_and_price_card_only_offers_of_their_source() -> None:
+    document = copy.deepcopy(PINNED_EXAMPLE)
+    document["pix_rules"] = [
+        {"source": "Kabum", "discount_percent": "10"},
+        {"source": "Terabyte", "discount_percent": "12.5"},
+    ]
+
+    catalog = parsed(document).offer_catalog
+
+    assert catalog.pix_rules_for(frozenset({"Kabum", "Terabyte"})) == (
+        PixDiscountRule("Kabum", Decimal("10")),
+        PixDiscountRule("Terabyte", Decimal("12.5")),
+    )
+    [offer] = catalog.offers_for(frozenset({RYZEN}))
+    [rule] = catalog.pix_rules_for(frozenset({offer.order_group.source}))
+    assert offer.with_pix_rule(rule).unit_prices[PaymentMethod.PIX] == Money.of("944.10")
+
+
+def test_absent_pix_rules_mean_no_rules() -> None:
+    assert parsed(PINNED_EXAMPLE).offer_catalog.pix_rules_for(frozenset({"Kabum"})) == ()
+
+
 def test_invalid_json_is_rejected_with_its_source() -> None:
     result = parse_planning_fixture("{ not json", source="fixture.json")
 
@@ -182,6 +205,16 @@ def _at(document: dict[str, Any], path: tuple[str | int, ...]) -> Any:
 
 OFFER = ("offers", 0)
 LINE = ("shopping_list", "lines", 0)
+PIX_RULE = ("pix_rules", 0)
+
+
+def with_pix_rule(mutation: Mutation | None = None) -> Mutation:
+    def mutate(document: dict[str, Any]) -> None:
+        document["pix_rules"] = [{"source": "Kabum", "discount_percent": "10"}]
+        if mutation is not None:
+            mutation(document)
+
+    return mutate
 
 
 @pytest.mark.parametrize(
@@ -217,6 +250,37 @@ LINE = ("shopping_list", "lines", 0)
         (setting(OFFER, "expected_arrival", "24/12/2026"), "24/12/2026"),
         (appending("offers", 0), "duplicate offer id 'kabum-ryzen-5-7600'"),
         (appending("order_groups", 0), "duplicate order group 'Kabum'"),
+        (
+            setting(OFFER, "unit_prices", {"card_10x": "104.90"}),
+            "unknown payment method in offers[0].unit_prices: 'card_10x'",
+        ),
+        (setting((), "pix_rules", {}), "'pix_rules' in the document must be a list"),
+        (with_pix_rule(appending("pix_rules", 0)), "duplicate PIX rule source 'Kabum'"),
+        (with_pix_rule(without(PIX_RULE, "discount_percent")), "missing key 'discount_percent' in pix_rules[0]"),
+        (with_pix_rule(without(PIX_RULE, "source")), "missing key 'source' in pix_rules[0]"),
+        (with_pix_rule(setting(PIX_RULE, "seller", "XYZ")), "unknown key 'seller' in pix_rules[0]"),
+        (
+            with_pix_rule(setting(PIX_RULE, "discount_percent", 10)),
+            "'discount_percent' in pix_rules[0] must be a decimal string",
+        ),
+        (
+            with_pix_rule(setting(PIX_RULE, "discount_percent", "abc")),
+            "'discount_percent' in pix_rules[0] must be a decimal string",
+        ),
+        (
+            with_pix_rule(setting(PIX_RULE, "discount_percent", "NaN")),
+            "'discount_percent' in pix_rules[0] must be a decimal string",
+        ),
+        (
+            with_pix_rule(setting(PIX_RULE, "discount_percent", "Infinity")),
+            "'discount_percent' in pix_rules[0] must be a decimal string",
+        ),
+        (with_pix_rule(setting(PIX_RULE, "discount_percent", "0")), "PIX discount of Kabum must be between 0 and 100"),
+        (
+            with_pix_rule(setting(PIX_RULE, "discount_percent", "100")),
+            "PIX discount of Kabum must be between 0 and 100",
+        ),
+        (with_pix_rule(setting(PIX_RULE, "source", " ")), "a PIX rule needs a source"),
     ],
 )
 def test_malformed_documents_are_rejected(mutation: Mutation, expected_reason: str) -> None:

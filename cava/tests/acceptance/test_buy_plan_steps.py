@@ -18,7 +18,7 @@ from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE, FakeClock
 from cava.core.shared_kernel.money import Money, format_brl
 from cava.core.shared_kernel.result import Err, Ok, Result
 
-scenarios("buy_plan.feature")
+scenarios("buy_plan.feature", "payment_methods.feature")
 
 type FixtureDocument = dict[str, Any]
 
@@ -67,6 +67,61 @@ def two_lines_cheapest_at_kabum(fixture_document: FixtureDocument, fee: str) -> 
         _add_offer(fixture_document, "Pichau", product, pichau_price, stock=10)
 
 
+@given(parsers.parse('{source} sells "{label}" at R$ {pix_price} PIX / R$ {card_price} card'))
+def sells_with_pix_and_card_prices(
+    fixture_document: FixtureDocument, source: str, label: str, pix_price: str, card_price: str
+) -> None:
+    _add_offer(
+        fixture_document, source, _product_of(label), card_price, unit_prices={"pix": pix_price, "card": card_price}
+    )
+
+
+@given(parsers.parse('{source} sells "{label}" card-only at R$ {price}'))
+def sells_card_only(fixture_document: FixtureDocument, source: str, label: str, price: str) -> None:
+    _add_offer(fixture_document, source, _product_of(label), price)
+
+
+@given(parsers.parse('{source} sells "{label}" PIX-only at R$ {price}'))
+def sells_pix_only(fixture_document: FixtureDocument, source: str, label: str, price: str) -> None:
+    _add_offer(fixture_document, source, _product_of(label), price, unit_prices={"pix": price})
+
+
+@given(parsers.parse("{source} has free shipping"))
+def free_shipping(fixture_document: FixtureDocument, source: str) -> None:
+    _add_order_group(fixture_document, source, "0.00")
+
+
+@given(parsers.parse("{source} shipping is R$ {fee}, free from R$ {threshold}"))
+def shipping_with_free_threshold(fixture_document: FixtureDocument, source: str, fee: str, threshold: str) -> None:
+    # Thresholds join the fixture with #4; this order stays below it either way.
+    _add_order_group(fixture_document, source, fee)
+
+
+@given(parsers.parse('{source} rule "PIX {percent}%"'))
+def source_pix_rule(fixture_document: FixtureDocument, source: str, percent: str) -> None:
+    fixture_document.setdefault("pix_rules", []).append({"source": source, "discount_percent": percent})
+
+
+@given(parsers.parse("a {source} listing card {card_price} showing PIX {pix_price}"))
+def listing_with_its_own_pix_price(
+    fixture_document: FixtureDocument, source: str, card_price: str, pix_price: str
+) -> None:
+    _add_listing(fixture_document, source, card_price, unit_prices={"card": card_price, "pix": pix_price})
+
+
+@given(parsers.re(r"a (?P<source>\w+) listing card-only (?P<price>[\d,.]+)"))
+def card_only_listing(fixture_document: FixtureDocument, source: str, price: str) -> None:
+    _add_listing(fixture_document, source, price)
+
+
+@given(parsers.re(r"a (?P<source>\w+) listing card-only (?P<price>[\d,.]+) and no (?P<rule_source>\w+) PIX rule"))
+def card_only_listing_without_a_source_rule(
+    fixture_document: FixtureDocument, source: str, price: str, rule_source: str
+) -> None:
+    assert all(rule["source"] != rule_source for rule in fixture_document.get("pix_rules", []))
+    _add_listing(fixture_document, source, price)
+
+
 @when("fixture.json is planned with CreateBuyPlan", target_fixture="planned")
 def plan_the_fixture(fixture_document: FixtureDocument, tmp_path: Path) -> PlannedFixture:
     return _plan(fixture_document, tmp_path)
@@ -106,6 +161,38 @@ def one_order_with_shipping_once(fixture_document: FixtureDocument, tmp_path: Pa
     assert view.pay_now == Money.of("335.00")
 
 
+@then(parsers.parse('the {source} order pays by {method} with "{label}" at R$ {unit_price} and totals R$ {total}'))
+def order_pays_with_one_method(
+    planned: PlannedFixture, source: str, method: str, label: str, unit_price: str, total: str
+) -> None:
+    [order] = [order for order in planned.view.source_orders if order.source == source]
+    assert order.payment_method == method
+    [item] = order.items
+    assert (item.line_label, item.payment_method, item.unit_price) == (label, method, _money(unit_price))
+    assert order.total == _money(total)
+
+
+@then(parsers.parse("the total is R$ {total}"))
+def plan_total(planned: PlannedFixture, total: str) -> None:
+    assert planned.view.pay_now == _money(total)
+
+
+@then(parsers.parse("the PIX unit price is {unit_price}"))
+def pix_unit_price(planned: PlannedFixture, unit_price: str) -> None:
+    [order] = planned.view.source_orders
+    [item] = order.items
+    assert (order.payment_method, item.payment_method, item.unit_price) == ("pix", "pix", _money(unit_price))
+
+
+@then("only card is allowed for it")
+def only_card_is_allowed(planned: PlannedFixture) -> None:
+    # The Kabum rule of this scenario proves that a source's PIX rule never prices another source's listing.
+    [order] = planned.view.source_orders
+    assert (order.source, order.payment_method) == ("Terabyte", "card")
+    [item] = order.items
+    assert (item.payment_method, item.unit_price) == ("card", Money.of("899.00"))
+
+
 @then("the ListPlans query returns it with its total and creation time")
 def list_plans_returns_the_plan(planned: PlannedFixture) -> None:
     # A fresh engine and mediator prove the plan was read back from the database file, not from memory.
@@ -142,11 +229,22 @@ def _plan(fixture_document: FixtureDocument, tmp_path: Path) -> PlannedFixture:
 
 
 def _add_line(fixture_document: FixtureDocument, label: str, quantity: int) -> str:
-    product = label.lower().replace(" ", "-")
+    product = _product_of(label)
     fixture_document["shopping_list"]["lines"].append(
         {"label": label, "quantity": quantity, "accepted_products": [product]}
     )
     return product
+
+
+def _product_of(label: str) -> str:
+    return label.lower().replace(" ", "-")
+
+
+def _add_listing(
+    fixture_document: FixtureDocument, source: str, card_price: str, *, unit_prices: dict[str, str] | None = None
+) -> None:
+    _add_order_group(fixture_document, source, "0.00")
+    _add_offer(fixture_document, source, _last_line_product(fixture_document), card_price, unit_prices=unit_prices)
 
 
 def _last_line_product(fixture_document: FixtureDocument) -> str:
@@ -167,13 +265,18 @@ def _add_offer(
     *,
     stock: int | None = None,
     per_customer_limit: int | None = None,
+    unit_prices: dict[str, str] | None = None,
 ) -> None:
+    """unit_prices, keyed by payment method, replaces the default card-only price."""
     fixture_document["offers"].append(
         {
             "id": f"{source.lower()}-{product}",
             "product": product,
             "source": source,
-            "unit_prices": {"card": str(_money(price).amount)},
+            "unit_prices": {
+                method: str(_money(method_price).amount)
+                for method, method_price in (unit_prices or {"card": price}).items()
+            },
             "stock": stock,
             "per_customer_limit": per_customer_limit,
             "seen_at": OFFERS_SEEN_AT,

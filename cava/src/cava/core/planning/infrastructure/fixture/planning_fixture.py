@@ -2,12 +2,13 @@ import json
 from collections.abc import Set
 from dataclasses import dataclass
 from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
 from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan, ShoppingListLine
-from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
+from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, ProductId
 from cava.core.planning.infrastructure.in_memory import InMemoryOfferCatalog
 from cava.core.shared_kernel.money import Money
@@ -61,7 +62,7 @@ _PLANNING_MODES: dict[str, Literal["purchase", "quote"]] = {"purchase": "purchas
 
 def _planning_fixture_from(document: Any) -> PlanningFixture:
     where = "the document"
-    fixture = _object(document, where, required={"shopping_list", "order_groups", "offers"})
+    fixture = _object(document, where, required={"shopping_list", "order_groups", "offers"}, optional={"pix_rules"})
     shipping_rules = [
         _shipping_rule_from(group, f"order_groups[{index}]")
         for index, group in enumerate(_require_list(fixture, "order_groups", where))
@@ -69,11 +70,16 @@ def _planning_fixture_from(document: Any) -> PlanningFixture:
     offers = [
         _offer_from(offer, f"offers[{index}]") for index, offer in enumerate(_require_list(fixture, "offers", where))
     ]
+    pix_rules = [
+        _pix_rule_from(rule, f"pix_rules[{index}]")
+        for index, rule in enumerate(_require_list(fixture, "pix_rules", where) if "pix_rules" in fixture else [])
+    ]
     _reject_duplicates([rule.order_group.display_name for rule in shipping_rules], "order group")
     _reject_duplicates([offer.offer_id.value for offer in offers], "offer id")
+    _reject_duplicates([rule.source for rule in pix_rules], "PIX rule source")
     return PlanningFixture(
         create_buy_plan=_create_buy_plan_from(fixture["shopping_list"], "shopping_list"),
-        offer_catalog=InMemoryOfferCatalog(offers, shipping_rules),
+        offer_catalog=InMemoryOfferCatalog(offers, shipping_rules, pix_rules),
     )
 
 
@@ -108,6 +114,14 @@ def _shipping_rule_from(value: Any, where: str) -> ShippingRule:
     return ShippingRule(
         order_group=OrderGroup(_require_str(group, "source", where), _optional_str(group, "seller", where)),
         fee=Money.of(_require_str(group, "shipping_fee", where)),
+    )
+
+
+def _pix_rule_from(value: Any, where: str) -> PixDiscountRule:
+    rule = _object(value, where, required={"source", "discount_percent"})
+    return PixDiscountRule(
+        source=_require_str(rule, "source", where),
+        discount_percent=_decimal_from(rule, "discount_percent", where),
     )
 
 
@@ -169,6 +183,20 @@ def _require_str(json_object: _JsonObject, key: str, where: str) -> str:
     if not isinstance(value, str):
         raise _FixtureProblem(f"'{key}' in {where} must be a string")
     return value
+
+
+def _decimal_from(json_object: _JsonObject, key: str, where: str) -> Decimal:
+    value = json_object[key]
+    not_a_decimal_string = _FixtureProblem(f"'{key}' in {where} must be a decimal string")
+    if not isinstance(value, str):
+        raise not_a_decimal_string
+    try:
+        number = Decimal(value)
+    except InvalidOperation:
+        raise not_a_decimal_string from None
+    if not number.is_finite():
+        raise not_a_decimal_string
+    return number
 
 
 def _optional_str(json_object: _JsonObject, key: str, where: str) -> str | None:
