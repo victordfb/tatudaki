@@ -1,0 +1,159 @@
+from datetime import datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+from sqlalchemy import Engine
+from sqlalchemy.exc import IntegrityError
+
+from cava.app.database import create_database_engine, upgrade_database
+from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId, PlannedItem, SourceOrder
+from cava.core.planning.domain.offer import OfferId
+from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId
+from cava.core.planning.domain.values import OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
+from cava.core.planning.infrastructure.persistence.sqlite_buy_plan_repository import SqliteBuyPlanRepository
+from cava.core.planning.infrastructure.persistence.sqlite_shopping_list_repository import SqliteShoppingListRepository
+from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
+from cava.core.shared_kernel.money import Money
+from cava.core.shared_kernel.result import Ok
+
+NOW = datetime(2026, 12, 20, 14, 0, tzinfo=BUSINESS_TIME_ZONE)
+KABUM = OrderGroup("Kabum")
+MERCADO_LIVRE_XYZ = OrderGroup("Mercado Livre", "XYZ")
+
+
+@pytest.fixture
+def engine(tmp_path: Path) -> Engine:
+    engine = create_database_engine(tmp_path / "cava.db")
+    upgrade_database(engine)
+    return engine
+
+
+@pytest.fixture
+def saved_shopping_list(engine: Engine) -> ShoppingList:
+    created = ShoppingList.create(
+        ShoppingListId.new(),
+        "Ryzen split",
+        PlanningMode.PURCHASE,
+        [
+            LineDraft("Ryzen 5 7600", 3, ("ryzen-5-7600",), False, ("quote-17",)),
+            LineDraft("B650 board", 1, ("asus-b650",), False, ()),
+        ],
+        NOW,
+    )
+    assert isinstance(created, Ok)
+    SqliteShoppingListRepository(engine).add(created.value)
+    return created.value
+
+
+def an_item(
+    line_number: int, offer_id: str, product: str, method: PaymentMethod, units: int, unit_price: str
+) -> PlannedItem:
+    return PlannedItem(
+        line_number=line_number,
+        line_label=f"line {line_number}",
+        product_id=ProductId(product),
+        offer_id=OfferId(offer_id),
+        payment_method=method,
+        quantity=Quantity(units),
+        unit_price=Money.of(unit_price),
+        refs=("quote-17",) if line_number == 1 else (),
+    )
+
+
+def a_buy_plan(shopping_list_id: ShoppingListId, created_at: datetime = NOW) -> BuyPlan:
+    return BuyPlan(
+        buy_plan_id=BuyPlanId.new(),
+        shopping_list_id=shopping_list_id,
+        created_at=created_at,
+        source_orders=(
+            SourceOrder(
+                order_group=KABUM,
+                items=(
+                    an_item(1, "kabum-ryzen-5-7600", "ryzen-5-7600", PaymentMethod.CARD, 2, "1049.00"),
+                    an_item(2, "kabum-asus-b650", "asus-b650", PaymentMethod.PIX, 1, "899.90"),
+                ),
+                shipping=Money.of("0.00"),
+            ),
+            SourceOrder(
+                order_group=MERCADO_LIVRE_XYZ,
+                items=(an_item(1, "ml-xyz-ryzen-5-7600", "ryzen-5-7600", PaymentMethod.PIX, 1, "1079.00"),),
+                shipping=Money.of("29.90"),
+            ),
+        ),
+    )
+
+
+def test_a_saved_buy_plan_is_read_back_unchanged(engine: Engine, saved_shopping_list: ShoppingList) -> None:
+    repository = SqliteBuyPlanRepository(engine)
+    buy_plan = a_buy_plan(saved_shopping_list.shopping_list_id)
+
+    repository.add(buy_plan)
+    loaded = repository.get(buy_plan.buy_plan_id)
+
+    assert loaded == buy_plan
+    assert loaded is not None
+    assert [order.order_group for order in loaded.source_orders] == [KABUM, MERCADO_LIVRE_XYZ]
+    assert loaded.source_orders[0].order_group.seller is None
+    assert [item.offer_id.value for item in loaded.source_orders[0].items] == [
+        "kabum-ryzen-5-7600",
+        "kabum-asus-b650",
+    ]
+    assert loaded.source_orders[0].items[1].payment_method is PaymentMethod.PIX
+    assert loaded.source_orders[0].items[0].refs == ("quote-17",)
+
+
+def test_money_comes_back_exact(engine: Engine, saved_shopping_list: ShoppingList) -> None:
+    repository = SqliteBuyPlanRepository(engine)
+    buy_plan = a_buy_plan(saved_shopping_list.shopping_list_id)
+
+    repository.add(buy_plan)
+    loaded = repository.get(buy_plan.buy_plan_id)
+
+    assert loaded is not None
+    assert loaded.source_orders[0].items[0].unit_price.amount == Decimal("1049.00")
+    assert loaded.source_orders[1].shipping.amount == Decimal("29.90")
+    assert loaded.pay_now == Money.of("4106.80")
+
+
+def test_an_unknown_buy_plan_is_none(engine: Engine) -> None:
+    assert SqliteBuyPlanRepository(engine).get(BuyPlanId.new()) is None
+
+
+def test_plans_are_listed_newest_first(engine: Engine, saved_shopping_list: ShoppingList) -> None:
+    repository = SqliteBuyPlanRepository(engine)
+    oldest = a_buy_plan(saved_shopping_list.shopping_list_id, NOW)
+    newest = a_buy_plan(saved_shopping_list.shopping_list_id, NOW + timedelta(hours=2))
+    middle = a_buy_plan(saved_shopping_list.shopping_list_id, NOW + timedelta(seconds=1, microseconds=500))
+    for buy_plan in (oldest, newest, middle):
+        repository.add(buy_plan)
+
+    listed = repository.list_all()
+
+    assert [plan.buy_plan_id for plan in listed] == [newest.buy_plan_id, middle.buy_plan_id, oldest.buy_plan_id]
+    assert listed[0] == newest
+
+
+def test_plans_created_at_the_same_instant_are_listed_by_descending_id(
+    engine: Engine, saved_shopping_list: ShoppingList
+) -> None:
+    repository = SqliteBuyPlanRepository(engine)
+    first = a_buy_plan(saved_shopping_list.shopping_list_id)
+    second = a_buy_plan(saved_shopping_list.shopping_list_id)
+    repository.add(first)
+    repository.add(second)
+
+    listed = repository.list_all()
+
+    assert [plan.buy_plan_id for plan in listed] == sorted(
+        [first.buy_plan_id, second.buy_plan_id], key=lambda buy_plan_id: str(buy_plan_id.value), reverse=True
+    )
+
+
+def test_a_plan_of_an_unsaved_shopping_list_is_rejected_by_the_database(engine: Engine) -> None:
+    repository = SqliteBuyPlanRepository(engine)
+
+    with pytest.raises(IntegrityError):
+        repository.add(a_buy_plan(ShoppingListId.new()))
+
+    assert repository.list_all() == ()
