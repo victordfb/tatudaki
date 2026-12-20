@@ -74,14 +74,26 @@ class Offer:
 
 @dataclass(frozen=True, slots=True)
 class ShippingRule:
-    """Fixed shipping fee charged once per placed order of the group (BR-BP-6, without threshold yet)."""
+    """Shipping fee charged once per placed order of the group, waived when the order's items subtotal at the prices
+    paid, before coupons, reaches the free-shipping threshold (BR-BP-6)."""
 
     order_group: OrderGroup
     fee: Money
+    free_shipping_threshold: Money | None = None  # None: the group never ships free by subtotal
 
     def __post_init__(self) -> None:
         if self.fee.is_negative():
             raise ValueError(f"the shipping fee of {self.order_group.display_name} cannot be negative, got {self.fee}")
+        if self.free_shipping_threshold is not None and not self.free_shipping_threshold.is_positive():
+            raise ValueError(
+                f"the free-shipping threshold of {self.order_group.display_name} must be positive, "
+                f"got {self.free_shipping_threshold}"
+            )
+
+    def shipping_for(self, items_subtotal: Money) -> Money:
+        if self.free_shipping_threshold is not None and items_subtotal >= self.free_shipping_threshold:
+            return Money.zero()
+        return self.fee
 
 
 @dataclass(frozen=True, slots=True)

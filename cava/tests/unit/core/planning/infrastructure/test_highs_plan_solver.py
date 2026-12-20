@@ -92,17 +92,25 @@ def pix_and_card(pix: str, card_price: str) -> dict[PaymentMethod, str]:
     return {PaymentMethod.PIX: pix, PaymentMethod.CARD: card_price}
 
 
-def pay_now(problem: PlanProblem, solution: PlanSolution) -> Money:
-    items = sum(
-        (
-            problem.offer(each.offer_id).unit_prices[each.payment_method].amount * each.units.units
-            for each in solution.allocations
-        ),
-        Decimal(0),
+def shipping_with_thresholds(*rules: tuple[OrderGroup, str, str | None]) -> tuple[ShippingRule, ...]:
+    return tuple(
+        ShippingRule(group, Money.of(fee), None if threshold is None else Money.of(threshold))
+        for group, fee, threshold in rules
     )
-    used_groups = {problem.offer(each.offer_id).order_group for each in solution.allocations}
-    shipping_fees = sum((problem.shipping_fee_for(group).amount for group in used_groups), Decimal(0))
-    return Money(items + shipping_fees)
+
+
+def pay_now(problem: PlanProblem, solution: PlanSolution) -> Money:
+    items_by_group: dict[OrderGroup, Decimal] = {}
+    for each in solution.allocations:
+        offer = problem.offer(each.offer_id)
+        items_by_group[offer.order_group] = (
+            items_by_group.get(offer.order_group, Decimal(0))
+            + offer.unit_prices[each.payment_method].amount * each.units.units
+        )
+    shipping_fees = sum(
+        (problem.shipping_for(group, Money(items)).amount for group, items in items_by_group.items()), Decimal(0)
+    )
+    return Money(sum(items_by_group.values(), Decimal(0)) + shipping_fees)
 
 
 def assert_one_payment_method_per_order_group(problem: PlanProblem, solution: PlanSolution) -> None:
@@ -548,3 +556,118 @@ def test_a_problem_without_coupons_uses_none() -> None:
     )
 
     assert solved(problem).coupon_uses == ()
+
+
+def test_grouping_both_items_at_one_store_reaches_free_shipping() -> None:
+    problem = built(
+        [a_line(1, "SSD 1TB", 1, "ssd-1tb"), a_line(2, "Cabo SATA", 1, "cabo-sata")],
+        [
+            an_offer("kabum-ssd", "ssd-1tb", KABUM, card("280.00")),
+            an_offer("kabum-cabo", "cabo-sata", KABUM, card("30.00")),
+            an_offer("pichau-ssd", "ssd-1tb", PICHAU, card("270.00")),
+            an_offer("pichau-cabo", "cabo-sata", PICHAU, card("32.00")),
+        ],
+        shipping_with_thresholds((KABUM, "25.00", "300.00"), (PICHAU, "40.00", "500.00")),
+    )
+
+    solution = solved(problem)
+
+    assert solution.allocations == (allocation(1, "kabum-ssd", 1), allocation(2, "kabum-cabo", 1))
+    assert pay_now(problem, solution) == Money.of("310.00")
+    assert plan_of(problem, solution).pay_now == Money.of("310.00")
+
+
+@pytest.mark.parametrize(
+    ("kabum_threshold", "expected_allocations", "expected_pay_now"),
+    [
+        ("300.00", (allocation(1, "kabum-ssd", 1), allocation(2, "kabum-cabo", 1)), "310.00"),
+        (None, (allocation(1, "kabum-ssd", 1), allocation(2, "pichau-cabo", 1)), "325.00"),
+    ],
+)
+def test_the_free_shipping_threshold_makes_grouping_beat_splitting(
+    kabum_threshold: str | None, expected_allocations: tuple[Allocation, ...], expected_pay_now: str
+) -> None:
+    problem = built(
+        [a_line(1, "SSD 1TB", 1, "ssd-1tb"), a_line(2, "Cabo SATA", 1, "cabo-sata")],
+        [
+            an_offer("kabum-ssd", "ssd-1tb", KABUM, card("280.00")),
+            an_offer("kabum-cabo", "cabo-sata", KABUM, card("30.00")),
+            an_offer("pichau-cabo", "cabo-sata", PICHAU, card("20.00")),
+        ],
+        shipping_with_thresholds((KABUM, "25.00", kabum_threshold), (PICHAU, "0.00", None)),
+    )
+
+    solution = solved(problem)
+
+    assert solution.allocations == expected_allocations
+    assert pay_now(problem, solution) == Money.of(expected_pay_now)
+
+
+def test_the_free_shipping_threshold_is_reached_on_the_price_paid() -> None:
+    problem = built(
+        [a_line(1, "SSD 1TB", 1, "ssd-1tb")],
+        [an_offer("kabum-ssd", "ssd-1tb", KABUM, pix_and_card("295.00", "305.00"))],
+        shipping_with_thresholds((KABUM, "25.00", "300.00")),
+    )
+
+    solution = solved(problem)
+
+    assert solution.allocations == (allocation(1, "kabum-ssd", 1, PaymentMethod.CARD),)
+    assert pay_now(problem, solution) == Money.of("305.00")
+
+
+def test_an_order_exactly_at_the_threshold_ships_free() -> None:
+    problem = built(
+        [a_line(1, "SSD 1TB", 1, "ssd-1tb")],
+        [an_offer("kabum-ssd", "ssd-1tb", KABUM, card("300.00"))],
+        shipping_with_thresholds((KABUM, "25.00", "300.00")),
+    )
+
+    solution = solved(problem)
+
+    assert pay_now(problem, solution) == Money.of("300.00")
+    assert plan_of(problem, solution).pay_now == Money.of("300.00")
+
+
+def test_no_extra_units_are_bought_to_reach_the_threshold() -> None:
+    problem = built(
+        [a_line(1, "SSD 1TB", 1, "ssd-1tb"), a_line(2, "Pasta térmica", 1, "pasta")],
+        [
+            an_offer("kabum-ssd", "ssd-1tb", KABUM, card("290.00")),
+            an_offer("kabum-pasta", "pasta", KABUM, card("5.00")),
+        ],
+        shipping_with_thresholds((KABUM, "25.00", "300.00")),
+    )
+
+    solution = solved(problem)
+
+    assert solution.allocations == (allocation(1, "kabum-ssd", 1), allocation(2, "kabum-pasta", 1))
+    assert pay_now(problem, solution) == Money.of("320.00")
+
+
+def test_a_threshold_on_a_zero_fee_changes_nothing() -> None:
+    problem = built(
+        [a_line(1, "SSD 1TB", 1, "ssd-1tb")],
+        [an_offer("kabum-ssd", "ssd-1tb", KABUM, card("100.00"))],
+        shipping_with_thresholds((KABUM, "0.00", "300.00")),
+    )
+
+    solution = solved(problem)
+
+    assert pay_now(problem, solution) == Money.of("100.00")
+
+
+def test_the_free_shipping_threshold_is_checked_before_coupons() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "SSD 1TB", 1, "ssd-1tb")],
+        [an_offer("kabum-ssd", "ssd-1tb", KABUM, card("310.00"))],
+        shipping_with_thresholds((KABUM, "25.00", "300.00")),
+        [a_coupon("FIXO20", KABUM, amount_off("20.00"))],
+    )
+
+    solution = solved(problem)
+
+    assert solution.coupon_uses == (use(KABUM, "FIXO20"),)
+    plan = plan_of(problem, solution)
+    assert plan.source_orders[0].shipping == Money.zero()
+    assert plan.pay_now == Money.of("290.00")

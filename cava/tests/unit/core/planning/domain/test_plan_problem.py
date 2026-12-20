@@ -135,6 +135,24 @@ def test_shipping_fee_lookup() -> None:
         problem.shipping_fee_for(ML_XYZ)
 
 
+def test_shipping_rule_lookup_keeps_the_free_shipping_threshold() -> None:
+    kabum_rule = ShippingRule(KABUM, Money.of("25.00"), Money.of("300.00"))
+    problem = built([a_line(1, "SSD", "ssd")], [an_offer("kabum-ssd", "ssd", KABUM)], (kabum_rule,))
+
+    assert problem.shipping_rules == (kabum_rule,)
+    assert problem.shipping_rule_for(KABUM) == kabum_rule
+    with pytest.raises(KeyError):
+        problem.shipping_rule_for(PICHAU)
+
+
+@pytest.mark.parametrize(("items_subtotal", "expected_shipping"), [("299.99", "25.00"), ("300.00", "0.00")])
+def test_shipping_for_applies_the_group_free_shipping_threshold(items_subtotal: str, expected_shipping: str) -> None:
+    rules = (ShippingRule(KABUM, Money.of("25.00"), Money.of("300.00")),)
+    problem = built([a_line(1, "SSD", "ssd")], [an_offer("kabum-ssd", "ssd", KABUM)], rules)
+
+    assert problem.shipping_for(KABUM, Money.of(items_subtotal)) == Money.of(expected_shipping)
+
+
 def test_pix_rules_price_only_the_offers_of_their_source() -> None:
     terabyte = OrderGroup("Terabyte")
     offers = [an_offer("kabum-ssd", "ssd", KABUM), an_offer("terabyte-ssd", "ssd", terabyte)]

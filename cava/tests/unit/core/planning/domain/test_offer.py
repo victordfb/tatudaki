@@ -93,6 +93,40 @@ def test_shipping_rule_rejects_a_negative_fee() -> None:
         ShippingRule(OrderGroup("Kabum"), Money.of("-0.01"))
 
 
+def test_shipping_rule_has_no_free_shipping_threshold_by_default() -> None:
+    assert ShippingRule(OrderGroup("Kabum"), Money.of("25.00")).free_shipping_threshold is None
+
+
+@pytest.mark.parametrize("threshold", ["0.00", "-1.00"])
+def test_shipping_rule_rejects_a_non_positive_free_shipping_threshold(threshold: str) -> None:
+    with pytest.raises(ValueError, match="the free-shipping threshold of Kabum must be positive"):
+        ShippingRule(OrderGroup("Kabum"), Money.of("25.00"), Money.of(threshold))
+
+
+@pytest.mark.parametrize(
+    ("items_subtotal", "expected_shipping"),
+    [("299.99", "25.00"), ("300.00", "0.00"), ("310.00", "0.00")],
+)
+def test_shipping_is_waived_at_or_above_the_free_shipping_threshold(
+    items_subtotal: str, expected_shipping: str
+) -> None:
+    rule = ShippingRule(OrderGroup("Kabum"), Money.of("25.00"), Money.of("300.00"))
+
+    assert rule.shipping_for(Money.of(items_subtotal)) == Money.of(expected_shipping)
+
+
+def test_without_a_threshold_the_fee_is_always_charged() -> None:
+    rule = ShippingRule(OrderGroup("Kabum"), Money.of("25.00"))
+
+    assert rule.shipping_for(Money.of("10000.00")) == Money.of("25.00")
+
+
+def test_a_threshold_on_a_zero_fee_changes_nothing() -> None:
+    rule = ShippingRule(OrderGroup("Kabum"), Money.zero(), Money.of("300.00"))
+
+    assert rule.shipping_for(Money.of("100.00")) == Money.zero()
+
+
 KABUM_PIX_10 = PixDiscountRule("Kabum", Decimal("10"))
 
 

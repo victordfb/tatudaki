@@ -156,6 +156,11 @@ class BuyPlan:
                     f"line {line.line_number} needs {line.quantity.units} units, "
                     f"the solution covers {units_by_line[line.line_number]} (BR-BP-1)"
                 )
+            if units_by_line[line.line_number] > line.quantity.units:
+                raise ValueError(
+                    f"line {line.line_number} needs {line.quantity.units} units, "
+                    f"the solution buys {units_by_line[line.line_number]}; extra units are not planned yet (BR-BP-19)"
+                )
         for offer_id, units in units_by_offer.items():
             available_units = offers_by_id[offer_id].available_units
             if available_units is not None and units > available_units:
@@ -177,7 +182,7 @@ class BuyPlan:
                         key=lambda item: (item.line_number, item.offer_id, item.payment_method.value),
                     )
                 ),
-                shipping=problem.shipping_fee_for(group),
+                shipping=problem.shipping_for(group, Money.total(item.subtotal for item in items_by_group[group])),
                 coupons=_applied_coupons(problem, coupons_by_group.get(group, []), items_by_group[group], offers_by_id),
             )
             for group in sorted(items_by_group, key=lambda group: group.sort_key)
