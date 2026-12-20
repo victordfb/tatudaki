@@ -8,9 +8,20 @@ from pathlib import Path
 from typing import Any, Literal
 
 from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan, ShoppingListLine
+from cava.core.planning.domain.coupon import (
+    AmountOff,
+    Coupon,
+    CouponCode,
+    CouponDiscount,
+    CouponMinimum,
+    CouponMinimumBase,
+    CouponPriceBase,
+    CouponPriceBaseRule,
+    PercentOff,
+)
 from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, ProductId
-from cava.core.planning.infrastructure.in_memory import InMemoryOfferCatalog
+from cava.core.planning.infrastructure.in_memory import InMemoryCouponCatalog, InMemoryOfferCatalog
 from cava.core.shared_kernel.money import Money
 from cava.core.shared_kernel.result import Err, Ok, Result
 
@@ -19,6 +30,7 @@ from cava.core.shared_kernel.result import Err, Ok, Result
 class PlanningFixture:
     create_buy_plan: CreateBuyPlan
     offer_catalog: InMemoryOfferCatalog
+    coupon_catalog: InMemoryCouponCatalog
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,7 +74,12 @@ _PLANNING_MODES: dict[str, Literal["purchase", "quote"]] = {"purchase": "purchas
 
 def _planning_fixture_from(document: Any) -> PlanningFixture:
     where = "the document"
-    fixture = _object(document, where, required={"shopping_list", "order_groups", "offers"}, optional={"pix_rules"})
+    fixture = _object(
+        document,
+        where,
+        required={"shopping_list", "order_groups", "offers"},
+        optional={"pix_rules", "coupons", "coupon_price_bases"},
+    )
     shipping_rules = [
         _shipping_rule_from(group, f"order_groups[{index}]")
         for index, group in enumerate(_require_list(fixture, "order_groups", where))
@@ -72,14 +89,26 @@ def _planning_fixture_from(document: Any) -> PlanningFixture:
     ]
     pix_rules = [
         _pix_rule_from(rule, f"pix_rules[{index}]")
-        for index, rule in enumerate(_require_list(fixture, "pix_rules", where) if "pix_rules" in fixture else [])
+        for index, rule in enumerate(_optional_list(fixture, "pix_rules", where))
     ]
     _reject_duplicates([rule.order_group.display_name for rule in shipping_rules], "order group")
     _reject_duplicates([offer.offer_id.value for offer in offers], "offer id")
     _reject_duplicates([rule.source for rule in pix_rules], "PIX rule source")
+    coupons = [
+        _coupon_from(coupon, f"coupons[{index}]")
+        for index, coupon in enumerate(_optional_list(fixture, "coupons", where))
+    ]
+    coupon_price_bases = [
+        _coupon_price_base_from(rule, f"coupon_price_bases[{index}]")
+        for index, rule in enumerate(_optional_list(fixture, "coupon_price_bases", where))
+    ]
+    _reject_duplicates([f"{coupon.code.value} at {coupon.order_group.display_name}" for coupon in coupons], "coupon")
+    _reject_conflicting_multi_use(coupons)
+    _reject_duplicates([rule.source for rule in coupon_price_bases], "coupon price base source")
     return PlanningFixture(
         create_buy_plan=_create_buy_plan_from(fixture["shopping_list"], "shopping_list"),
         offer_catalog=InMemoryOfferCatalog(offers, shipping_rules, pix_rules),
+        coupon_catalog=InMemoryCouponCatalog(coupons, coupon_price_bases),
     )
 
 
@@ -122,6 +151,72 @@ def _pix_rule_from(value: Any, where: str) -> PixDiscountRule:
     return PixDiscountRule(
         source=_require_str(rule, "source", where),
         discount_percent=_decimal_from(rule, "discount_percent", where),
+    )
+
+
+def _coupon_from(value: Any, where: str) -> Coupon:
+    coupon = _object(
+        value,
+        where,
+        required={"code", "source", "discount"},
+        optional={"seller", "minimum", "eligible_products", "stackable", "multi_use", "expires_at"},
+    )
+    expires_at_text = _optional_str(coupon, "expires_at", where)
+    return Coupon(
+        code=CouponCode(_require_str(coupon, "code", where)),
+        order_group=OrderGroup(_require_str(coupon, "source", where), _optional_str(coupon, "seller", where)),
+        discount=_coupon_discount_from(coupon["discount"], where),
+        minimum=_coupon_minimum_from(coupon["minimum"], f"{where}.minimum") if "minimum" in coupon else None,
+        eligible_products=_eligible_products_from(coupon, where) if "eligible_products" in coupon else None,
+        stackable=_optional_tri_state(coupon, "stackable", where),
+        multi_use=_optional_bool(coupon, "multi_use", where, default=False),
+        expires_at=None if expires_at_text is None else datetime.fromisoformat(expires_at_text),
+    )
+
+
+def _coupon_discount_from(value: Any, where: str) -> CouponDiscount:
+    discount_where = f"{where}.discount"
+    keys = set(value) if isinstance(value, dict) else None
+    if keys == {"percent"} or keys == {"percent", "cap"}:
+        cap_text = _require_str(value, "cap", discount_where) if "cap" in value else None
+        return PercentOff(
+            _decimal_from(value, "percent", discount_where), None if cap_text is None else Money.of(cap_text)
+        )
+    if keys == {"amount"}:
+        return AmountOff(Money.of(_require_str(value, "amount", discount_where)))
+    raise _FixtureProblem(f"'discount' in {where} needs either 'percent' (with an optional 'cap') or 'amount'")
+
+
+def _coupon_minimum_from(value: Any, where: str) -> CouponMinimum:
+    minimum = _object(value, where, required={"amount", "base"})
+    return CouponMinimum(
+        amount=Money.of(_require_str(minimum, "amount", where)),
+        base=_enum_member(CouponMinimumBase, _require_str(minimum, "base", where), f"minimum base in {where}"),
+    )
+
+
+def _eligible_products_from(coupon: _JsonObject, where: str) -> frozenset[ProductId]:
+    products = _str_tuple(coupon, "eligible_products", where)
+    if not products:
+        raise _FixtureProblem(f"'eligible_products' in {where} cannot be empty")
+    return frozenset(ProductId(product) for product in products)
+
+
+def _reject_conflicting_multi_use(coupons: list[Coupon]) -> None:
+    multi_use_by_usage_key: dict[tuple[str, CouponCode], bool] = {}
+    for coupon in coupons:
+        known_multi_use = multi_use_by_usage_key.setdefault(coupon.usage_key, coupon.multi_use)
+        if known_multi_use != coupon.multi_use:
+            raise _FixtureProblem(
+                f"coupon '{coupon.code.value}' at {coupon.order_group.source} is both single-use and multi-use"
+            )
+
+
+def _coupon_price_base_from(value: Any, where: str) -> CouponPriceBaseRule:
+    rule = _object(value, where, required={"source", "base"})
+    return CouponPriceBaseRule(
+        source=_require_str(rule, "source", where),
+        base=_enum_member(CouponPriceBase, _require_str(rule, "base", where), f"coupon price base in {where}"),
     )
 
 
@@ -225,6 +320,17 @@ def _optional_bool(json_object: _JsonObject, key: str, where: str, default: bool
     if not isinstance(value, bool):
         raise _FixtureProblem(f"'{key}' in {where} must be true or false")
     return value
+
+
+def _optional_tri_state(json_object: _JsonObject, key: str, where: str) -> bool | None:
+    value = json_object.get(key)
+    if value is not None and not isinstance(value, bool):
+        raise _FixtureProblem(f"'{key}' in {where} must be true, false or null")
+    return value
+
+
+def _optional_list(json_object: _JsonObject, key: str, where: str) -> list[Any]:
+    return _require_list(json_object, key, where) if key in json_object else []
 
 
 def _require_list(json_object: _JsonObject, key: str, where: str) -> list[Any]:

@@ -1,6 +1,6 @@
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +10,7 @@ from pytest_bdd import given, parsers, scenarios, then, when
 from cava.app.composition_root import build_mediator
 from cava.app.database import create_database_engine, upgrade_database
 from cava.core.planning.application.commands.create_buy_plan import BuyPlanCreated
-from cava.core.planning.application.queries.get_plan import BuyPlanView, GetPlan
+from cava.core.planning.application.queries.get_plan import AppliedCouponView, BuyPlanView, GetPlan
 from cava.core.planning.application.queries.list_plans import ListPlans
 from cava.core.planning.infrastructure.fixture.planning_fixture import load_planning_fixture
 from cava.core.planning.infrastructure.in_memory import InMemoryCouponCatalog, InMemoryOfferCatalog
@@ -18,9 +18,11 @@ from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE, FakeClock
 from cava.core.shared_kernel.money import Money, format_brl
 from cava.core.shared_kernel.result import Err, Ok, Result
 
-scenarios("buy_plan.feature", "payment_methods.feature")
+scenarios("buy_plan.feature", "payment_methods.feature", "coupons.feature")
 
 type FixtureDocument = dict[str, Any]
+
+CODE = r"(?P<code>[A-Z0-9]+)"
 
 PLANNING_INSTANT = datetime(2026, 12, 20, 14, 0, tzinfo=BUSINESS_TIME_ZONE)
 OFFERS_SEEN_AT = "2026-12-20T10:00:00-03:00"
@@ -122,8 +124,135 @@ def card_only_listing_without_a_source_rule(
     _add_listing(fixture_document, source, price)
 
 
+@given(parsers.re(r"a (?P<source>\w+) order subtotal R\$ (?P<amount>[\d,.]+) PIX"))
+def order_with_pix_subtotal(fixture_document: FixtureDocument, source: str, amount: str) -> None:
+    product = _add_line(fixture_document, f"Pedido {source}", 1)
+    _add_order_group(fixture_document, source, "0.00")
+    _add_offer(fixture_document, source, product, amount, unit_prices={"pix": amount})
+
+
+@given(
+    parsers.re(
+        r'a (?P<source>\w+) order with "(?P<first_label>[^"]+)" at R\$ (?P<first_price>[\d,.]+) PIX '
+        r'and "(?P<second_label>[^"]+)" at R\$ (?P<second_price>[\d,.]+) PIX'
+    )
+)
+def order_with_two_pix_items(
+    fixture_document: FixtureDocument,
+    source: str,
+    first_label: str,
+    first_price: str,
+    second_label: str,
+    second_price: str,
+) -> None:
+    _add_order_group(fixture_document, source, "0.00")
+    for label, price in ((first_label, first_price), (second_label, second_price)):
+        product = _add_line(fixture_document, label, 1)
+        _add_offer(fixture_document, source, product, price, unit_prices={"pix": price})
+
+
+@given(
+    parsers.re(
+        r'(?P<source>[\w ]+?) seller "(?P<seller>[^"]+)" offers "(?P<label>[^"]+)" '
+        r"by PIX at R\$ (?P<price>[\d,.]+), free shipping"
+    )
+)
+def seller_offers_by_pix_with_free_shipping(
+    fixture_document: FixtureDocument, source: str, seller: str, label: str, price: str
+) -> None:
+    _add_order_group(fixture_document, source, "0.00", seller=seller)
+    _add_offer(fixture_document, source, _product_of(label), price, unit_prices={"pix": price}, seller=seller)
+
+
+@given(parsers.re(r"(?P<source>\w+) coupons apply to the card price"))
+def coupons_apply_to_the_card_price(fixture_document: FixtureDocument, source: str) -> None:
+    fixture_document.setdefault("coupon_price_bases", []).append({"source": source, "base": "card_price"})
+
+
+@given(parsers.re(rf"verified {CODE} (?P<percent>[\d.]+)%, min R\$ (?P<minimum>[\d,.]+), cap R\$ (?P<cap>[\d,.]+)"))
+def percent_coupon_with_minimum_and_cap(
+    fixture_document: FixtureDocument, code: str, percent: str, minimum: str, cap: str
+) -> None:
+    _add_coupon(
+        fixture_document,
+        code,
+        {"percent": percent, "cap": _fixture_money(cap)},
+        minimum={"amount": _fixture_money(minimum), "base": "eligible_items"},
+    )
+
+
+@given(parsers.re(rf"verified {CODE} (?P<percent>[\d.]+)%, cap R\$ (?P<cap>[\d,.]+), non-stackable"))
+def non_stackable_percent_coupon_with_cap(fixture_document: FixtureDocument, code: str, percent: str, cap: str) -> None:
+    _add_coupon(fixture_document, code, {"percent": percent, "cap": _fixture_money(cap)}, stackable=False)
+
+
+@given(parsers.re(rf"verified {CODE} R\$ (?P<amount>[\d,.]+), min R\$ (?P<minimum>[\d,.]+), non-stackable"))
+def non_stackable_fixed_coupon_with_minimum(
+    fixture_document: FixtureDocument, code: str, amount: str, minimum: str
+) -> None:
+    _add_coupon(
+        fixture_document,
+        code,
+        {"amount": _fixture_money(amount)},
+        minimum={"amount": _fixture_money(minimum), "base": "eligible_items"},
+        stackable=False,
+    )
+
+
+@given(
+    parsers.re(
+        rf"verified {CODE} R\$ (?P<amount>[\d,.]+), "
+        r"expires (?P<day>\d{1,2}) Dec (?P<year>\d{4}) (?P<hour>\d{2}):(?P<minute>\d{2})"
+    )
+)
+def fixed_coupon_with_expiry(
+    fixture_document: FixtureDocument, code: str, amount: str, day: str, year: str, hour: str, minute: str
+) -> None:
+    expires_at = datetime(int(year), 12, int(day), int(hour), int(minute), tzinfo=BUSINESS_TIME_ZONE)
+    _add_coupon(fixture_document, code, {"amount": _fixture_money(amount)}, expires_at=expires_at.isoformat())
+
+
+@given(parsers.re(rf'verified {CODE} R\$ (?P<amount>[\d,.]+) on "(?P<label>[^"]+)" only'))
+def fixed_coupon_on_one_product(fixture_document: FixtureDocument, code: str, amount: str, label: str) -> None:
+    _add_coupon(fixture_document, code, {"amount": _fixture_money(amount)}, eligible_products=[_product_of(label)])
+
+
+@given(parsers.re(rf"verified {CODE} (?P<percent>[\d.]+)%, no minimum, no cap"))
+def uncapped_percent_coupon_without_minimum(fixture_document: FixtureDocument, code: str, percent: str) -> None:
+    _add_coupon(fixture_document, code, {"percent": percent})
+
+
+@given(parsers.re(rf"single-use {CODE} R\$ (?P<amount>[\d,.]+) for every (?P<source>[\w ]+?) seller"))
+def single_use_coupon_at_every_seller(fixture_document: FixtureDocument, code: str, amount: str, source: str) -> None:
+    sellers = [
+        group["seller"]
+        for group in fixture_document["order_groups"]
+        if group["source"] == source and group.get("seller") is not None
+    ]
+    assert sellers, f"no {source} seller in the fixture"
+    for seller in sellers:
+        fixture_document.setdefault("coupons", []).append(
+            {
+                "code": code,
+                "source": source,
+                "seller": seller,
+                "discount": {"amount": _fixture_money(amount)},
+                "multi_use": False,
+            }
+        )
+
+
 @when("fixture.json is planned with CreateBuyPlan", target_fixture="planned")
 def plan_the_fixture(fixture_document: FixtureDocument, tmp_path: Path) -> PlannedFixture:
+    return _plan(fixture_document, tmp_path)
+
+
+@when(
+    parsers.re(r"fixture.json is planned with CreateBuyPlan on (?P<day>\d{1,2}) Dec (?P<year>\d{4})"),
+    target_fixture="planned",
+)
+def plan_the_fixture_on(fixture_document: FixtureDocument, tmp_path: Path, day: str, year: str) -> PlannedFixture:
+    assert PLANNING_INSTANT.date() == date(int(year), 12, int(day))
     return _plan(fixture_document, tmp_path)
 
 
@@ -193,6 +322,31 @@ def only_card_is_allowed(planned: PlannedFixture) -> None:
     assert (item.payment_method, item.unit_price) == ("card", Money.of("899.00"))
 
 
+@then(parsers.re(rf"the {CODE} discount is R\$ (?P<discount>[\d,.]+)"))
+def coupon_discount(planned: PlannedFixture, code: str, discount: str) -> None:
+    [applied_coupon] = [coupon for coupon in _applied_coupons(planned.view) if coupon.code == code]
+    assert applied_coupon.discount == _money(discount)
+
+
+@then(parsers.re(rf"{CODE} is not (?:applied|used)"))
+def coupon_not_applied(planned: PlannedFixture, code: str) -> None:
+    assert all(coupon.code != code for coupon in _applied_coupons(planned.view))
+
+
+@then(parsers.re(rf"only {CODE} applies, discount R\$ (?P<discount>[\d,.]+), pay now R\$ (?P<pay_now>[\d,.]+)"))
+def only_coupon_applies(planned: PlannedFixture, code: str, discount: str, pay_now: str) -> None:
+    assert [(coupon.code, coupon.discount) for coupon in _applied_coupons(planned.view)] == [(code, _money(discount))]
+    assert planned.view.pay_now == _money(pay_now)
+
+
+@then(parsers.re(rf"{CODE} is applied to (?P<count>\d+) orders?"))
+def coupon_applied_to_orders(planned: PlannedFixture, code: str, count: str) -> None:
+    orders_with_the_code = [
+        order for order in planned.view.source_orders if any(coupon.code == code for coupon in order.coupons)
+    ]
+    assert len(orders_with_the_code) == int(count)
+
+
 @then("the ListPlans query returns it with its total and creation time")
 def list_plans_returns_the_plan(planned: PlannedFixture) -> None:
     # A fresh engine and mediator prove the plan was read back from the database file, not from memory.
@@ -227,7 +381,7 @@ def _plan(fixture_document: FixtureDocument, tmp_path: Path) -> PlannedFixture:
             engine=engine,
             clock=FakeClock(PLANNING_INSTANT),
             offer_catalog=fixture.offer_catalog,
-            coupon_catalog=InMemoryCouponCatalog(),
+            coupon_catalog=fixture.coupon_catalog,
         )
         created = _value_of(mediator.send(fixture.create_buy_plan))
         view = _value_of(mediator.send(GetPlan(created.buy_plan_id)))
@@ -260,9 +414,12 @@ def _last_line_product(fixture_document: FixtureDocument) -> str:
     return product
 
 
-def _add_order_group(fixture_document: FixtureDocument, source: str, fee: str) -> None:
-    if all(group["source"] != source for group in fixture_document["order_groups"]):
-        fixture_document["order_groups"].append({"source": source, "shipping_fee": str(_money(fee).amount)})
+def _add_order_group(fixture_document: FixtureDocument, source: str, fee: str, *, seller: str | None = None) -> None:
+    if all((group["source"], group.get("seller")) != (source, seller) for group in fixture_document["order_groups"]):
+        group = {"source": source, "shipping_fee": _fixture_money(fee)}
+        if seller is not None:
+            group["seller"] = seller
+        fixture_document["order_groups"].append(group)
 
 
 def _add_offer(
@@ -274,22 +431,51 @@ def _add_offer(
     stock: int | None = None,
     per_customer_limit: int | None = None,
     unit_prices: dict[str, str] | None = None,
+    seller: str | None = None,
 ) -> None:
     """unit_prices, keyed by payment method, replaces the default card-only price."""
-    fixture_document["offers"].append(
-        {
-            "id": f"{source.lower()}-{product}",
-            "product": product,
-            "source": source,
-            "unit_prices": {
-                method: str(_money(method_price).amount)
-                for method, method_price in (unit_prices or {"card": price}).items()
-            },
-            "stock": stock,
-            "per_customer_limit": per_customer_limit,
-            "seen_at": OFFERS_SEEN_AT,
-        }
-    )
+    offer: FixtureDocument = {
+        "id": f"{source.lower()}-{product}"
+        if seller is None
+        else f"{source}-{seller}-{product}".lower().replace(" ", "-"),
+        "product": product,
+        "source": source,
+        "unit_prices": {
+            method: _fixture_money(method_price) for method, method_price in (unit_prices or {"card": price}).items()
+        },
+        "stock": stock,
+        "per_customer_limit": per_customer_limit,
+        "seen_at": OFFERS_SEEN_AT,
+    }
+    if seller is not None:
+        offer["seller"] = seller
+    fixture_document["offers"].append(offer)
+
+
+def _add_coupon(
+    fixture_document: FixtureDocument,
+    code: str,
+    discount: dict[str, str],
+    *,
+    minimum: dict[str, str] | None = None,
+    stackable: bool | None = None,
+    expires_at: str | None = None,
+    eligible_products: list[str] | None = None,
+) -> None:
+    """The coupon belongs to the source of the last added offer; "verified" in the Gherkin is descriptive only (#7)."""
+    coupon: FixtureDocument = {"code": code, "source": fixture_document["offers"][-1]["source"], "discount": discount}
+    optional_terms = {
+        "minimum": minimum,
+        "stackable": stackable,
+        "expires_at": expires_at,
+        "eligible_products": eligible_products,
+    }
+    coupon |= {key: value for key, value in optional_terms.items() if value is not None}
+    fixture_document.setdefault("coupons", []).append(coupon)
+
+
+def _applied_coupons(view: BuyPlanView) -> list[AppliedCouponView]:
+    return [coupon for order in view.source_orders for coupon in order.coupons]
 
 
 def _units_from(view: BuyPlanView, source: str) -> int:
@@ -299,6 +485,10 @@ def _units_from(view: BuyPlanView, source: str) -> int:
 def _money(us_formatted_amount: str) -> Money:
     """The Gherkin writes amounts in US format ("1,049.00")."""
     return Money.of(us_formatted_amount.replace(",", ""))
+
+
+def _fixture_money(us_formatted_amount: str) -> str:
+    return str(_money(us_formatted_amount).amount)
 
 
 def _pt_br_digits(us_formatted_amount: str) -> str:
