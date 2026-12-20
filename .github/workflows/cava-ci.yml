@@ -3,9 +3,9 @@ name: cava-ci
 on:
   push:
     branches: [main]
-    paths: ["cava/**", ".github/workflows/cava-ci.yml"]
+    paths: ["cava/**", "contracts/calendar/**", ".github/workflows/cava-ci.yml"]
   pull_request:
-    paths: ["cava/**", ".github/workflows/cava-ci.yml"]
+    paths: ["cava/**", "contracts/calendar/**", ".github/workflows/cava-ci.yml"]
 
 permissions:
   contents: read
