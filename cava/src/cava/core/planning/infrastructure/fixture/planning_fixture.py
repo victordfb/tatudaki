@@ -139,10 +139,12 @@ def _shopping_list_line_from(value: Any, where: str) -> ShoppingListLine:
 
 
 def _shipping_rule_from(value: Any, where: str) -> ShippingRule:
-    group = _object(value, where, required={"source", "shipping_fee"}, optional={"seller"})
+    group = _object(value, where, required={"source", "shipping_fee"}, optional={"seller", "free_shipping_threshold"})
+    threshold_text = _optional_str(group, "free_shipping_threshold", where)
     return ShippingRule(
         order_group=OrderGroup(_require_str(group, "source", where), _optional_str(group, "seller", where)),
         fee=Money.of(_require_str(group, "shipping_fee", where)),
+        free_shipping_threshold=None if threshold_text is None else Money.of(threshold_text),
     )
 
 
