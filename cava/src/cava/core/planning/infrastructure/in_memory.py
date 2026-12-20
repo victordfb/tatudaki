@@ -1,6 +1,7 @@
 from collections.abc import Iterable
 
 from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId
+from cava.core.planning.domain.coupon import Coupon, CouponPriceBaseRule
 from cava.core.planning.domain.offer import Offer, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.shopping_list import ShoppingList, ShoppingListId
 from cava.core.planning.domain.values import OrderGroup, ProductId
@@ -27,6 +28,24 @@ class InMemoryOfferCatalog:
 
     def pix_rules_for(self, sources: frozenset[str]) -> tuple[PixDiscountRule, ...]:
         return tuple(rule for rule in self._pix_rules if rule.source in sources)
+
+
+class InMemoryCouponCatalog:
+    """Coupons held in memory: the JSON fixture's catalog until the Discounts context owns coupons (#26)."""
+
+    def __init__(
+        self,
+        coupons: Iterable[Coupon] = (),
+        coupon_price_bases: Iterable[CouponPriceBaseRule] = (),
+    ) -> None:
+        self._coupons = tuple(coupons)
+        self._coupon_price_bases = tuple(coupon_price_bases)
+
+    def coupons_for(self, order_groups: frozenset[OrderGroup]) -> tuple[Coupon, ...]:
+        return tuple(coupon for coupon in self._coupons if coupon.order_group in order_groups)
+
+    def coupon_price_bases_for(self, sources: frozenset[str]) -> tuple[CouponPriceBaseRule, ...]:
+        return tuple(rule for rule in self._coupon_price_bases if rule.source in sources)
 
 
 class InMemoryShoppingListRepository:

@@ -16,13 +16,15 @@ from cava.core.planning.application.commands.create_buy_plan import (
 )
 from cava.core.planning.application.handlers.create_buy_plan_handler import CreateBuyPlanHandler
 from cava.core.planning.application.ports.plan_solver import NoFeasiblePlan, SolverFailure, SolverGaveUp
-from cava.core.planning.domain.buy_plan import BuyPlanId
+from cava.core.planning.domain.buy_plan import AppliedCoupon, BuyPlanId
+from cava.core.planning.domain.coupon import AmountOff, Coupon, CouponCode, CouponPriceBase, CouponPriceBaseRule
 from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
-from cava.core.planning.domain.plan_problem import Allocation, PlanProblem, PlanSolution
+from cava.core.planning.domain.plan_problem import Allocation, CouponUse, PlanProblem, PlanSolution
 from cava.core.planning.domain.shopping_list import ShoppingList, ShoppingListId
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
 from cava.core.planning.infrastructure.in_memory import (
     InMemoryBuyPlanRepository,
+    InMemoryCouponCatalog,
     InMemoryOfferCatalog,
     InMemoryShoppingListRepository,
 )
@@ -95,6 +97,8 @@ class HandlerFixture:
         offers: tuple[Offer, ...] = RYZEN_OFFERS,
         shipping_rules: tuple[ShippingRule, ...] = FREE_SHIPPING,
         pix_rules: tuple[PixDiscountRule, ...] = (),
+        coupons: tuple[Coupon, ...] = (),
+        coupon_price_bases: tuple[CouponPriceBaseRule, ...] = (),
     ) -> None:
         self.shopping_lists = RecordingShoppingListRepository()
         self.buy_plans = InMemoryBuyPlanRepository()
@@ -103,6 +107,7 @@ class HandlerFixture:
             self.shopping_lists,
             self.buy_plans,
             InMemoryOfferCatalog(offers, shipping_rules, pix_rules),
+            InMemoryCouponCatalog(coupons, coupon_price_bases),
             self.solver,
             FakeClock(NOW),
         )
@@ -213,3 +218,52 @@ def test_source_pix_rules_from_the_catalog_price_the_plan() -> None:
     assert order.payment_method is PaymentMethod.PIX
     assert order.items[0].unit_price == Money.of("989.91")
     assert result.value.pay_now == Money.of("989.91")
+
+
+def a_fixed_coupon(code: str, group: OrderGroup, amount: str, expires_at: datetime | None = None) -> Coupon:
+    return Coupon(CouponCode(code), group, AmountOff(Money.of(amount)), expires_at=expires_at)
+
+
+def test_coupons_and_price_bases_of_the_candidate_groups_reach_the_problem() -> None:
+    kabum_coupon = a_fixed_coupon("TATU100", KABUM, "100.00")
+    pichau_coupon = a_fixed_coupon("PICHAU50", PICHAU, "50.00")
+    kabum_base = CouponPriceBaseRule("Kabum", CouponPriceBase.CARD_PRICE)
+    fixture = HandlerFixture(
+        coupons=(kabum_coupon, a_fixed_coupon("ML30", MERCADO_LIVRE_XYZ, "30.00"), pichau_coupon),
+        coupon_price_bases=(CouponPriceBaseRule("Terabyte", CouponPriceBase.CARD_PRICE), kabum_base),
+    )
+
+    fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,)))
+
+    [(problem, _)] = fixture.solver.received
+    assert problem.coupons == (kabum_coupon, pichau_coupon)
+    assert problem.coupon_price_bases == (kabum_base,)
+
+
+def test_coupons_are_checked_for_expiry_at_the_clock_instant() -> None:
+    expiring_now = a_fixed_coupon("NATAL50", KABUM, "50.00", expires_at=NOW)
+    expired_a_second_ago = a_fixed_coupon("BLACK50", PICHAU, "50.00", expires_at=NOW - timedelta(seconds=1))
+    fixture = HandlerFixture(coupons=(expiring_now, expired_a_second_ago))
+
+    fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,)))
+
+    [(problem, _)] = fixture.solver.received
+    assert problem.coupons == (expiring_now,)
+
+
+def test_a_used_coupon_discounts_the_plan() -> None:
+    solution = PlanSolution(
+        RYZEN_SPLIT.allocations, proven_optimal=True, coupon_uses=(CouponUse(KABUM, CouponCode("TATU100")),)
+    )
+    fixture = HandlerFixture(solver_outcome=Ok(solution), coupons=(a_fixed_coupon("TATU100", KABUM, "100.00"),))
+
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,)))
+
+    assert isinstance(result, Ok)
+    assert result.value.pay_now == Money.of("3077.00")
+    buy_plan = fixture.buy_plans.get(BuyPlanId(result.value.buy_plan_id))
+    assert buy_plan is not None
+    kabum_order, pichau_order = buy_plan.source_orders
+    assert kabum_order.coupons == (AppliedCoupon(CouponCode("TATU100"), Money.of("100.00")),)
+    assert kabum_order.total == Money.of("1998.00")
+    assert pichau_order.coupons == ()

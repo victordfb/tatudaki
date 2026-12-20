@@ -1,5 +1,10 @@
 from cava.core.planning.application.ports.shopping_list_repository import ShoppingListRepository
-from cava.core.planning.application.queries.get_plan import BuyPlanView, PlannedItemView, SourceOrderView
+from cava.core.planning.application.queries.get_plan import (
+    AppliedCouponView,
+    BuyPlanView,
+    PlannedItemView,
+    SourceOrderView,
+)
 from cava.core.planning.application.queries.list_plans import BuyPlanSummary
 from cava.core.planning.domain.buy_plan import BuyPlan, PlannedItem, SourceOrder
 from cava.core.planning.domain.shopping_list import ShoppingList
@@ -46,6 +51,8 @@ def _to_source_order_view(order: SourceOrder) -> SourceOrderView:
         items=tuple(_to_planned_item_view(item) for item in order.items),
         subtotal=order.subtotal,
         shipping=order.shipping,
+        coupons=tuple(AppliedCouponView(coupon.code.value, coupon.discount) for coupon in order.coupons),
+        discount=order.discount,
         total=order.total,
     )
 

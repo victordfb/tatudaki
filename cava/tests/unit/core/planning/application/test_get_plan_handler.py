@@ -4,10 +4,11 @@ from datetime import datetime
 import pytest
 
 from cava.core.planning.application.handlers.get_plan_handler import GetPlanHandler
-from cava.core.planning.application.queries.get_plan import GetPlan, PlannedItemView, PlanNotFound
+from cava.core.planning.application.queries.get_plan import AppliedCouponView, GetPlan, PlannedItemView, PlanNotFound
 from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId
+from cava.core.planning.domain.coupon import AmountOff, Coupon, CouponCode
 from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
-from cava.core.planning.domain.plan_problem import Allocation, PlanProblem, PlanSolution
+from cava.core.planning.domain.plan_problem import Allocation, CouponUse, PlanProblem, PlanSolution
 from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
 from cava.core.planning.infrastructure.in_memory import InMemoryBuyPlanRepository, InMemoryShoppingListRepository
@@ -36,6 +37,10 @@ def an_offer(offer_id: str, product: str, group: OrderGroup, method: PaymentMeth
 
 @pytest.fixture
 def saved_plan() -> tuple[GetPlanHandler, BuyPlan]:
+    return a_saved_plan()
+
+
+def a_saved_plan(kabum_coupon: Coupon | None = None) -> tuple[GetPlanHandler, BuyPlan]:
     created = ShoppingList.create(
         ShoppingListId.new(),
         "Upgrade",
@@ -53,7 +58,8 @@ def saved_plan() -> tuple[GetPlanHandler, BuyPlan]:
         an_offer("ml-xyz-cabo-sata", "cabo-sata", MERCADO_LIVRE_XYZ, PaymentMethod.CARD, "30.00"),
     ]
     rules = [ShippingRule(KABUM, Money.of("25.00")), ShippingRule(MERCADO_LIVRE_XYZ, Money.of("12.50"))]
-    built = PlanProblem.build(shopping_list.lines, offers, rules)
+    coupons = () if kabum_coupon is None else (kabum_coupon,)
+    built = PlanProblem.build(shopping_list.lines, offers, rules, coupons=coupons, planned_at=NOW)
     assert isinstance(built, Ok)
     solution = PlanSolution(
         (
@@ -61,6 +67,7 @@ def saved_plan() -> tuple[GetPlanHandler, BuyPlan]:
             Allocation(2, OfferId("ml-xyz-cabo-sata"), PaymentMethod.CARD, Quantity(1)),
         ),
         proven_optimal=True,
+        coupon_uses=tuple(CouponUse(coupon.order_group, coupon.code) for coupon in coupons),
     )
     plan = BuyPlan.from_solution(BuyPlanId.new(), shopping_list, built.value, solution, NOW)
     shopping_lists = InMemoryShoppingListRepository()
@@ -86,6 +93,7 @@ def test_the_view_carries_orders_items_and_totals(saved_plan: tuple[GetPlanHandl
     assert (kabum.source, kabum.seller, kabum.display_name) == ("Kabum", None, "Kabum")
     assert kabum.payment_method == "pix"
     assert (kabum.subtotal, kabum.shipping, kabum.total) == (Money.of("560.00"), Money.of("25.00"), Money.of("585.00"))
+    assert (kabum.coupons, kabum.discount) == ((), Money.zero())
     assert kabum.items == (
         PlannedItemView(
             line_number=1,
@@ -105,6 +113,20 @@ def test_the_view_carries_orders_items_and_totals(saved_plan: tuple[GetPlanHandl
     assert mercado_livre.payment_method == "card"
     assert mercado_livre.items[0].payment_method == "card"
     assert mercado_livre.items[0].refs == ()
+
+
+def test_the_view_carries_the_applied_coupons_and_the_discount_of_each_order() -> None:
+    handler, plan = a_saved_plan(Coupon(CouponCode("tatu60"), KABUM, AmountOff(Money.of("60.00"))))
+
+    result = handler.handle(GetPlan(plan.buy_plan_id.value))
+
+    assert isinstance(result, Ok)
+    kabum, mercado_livre = result.value.source_orders
+    assert kabum.coupons == (AppliedCouponView("TATU60", Money.of("60.00")),)
+    assert kabum.discount == Money.of("60.00")
+    assert kabum.total == Money.of("525.00")
+    assert (mercado_livre.coupons, mercado_livre.discount) == ((), Money.zero())
+    assert result.value.pay_now == Money.of("567.50")
 
 
 def test_an_unknown_plan_is_not_found(saved_plan: tuple[GetPlanHandler, BuyPlan]) -> None:

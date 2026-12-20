@@ -7,9 +7,10 @@ import pytest
 
 from cava.app.composition_root import build_mediator
 from cava.app.database import create_database_engine, upgrade_database
+from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan, InvalidShoppingList
 from cava.core.planning.application.queries.get_plan import GetPlan, PlanNotFound
 from cava.core.planning.application.queries.list_plans import ListPlans
-from cava.core.planning.infrastructure.in_memory import InMemoryOfferCatalog
+from cava.core.planning.infrastructure.in_memory import InMemoryCouponCatalog, InMemoryOfferCatalog
 from cava.core.shared_kernel.clock import SaoPauloClock
 from cava.core.shared_kernel.messaging import Mediator, NoHandlerRegistered, Query
 from cava.core.shared_kernel.result import Err, Ok
@@ -24,7 +25,12 @@ class NobodyHandlesThisQuery(Query[str, Never]):
 def mediator(tmp_path: Path) -> Mediator:
     engine = create_database_engine(tmp_path / "cava.db")
     upgrade_database(engine)
-    return build_mediator(engine=engine, clock=SaoPauloClock(), offer_catalog=InMemoryOfferCatalog((), ()))
+    return build_mediator(
+        engine=engine,
+        clock=SaoPauloClock(),
+        offer_catalog=InMemoryOfferCatalog((), ()),
+        coupon_catalog=InMemoryCouponCatalog(),
+    )
 
 
 def test_build_mediator_returns_a_working_mediator(mediator: Mediator) -> None:
@@ -39,3 +45,9 @@ def test_get_plan_is_registered(mediator: Mediator) -> None:
     buy_plan_id = uuid7()
 
     assert mediator.send(GetPlan(buy_plan_id)) == Err(PlanNotFound(buy_plan_id))
+
+
+def test_create_buy_plan_is_registered(mediator: Mediator) -> None:
+    assert mediator.send(CreateBuyPlan(" ", ())) == Err(
+        InvalidShoppingList(("the shopping list name is blank", "the shopping list has no lines"))
+    )
