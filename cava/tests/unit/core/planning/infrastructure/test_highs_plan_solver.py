@@ -15,6 +15,7 @@ from cava.core.planning.domain.coupon import (
     CouponPriceBase,
     CouponPriceBaseRule,
     CouponVerification,
+    FreeShipping,
     PercentOff,
 )
 from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
@@ -674,3 +675,184 @@ def test_the_free_shipping_threshold_is_checked_before_coupons() -> None:
     plan = plan_of(problem, solution)
     assert plan.source_orders[0].shipping == Money.zero()
     assert plan.pay_now == Money.of("290.00")
+
+
+def test_a_stackable_free_shipping_coupon_combines_with_a_percent_coupon() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "Placa-mãe", 1, "placa-mae")],
+        [an_offer("terabyte-placa", "placa-mae", TERABYTE, card("1600.00"))],
+        shipping((TERABYTE, "45.00")),
+        [
+            a_coupon(
+                "FRETEGRATIS",
+                TERABYTE,
+                FreeShipping(),
+                minimum=minimum_of("1000.00", CouponMinimumBase.WHOLE_ORDER),
+                stackable=True,
+            ),
+            a_coupon("TERA5", TERABYTE, percent_off("5", cap="200.00"), stackable=False),
+        ],
+    )
+    solution = solved(problem)
+    order = plan_of(problem, solution).source_orders[0]
+
+    assert solution.coupon_uses == (use(TERABYTE, "FRETEGRATIS"), use(TERABYTE, "TERA5"))
+    assert order.shipping == Money.zero()
+    assert order.free_shipping_coupon == CouponCode("FRETEGRATIS")
+    assert order.coupons == (applied("TERA5", "80.00"),)
+    assert order.total == Money.of("1520.00")
+
+
+@pytest.mark.parametrize(
+    ("with_free_shipping_coupon", "expected_allocations", "expected_pay_now"),
+    [
+        (True, (allocation(1, "kabum-ssd", 1), allocation(2, "kabum-cabo", 1)), "1010.00"),
+        (False, (allocation(1, "pichau-ssd", 1), allocation(2, "pichau-cabo", 1)), "1030.00"),
+    ],
+)
+def test_a_free_shipping_coupon_drives_grouping(
+    with_free_shipping_coupon: bool, expected_allocations: tuple[Allocation, ...], expected_pay_now: str
+) -> None:
+    free_shipping_coupon = a_coupon(
+        "FRETEGRATIS", KABUM, FreeShipping(), minimum=minimum_of("1000.00", CouponMinimumBase.WHOLE_ORDER)
+    )
+    problem = built_with_coupons(
+        [a_line(1, "SSD", 1, "ssd"), a_line(2, "Cabo", 1, "cabo")],
+        [
+            an_offer("kabum-ssd", "ssd", KABUM, card("950.00")),
+            an_offer("kabum-cabo", "cabo", KABUM, card("60.00")),
+            an_offer("pichau-ssd", "ssd", PICHAU, card("960.00")),
+            an_offer("pichau-cabo", "cabo", PICHAU, card("70.00")),
+        ],
+        shipping((KABUM, "45.00"), (PICHAU, "0.00")),
+        [free_shipping_coupon] if with_free_shipping_coupon else [],
+    )
+    solution = solved(problem)
+
+    assert solution.allocations == expected_allocations
+    assert plan_of(problem, solution).pay_now == Money.of(expected_pay_now)
+
+
+def test_the_threshold_and_a_free_shipping_coupon_waive_the_fee_once() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "SSD", 1, "ssd")],
+        [an_offer("kabum-ssd", "ssd", KABUM, card("1000.00"))],
+        shipping_with_thresholds((KABUM, "45.00", "500.00")),
+        [a_coupon("FRETEGRATIS", KABUM, FreeShipping())],
+    )
+    solution = solved(problem)
+    order = plan_of(problem, solution).source_orders[0]
+
+    assert order.shipping == Money.zero()
+    assert order.free_shipping_coupon is None
+    assert order.total == Money.of("1000.00")
+
+
+def kabum_verified_and_pichau_unverified_coupons() -> PlanProblem:
+    return built_with_coupons(
+        [a_line(1, "SSD", 1, "ssd"), a_line(2, "Cabo", 1, "cabo")],
+        [
+            an_offer("kabum-ssd", "ssd", KABUM, {PaymentMethod.PIX: "2000.00"}),
+            an_offer("pichau-cabo", "cabo", PICHAU, {PaymentMethod.PIX: "1200.00"}),
+        ],
+        shipping((KABUM, "0.00"), (PICHAU, "0.00")),
+        [
+            a_coupon("TATU10", KABUM, amount_off("150.00")),
+            a_coupon("PICH5", PICHAU, amount_off("60.00"), verification=CouponVerification.UNVERIFIED),
+        ],
+    )
+
+
+def test_the_primary_coupons_are_verified_and_the_optimistic_ones_add_the_unverified() -> None:
+    problem = kabum_verified_and_pichau_unverified_coupons()
+    solution = solved(problem)
+    plan = plan_of(problem, solution)
+
+    assert solution.coupon_uses == (use(KABUM, "TATU10"),)
+    assert solution.optimistic_coupon_uses == (use(KABUM, "TATU10"), use(PICHAU, "PICH5"))
+    assert plan.pay_now == Money.of("3050.00")
+    assert plan.optimistic_pay_now == Money.of("2990.00")
+
+
+def test_an_unverified_coupon_never_moves_the_allocation() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "SSD", 1, "ssd")],
+        [
+            an_offer("kabum-ssd", "ssd", KABUM, card("1000.00")),
+            an_offer("pichau-ssd", "ssd", PICHAU, card("1010.00")),
+        ],
+        shipping((KABUM, "0.00"), (PICHAU, "0.00")),
+        [a_coupon("PICH50", PICHAU, amount_off("50.00"), verification=CouponVerification.UNVERIFIED)],
+    )
+    solution = solved(problem)
+    plan = plan_of(problem, solution)
+
+    assert solution.allocations == (allocation(1, "kabum-ssd", 1),)
+    assert solution.coupon_uses == ()
+    assert solution.optimistic_coupon_uses == ()
+    assert plan.optimistic_pay_now == plan.pay_now == Money.of("1000.00")
+
+
+def test_only_verified_coupons_give_no_optimistic_coupon_uses() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "SSD", 1, "ssd")],
+        [an_offer("kabum-ssd", "ssd", KABUM, card("1000.00"))],
+        shipping((KABUM, "0.00")),
+        [a_coupon("TATU10", KABUM, amount_off("150.00"))],
+    )
+
+    assert solved(problem).optimistic_coupon_uses is None
+
+
+def test_a_non_stackable_free_shipping_coupon_loses_to_a_better_non_stackable_coupon() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "Placa-mãe", 1, "placa-mae")],
+        [an_offer("terabyte-placa", "placa-mae", TERABYTE, card("1600.00"))],
+        shipping((TERABYTE, "45.00")),
+        [
+            a_coupon("FRETEGRATIS", TERABYTE, FreeShipping(), stackable=False),
+            a_coupon("TERA5", TERABYTE, percent_off("5", cap="200.00"), stackable=False),
+        ],
+    )
+    solution = solved(problem)
+    order = plan_of(problem, solution).source_orders[0]
+
+    assert solution.coupon_uses == (use(TERABYTE, "TERA5"),)
+    assert order.shipping == Money.of("45.00")
+    assert order.total == Money.of("1565.00")
+
+
+def test_an_order_uses_one_of_two_free_shipping_coupons() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "SSD", 1, "ssd")],
+        [an_offer("kabum-ssd", "ssd", KABUM, card("1000.00"))],
+        shipping((KABUM, "45.00")),
+        [
+            a_coupon("FRETEGRATIS", KABUM, FreeShipping()),
+            a_coupon("FRETEAPP", KABUM, FreeShipping()),
+        ],
+    )
+    solution = solved(problem)
+    order = plan_of(problem, solution).source_orders[0]
+
+    assert len(solution.coupon_uses) == 1
+    assert order.shipping == Money.zero()
+    assert order.total == Money.of("1000.00")
+
+
+def test_a_free_shipping_coupon_needs_an_eligible_item_in_the_order() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "SSD", 1, "ssd"), a_line(2, "Cabo", 1, "cabo")],
+        [
+            an_offer("kabum-ssd", "ssd", KABUM, card("500.00")),
+            an_offer("kabum-cabo", "cabo", KABUM, card("60.00")),
+            an_offer("pichau-cabo", "cabo", PICHAU, card("10.00")),
+        ],
+        shipping((KABUM, "45.00"), (PICHAU, "0.00")),
+        [a_coupon("FRETECABO", KABUM, FreeShipping(), eligible=("cabo",))],
+    )
+    solution = solved(problem)
+
+    assert solution.allocations == (allocation(1, "kabum-ssd", 1), allocation(2, "pichau-cabo", 1))
+    assert solution.coupon_uses == ()
+    assert plan_of(problem, solution).pay_now == Money.of("555.00")
