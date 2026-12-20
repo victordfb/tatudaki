@@ -3,6 +3,13 @@ from decimal import Decimal
 
 import pytest
 
+from cava.core.planning.domain.coupon import (
+    AmountOff,
+    Coupon,
+    CouponCode,
+    CouponPriceBase,
+    CouponPriceBaseRule,
+)
 from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.plan_problem import LinesWithoutOffers, MissingShippingRules, PlanProblem
 from cava.core.planning.domain.shopping_list import Line
@@ -167,3 +174,232 @@ def test_without_pix_rules_offers_keep_their_listed_prices() -> None:
     problem = built([a_line(1, "SSD", "ssd")], [offer], free_shipping(KABUM))
 
     assert problem.offers == (offer,)
+
+
+PLANNED_AT = datetime(2026, 12, 20, 14, 0, tzinfo=BUSINESS_TIME_ZONE)
+CARD = PaymentMethod.CARD
+PIX = PaymentMethod.PIX
+
+
+def a_coupon(
+    code: str,
+    group: OrderGroup = KABUM,
+    *,
+    eligible: tuple[str, ...] | None = None,
+    multi_use: bool = False,
+    expires_at: datetime | None = None,
+) -> Coupon:
+    return Coupon(
+        CouponCode(code),
+        group,
+        AmountOff(Money.of("50.00")),
+        eligible_products=None if eligible is None else frozenset(ProductId(product) for product in eligible),
+        multi_use=multi_use,
+        expires_at=expires_at,
+    )
+
+
+def a_priced_offer(offer_id: str, group: OrderGroup, prices: dict[PaymentMethod, str]) -> Offer:
+    return Offer(
+        offer_id=OfferId(offer_id),
+        product_id=ProductId("ssd"),
+        order_group=group,
+        condition=Condition.NEW,
+        unit_prices=frozendict({method: Money.of(price) for method, price in prices.items()}),
+        stock=None,
+        per_customer_limit=None,
+        seen_at=PLANNED_AT,
+        expected_arrival=None,
+    )
+
+
+def built_with_coupons(
+    offers: list[Offer],
+    coupons: list[Coupon],
+    price_bases: list[CouponPriceBaseRule] | None = None,
+) -> PlanProblem:
+    groups = sorted({offer.order_group for offer in offers}, key=lambda group: group.sort_key)
+    result = PlanProblem.build(
+        [a_line(1, "SSD", "ssd")],
+        offers,
+        free_shipping(*groups),
+        coupons=coupons,
+        coupon_price_bases=price_bases or [],
+        planned_at=PLANNED_AT,
+    )
+    assert isinstance(result, Ok)
+    return result.value
+
+
+def test_an_expired_coupon_is_dropped() -> None:
+    natal = a_coupon("NATAL50", expires_at=datetime(2026, 12, 19, 23, 59, tzinfo=BUSINESS_TIME_ZONE))
+    tatu = a_coupon("TATU10", expires_at=PLANNED_AT)
+
+    problem = built_with_coupons([an_offer("kabum-ssd", "ssd", KABUM)], [natal, tatu])
+
+    assert problem.coupons == (tatu,)
+
+
+def test_a_coupon_of_a_group_without_candidate_offers_is_dropped() -> None:
+    problem = built_with_coupons([an_offer("kabum-ssd", "ssd", KABUM)], [a_coupon("PICHAU10", PICHAU)])
+
+    assert problem.coupons == ()
+
+
+def test_a_coupon_whose_eligible_products_have_no_candidate_in_its_group_is_dropped() -> None:
+    offers = [an_offer("kabum-ssd", "ssd", KABUM), an_offer("pichau-cabo", "cabo", PICHAU)]
+    cabo_only = a_coupon("CABO50", eligible=("cabo",))
+    ssd_only = a_coupon("SSD50", eligible=("ssd", "nvme"))
+
+    problem = built_with_coupons(offers, [cabo_only, ssd_only])
+
+    assert problem.coupons == (ssd_only,)
+
+
+def test_coupons_are_sorted_by_group_and_code_and_looked_up_per_group() -> None:
+    offers = [an_offer("pichau-ssd", "ssd", PICHAU), an_offer("kabum-ssd", "ssd", KABUM)]
+    pichau = a_coupon("AAA", PICHAU)
+    kabum_tatu = a_coupon("TATU10")
+    kabum_black = a_coupon("BLACK100")
+
+    problem = built_with_coupons(offers, [pichau, kabum_tatu, kabum_black])
+
+    assert problem.coupons == (kabum_black, kabum_tatu, pichau)
+    assert problem.coupons_for(KABUM) == (kabum_black, kabum_tatu)
+    assert problem.coupon(PICHAU, CouponCode("aaa")) == pichau
+    with pytest.raises(KeyError):
+        problem.coupon(PICHAU, CouponCode("TATU10"))
+
+
+def test_only_the_price_bases_of_sources_in_the_problem_are_kept() -> None:
+    kabum_rule = CouponPriceBaseRule("Kabum", CouponPriceBase.CARD_PRICE)
+    terabyte_rule = CouponPriceBaseRule("Terabyte", CouponPriceBase.CARD_PRICE)
+
+    problem = built_with_coupons([an_offer("kabum-ssd", "ssd", KABUM)], [], [kabum_rule, terabyte_rule])
+
+    assert problem.coupon_price_bases == (kabum_rule,)
+    assert problem.coupon_price_base_for("Kabum") is CouponPriceBase.CARD_PRICE
+    assert problem.coupon_price_base_for("Pichau") is CouponPriceBase.PIX_PRICE
+
+
+def test_without_coupon_arguments_the_problem_has_no_coupons() -> None:
+    problem = built([a_line(1, "SSD", "ssd")], [an_offer("kabum-ssd", "ssd", KABUM)], free_shipping(KABUM))
+
+    assert problem.coupons == ()
+    assert problem.coupon_price_bases == ()
+
+
+@pytest.mark.parametrize(
+    ("coupons", "price_bases", "message"),
+    [
+        ([a_coupon("TATU10"), a_coupon("tatu10")], [], "two coupons TATU10 at Kabum"),
+        (
+            [
+                a_coupon("MELI50", OrderGroup("Mercado Livre", "Loja A")),
+                a_coupon("MELI50", OrderGroup("Mercado Livre", "Loja B"), multi_use=True),
+            ],
+            [],
+            "coupon MELI50 at Mercado Livre is both single-use and multi-use",
+        ),
+        (
+            [],
+            [
+                CouponPriceBaseRule("Kabum", CouponPriceBase.CARD_PRICE),
+                CouponPriceBaseRule("Kabum", CouponPriceBase.PIX_PRICE),
+            ],
+            "two coupon price bases for Kabum",
+        ),
+    ],
+)
+def test_inconsistent_coupon_input_is_a_programming_error(
+    coupons: list[Coupon], price_bases: list[CouponPriceBaseRule], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        PlanProblem.build(
+            [a_line(1, "SSD", "ssd")],
+            [an_offer("kabum-ssd", "ssd", KABUM)],
+            free_shipping(KABUM),
+            coupons=coupons,
+            coupon_price_bases=price_bases,
+            planned_at=PLANNED_AT,
+        )
+
+
+def test_coupons_need_the_planning_instant() -> None:
+    with pytest.raises(ValueError, match="planning with coupons needs the planning instant"):
+        PlanProblem.build(
+            [a_line(1, "SSD", "ssd")],
+            [an_offer("kabum-ssd", "ssd", KABUM)],
+            free_shipping(KABUM),
+            coupons=[a_coupon("TATU10")],
+        )
+
+
+def test_the_planning_instant_cannot_be_naive() -> None:
+    with pytest.raises(ValueError, match="naive"):
+        PlanProblem.build(
+            [a_line(1, "SSD", "ssd")],
+            [an_offer("kabum-ssd", "ssd", KABUM)],
+            free_shipping(KABUM),
+            planned_at=datetime(2026, 12, 20, 14, 0),
+        )
+
+
+def test_coupon_input_is_validated_even_when_the_problem_is_rejected() -> None:
+    with pytest.raises(ValueError, match="two coupons TATU10 at Kabum"):
+        PlanProblem.build(
+            [a_line(1, "SSD", "ssd")],
+            [],
+            (),
+            coupons=[a_coupon("TATU10"), a_coupon("TATU10")],
+            planned_at=PLANNED_AT,
+        )
+
+
+def test_valid_coupons_do_not_change_a_rejection() -> None:
+    result = PlanProblem.build([a_line(1, "SSD", "ssd")], [], (), coupons=[a_coupon("TATU10")], planned_at=PLANNED_AT)
+
+    assert result == Err(LinesWithoutOffers(("SSD",)))
+
+
+@pytest.mark.parametrize(
+    ("prices", "base", "method", "expected"),
+    [
+        ({CARD: "1000.00", PIX: "900.00"}, None, PIX, "900.00"),
+        ({CARD: "1000.00", PIX: "900.00"}, CouponPriceBase.CARD_PRICE, PIX, "1000.00"),
+        ({CARD: "1000.00", PIX: "900.00"}, CouponPriceBase.PIX_PRICE, PIX, "900.00"),
+        ({PIX: "900.00"}, CouponPriceBase.CARD_PRICE, PIX, "900.00"),
+        ({CARD: "1000.00", PIX: "900.00"}, None, CARD, "1000.00"),
+        ({CARD: "1000.00", PIX: "900.00"}, CouponPriceBase.CARD_PRICE, CARD, "1000.00"),
+    ],
+)
+def test_coupon_base_price_follows_the_source_setting_and_the_payment_method(
+    prices: dict[PaymentMethod, str], base: CouponPriceBase | None, method: PaymentMethod, expected: str
+) -> None:
+    offer = a_priced_offer("kabum-ssd", KABUM, prices)
+    price_bases = [] if base is None else [CouponPriceBaseRule("Kabum", base)]
+
+    problem = built_with_coupons([offer], [], price_bases)
+
+    assert problem.coupon_base_price_for(offer, method) == Money.of(expected)
+
+
+def test_coupon_base_price_for_a_method_the_offer_does_not_accept_is_a_key_error() -> None:
+    offer = a_priced_offer("kabum-ssd", KABUM, {CARD: "1000.00"})
+
+    problem = built_with_coupons([offer], [])
+
+    with pytest.raises(KeyError):
+        problem.coupon_base_price_for(offer, PIX)
+
+
+def test_the_price_base_of_another_source_does_not_apply() -> None:
+    kabum_offer = a_priced_offer("kabum-ssd", KABUM, {CARD: "1000.00", PIX: "900.00"})
+    pichau_offer = a_priced_offer("pichau-ssd", PICHAU, {CARD: "1000.00", PIX: "900.00"})
+
+    problem = built_with_coupons(
+        [kabum_offer, pichau_offer], [], [CouponPriceBaseRule("Pichau", CouponPriceBase.CARD_PRICE)]
+    )
+
+    assert problem.coupon_base_price_for(kabum_offer, PIX) == Money.of("900.00")
+    assert problem.coupon_base_price_for(pichau_offer, PIX) == Money.of("1000.00")
