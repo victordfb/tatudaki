@@ -1,0 +1,32 @@
+# TatuDaki
+
+Product document: [docs/product.md](docs/product.md) (problem, language, architecture, rules, decisions). Work items: GitHub milestones and issues of `victordfb/tatudaki`; issue titles carry a roadmap id such as `[M1-3]`.
+
+## Development Pipeline
+
+- **Base branch:** `main`. Work on a branch per issue, open a PR, squash-merge.
+- **Labels:** component (`cava`, `store`, `relay`, `contract`, `platform`) + type (`type:feature`, `type:chore`, `type:bug`, `type:epic`) + size (`size:S|M|L`) + priority (`priority:high|medium|low`). Epics link their issues as sub-issues; "Depends on" is also recorded as GitHub "blocked by".
+- **GitHub Project:** "TatuDaki" (owner victordfb, v2: Status Todo/In progress/Done, Size S/M/L, Priority P0/P1/P2 = high/medium/low). Number/URL: see the project list of the repository (to be created once the gh token has the `project` scope).
+- **Commit messages:** first line `feat:`, `fix:` or `chore:` + description; exactly one blank line; last line the issue number (`#12`). Never any `Co-Authored-By` or other trailer or attribution line, in commits or PR bodies.
+- **Language:** English for code, issues and docs; pt-BR for the UI.
+
+## Monorepo layout and commands
+
+| Path | What | Build / test |
+|---|---|---|
+| `cava/` | Python 3.15 desktop app (PySide6, PyInstaller), no CLI | `uv run pytest`, `uv run ruff check`, `uv run mypy`, `uv run lint-imports` (run in `cava/`) |
+| `store/{core,bff-web,api-relay-grpc,app}` | Kotlin + Spring Boot web store | `./gradlew build` (ArchUnit and Testcontainers included), `./gradlew :app:bootRun --args=--spring.profiles.active=dev` |
+| `relay/` | Kotlin + Spring Boot relay (store gRPC <-> Kafka) | `./gradlew build` |
+| `contracts/` | Protobuf contracts (`tatudaki.contracts.v1`), Gradle included build | `buf lint`, `buf breaking`, `buf generate`, `./gradlew :contracts:registerSchemas` |
+| `deploy/` | Compose project `tatudaki`, provisioning and release scripts | `deploy/create-databases.ps1`, `deploy/release.ps1` |
+
+These commands are planned; they exist once the issues that create them (M1-1, M4-2, M7-1, M4-1) are done.
+
+## Rules specific to this project
+
+- **No H2.** Development uses LocalPlatform PostgreSQL (`tatudaki_store_dev`); tests use Testcontainers. This overrides the global stack line.
+- **Store frontend:** Spring MVC + Thymeleaf + htmx + Alpine.js + Tailwind (not jQuery, not React).
+- **Mediators:** Cava uses `mediatr` behind its own dispatch port with an in-house `Result`; the store uses kediatR with Arrow `Either`.
+- **Contracts:** Protobuf only; add fields, never reuse numbers; no customer CEP, address or personal data in any message.
+- **Topics:** `tatudaki.purchase-requests`, `tatudaki.quote-requests`, `tatudaki.cava.buy-plans`, `tatudaki.cava.quotes`, `tatudaki.cava.purchases-recorded`.
+- **Deployment:** everything except Cava runs in the Compose project `tatudaki` on the `localplatform` network, exposed through a Cloudflare Tunnel; Cava is a native Windows app.

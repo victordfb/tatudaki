@@ -1,0 +1,106 @@
+# TatuDaki — Product document
+
+The single living product document. Source docs: [business-model.md](business-model.md), [cava-architecture-and-mvp.md](cava-architecture-and-mvp.md), [tatudaki-store-design.md](tatudaki-store-design.md). Work items live on GitHub: [milestones](https://github.com/victordfb/tatudaki/milestones), [issues](https://github.com/victordfb/tatudaki/issues) and the GitHub Project "TatuDaki" (owner victordfb). Issue titles carry a roadmap id, e.g. `[M1-3]`.
+
+Where the source docs disagree with this file or with the Decisions below, this file and the Decisions win; issue M1-13 aligns the older docs.
+
+## 1. Problem and goals
+
+TatuDaki sells custom gaming and workstation PCs in Brazil, built on demand (no PC stock), aiming at better price/performance by **buying parts cheaper**. Part prices are spread across retailers and marketplaces and change several times a day with coupons, PIX discounts, cashback and shipping rules. Two products:
+
+1. **Cava** (private, built first): given a shopping list, finds the cheapest real way to buy it (sources, coupons, payment method, shipping, cashback, deadline), keeps prices fresh 5 times a day and alerts when buying gets cheaper.
+2. **TatuDaki store** (public, built second): sells fixed PC builds with a stated delivery deadline. Prices come from Cava quotes; paid orders are batched and each batch becomes one purchase request to Cava.
+
+Cava is built first; the store is built while the Tech Lead validates Cava against real purchases.
+
+**Success metrics.**
+
+- Cava: plan cost at or below a careful manual purchase; total within about 2% of the real checkout, shipping within about 10%; a ~50-item list collected reliably from 4 sources with the same product recognized across them; 50 lines x 500 offers solved in 5 s or less; quote answered in under 1 min; 5 collections a day, offers older than 24 h are stale; a connector failure never crashes the app; works with Kafka off; replaying a message changes nothing.
+- Store: 4 Gamer tiers published and compatible; product page shows the PIX price and "entrega em X a Y dias úteis" for a CEP; a real order reaches PAID; 3 orders become one Cava plan with the cost per order recorded; an order reaches DELIVERED with an e-mail per step; metrics: orders per product, realized margin, quote vs real cost gap, batch saving, on-time %, checkout drop-off, cancellations and withdrawals.
+
+**Scope.** In: Cava steps 1-9 and store steps 1-7 of their docs, plus the local launch. Out: automatic buying, seller-trust filtering, official APIs/affiliate feeds, multi-user or server Cava, alert channels beyond in-app and Windows, in-stock PCs, configurator, "Monte pra mim", B2B, used parts in customer PCs, a Mercado Livre storefront, public Cava.
+
+**Constraints.** BRL decimals only (never float; decimal strings in messages). Price history, configuration versions and plan versions are immutable; each order keeps a snapshot. Legal (CDC): deadline shown and accepted before purchase (Decree 7.962/2013), 7-day withdrawal (art. 49), LGPD (minimal seller data; no personal data sent to Cava). Scraping etiquette: terms and robots.txt respected, at least 3 s per page per source, captchas never bypassed. Cava is a single-user Windows 10/11 app. Outside the software: CNPJ and NF-e, payment gateway account, legal review, domain and INPI registration (risk R6).
+
+## 2. Actors
+
+Owner / Tech Lead (proves the margin with little capital at risk); Purchaser (a person who approves every purchase); Pricing approver; Workshop (assembly, burn-in, delivery); Customers (gamers and professionals); Sources (Kabum, Pichau, Terabyte, Mercado Livre; later Amazon BR, Magalu, OLX); Providers (Mercado Pago, e-mail, Cloudflare).
+
+## 3. Ubiquitous language
+
+- **Source**: a site Cava collects from (never "store"). **Seller**: who sells on a source. **Order group**: the unit that pays shipping (a source, or a marketplace seller).
+- **Listing / Offer / Price snapshot**: a product's page at a seller / that listing plus its latest valid price / one observation of price and stock. **Stale**: too old or from an unhealthy connector; left out of plans. **Connector health**: Healthy / Failing / Blocked.
+- **Product (Cava)**: a generic buyable item; **Product (Store)**: a PC tier. They only meet in the Procurement anti-corruption layer.
+- **Configuration (version), Slot, Component, Accepted alternative, Compatibility rule**: store catalog terms.
+- **Shopping list, Line, refs**: Cava's input; `refs` are opaque store references echoed back. **Mode**: purchase or quote.
+- **Deadline (Cava)**: when parts must reach the workshop; not the customer's **Promised date**.
+- **Buy plan (version)**, **Pay now / Real total** (before / after cashback), **Extras** (units bought beyond need to unlock a discount), **Source order** (an order placed at a source; not the customer **Order**), **Purchase recorded**.
+- **Purchase batch / Purchase request / Parts deadline**: store-side grouping of paid orders and the request sent to Cava. **Cost estimate / Sale price / Price lock / Repricing proposal**: store pricing terms.
+- **AssemblyCenter, Service area, DeliveryMethod**: where PCs are assembled, the union of their radii, and how a PC reaches the customer.
+- **At-risk order**: expected delivery later than the promise. **Spare part**: a bought part whose order was cancelled.
+
+## 4. Bounded contexts
+
+- **Cava** (Python desktop): Offer Collection, Product Identification, Discounts, **Buy Planning** (core domain), Monitoring & Alerts, Desktop UI, Integration (Kafka adapter, Published Language).
+- **Store** (Kotlin monolith): Catalog, Pricing, Service Area, Ordering & Checkout, Procurement / Batching (ACL over Cava), Fulfillment, Customer Notification, Admin, Reporting.
+- **Shared**: only the Protobuf contracts in `contracts/`. No shared code.
+
+## 5. Architecture
+
+**Monorepo** `tatudaki`:
+
+```
+cava/       Python 3.15 + uv; cava.core (one package per context: domain/application/infrastructure),
+            entry modules (desktop, later kafka), app; SQLite via SQLAlchemy + Alembic
+store/      Gradle: core, bff-web, api-relay-grpc, app (one Spring Boot application)
+relay/      Gradle, Kotlin + Spring Boot (non-web)
+contracts/  .proto (package tatudaki.contracts.v1), buf, schema registration; Gradle included build
+deploy/     Compose project tatudaki, provisioning and release scripts
+docs/       this document and the source docs
+```
+
+**Cava.** Clean + Hexagonal + DDD; handlers return an in-house `Result`; mediator = `mediatr` 1.3.2 behind Cava's own dispatch port; HiGHS (`highspy`) MILP solver behind `PlanSolver`; Playwright connectors; PySide6 desktop app packaged with PyInstaller; no CLI. Import-linter enforces the layers; pytest + pytest-bdd.
+
+**Store.** `core` holds one package per bounded context plus Flyway and the integration-event store; `bff-web` is Spring MVC + Thymeleaf + htmx + Tailwind (server-rendered, indexable); `api-relay-grpc` exposes the gRPC API; `app` assembles everything. Mediator = kediatR, handlers return Arrow `Either`. ArchUnit enforces the layers. PostgreSQL via LocalPlatform; no H2; Testcontainers in tests.
+
+**Integration (D1).** The store never talks to Kafka. It persists outbound events in its own database and exposes a gRPC API (query pending, confirm, ingest Cava messages; TLS + rotatable bearer token). The **relay** polls every 15 s, publishes in store order to LocalPlatform Kafka (stopping at the first failure), confirms only after the broker ack and keeps its own PostgreSQL state to avoid re-publishing; on the return path it persists a Cava message, commits the offset and retries the gRPC ingest. Delivery is at-least-once; every consumer is idempotent by `message_id`. If the store stays unreachable for 5 minutes the relay logs an ERROR with a fixed marker and updates a `relay_status` row. Cava reaches Kafka at `localhost:9092`; with Kafka off it still works.
+
+**Contracts.** Typed Protobuf, one message type per topic, package `tatudaki.contracts.v1`, Confluent wire format with Apicurio Registry 3 (subjects `<topic>-value`, `BACKWARD_TRANSITIVE`, registration only from `contracts/`, clients never auto-register), keys are UTF-8 strings. Topics (1 partition each; groups `tatudaki-relay` / `tatudaki-cava`): `tatudaki.purchase-requests`, `tatudaki.quote-requests`, `tatudaki.cava.buy-plans`, `tatudaki.cava.quotes`, `tatudaki.cava.purchases-recorded`. No customer CEP, address or personal data crosses the contract; no destination CEP or center field in v1. Stubs: `buf` generates Kotlin/Java (Gradle included build) and Python (at build time, not committed). Add fields only, never reuse numbers.
+
+**Deployment (D6).** All runtime apps except Cava run in the Compose project `tatudaki` (`deploy/compose.yaml`) joined to the external `localplatform` network, like ThesisInvestor: services `store`, `relay` and `cloudflared`. A **Cloudflare Tunnel** exposes the web app (storefront and `/admin` behind its login): TLS at Cloudflare, no port forwarding, no Caddy, no DDNS, a domain on Cloudflare is required, no host port published. gRPC is not routed through the tunnel (the relay reaches the store on the compose network). Databases on LocalPlatform PostgreSQL: `tatudaki_store`, `tatudaki_store_dev`, `tatudaki_relay`, `tatudaki_relay_dev`, created by `deploy/create-databases.ps1`. Releases: a GitHub release `vX.Y.Z` runs a workflow that builds, tests and Trivy-scans the store and relay images, pushes them to private GHCR; `deploy/release.ps1` deploys (`-Version` rolls back); weekly Trivy scan and Dependabot. Cava is a native Windows desktop app outside the compose. Cloud deployment is a later placeholder (milestone MC).
+
+## 6. Business rules (summary by context)
+
+Rule ids (`BR-...`) are defined in the issue bodies; this is the digest.
+
+- **Offer Collection**: money is exact decimal BRL; snapshots are append-only; a connector failure ends only its own run; at least 3 s per page per source, one page at a time, robots.txt respected; offers older than 24 h are stale; zero results versus the previous healthy run marks the source Failing; a single 10x outlier flags only that listing as suspect; a captcha stops the run, alerts and is retried at the next run.
+- **Product Identification**: identifiers (GTIN, brand + MPN) auto-match; text matches auto-confirm only above the threshold when every number token matches; contradicting codes never match; everything else goes to a review queue and answers are remembered; bundles are ignored.
+- **Discounts**: coupons have provenance, verification state and validity; the primary plan uses verified coupons only (an optimistic total is also shown); rounding is half-up to the centavo per discount per source order; cashback is computed on its own rule and reported in the real total; free-shipping thresholds are checked before coupons.
+- **Buy Planning**: every line gets at least its quantity; units never exceed min(stock, per-customer limit); one payment method per source order; shipping is charged once per placed source order; the optimizer minimizes the pay-now/real total, falls back to minimizing lateness when the deadline cannot be met; ties prefer fewer orders then earlier arrival; uncoverable lines make the plan incomplete; 50 lines x 500 offers within 5 s.
+- **Monitoring**: 5 runs a day (08/11/14/17/20 h) with one catch-up; alerts are stored first, then sent to each enabled channel; list alert at 3% cheaper; plan versions on 1% / R$ 50 change or invalidated offers; a partial purchase freezes the plan.
+- **Service area and delivery**: the site is nationwide; the service area is the union of the circles (coordinates + radius) of the active assembly centers (one in the MVP); a CEP is serviceable within the nearest center's radius or when allow-listed (with its center and band); creation of an order needs a serviceable CEP, re-validated in core; delivery goes through a `DeliveryMethod` port (personal delivery with a fee and days per distance band; workshop pickup built but off by default); the chosen method, band, fee and days are locked on the order; no carrier or tracking in the MVP; the early CEP check is MVP-only, lives in `bff-web` behind `tatudaki.web.early-cep-check.enabled`.
+- **Catalog**: components carry typed specs and purchase identifiers; a configuration version has slots with a main component and accepted alternatives; compatibility rules run on every main/alternative combination; versions are immutable.
+- **Pricing**: parts cost = Cava's pay-now total (quote -> cost estimate -> repricing proposal -> approval, owned by Pricing); sale price from a margin policy, rounded up to the cent; only the PIX price is shown and accepted; every repricing is approved by a person; estimates older than 24 h are flagged and older than 72 h pause the product.
+- **Ordering**: guest checkout with a lookup link; one PC per order; CPF required; the price and delivery fee are locked at order creation; the customer accepts the deadline and the conditional-order terms; only the gateway confirms payment and the amount must equal the locked total; PIX expires after 30 min and a late payment is refunded automatically.
+- **Procurement**: paid orders form purchase batches that close after N = 3 PCs or T = 2 business days; a batch becomes a purchase request (with `revision`); a higher revision replaces the previous one; buy plans are applied per order with the cost allocated per unit via refs; overrun alerts are raised by Procurement, repricing proposals by Pricing; an incomplete plan keeps orders waiting and alerts the admin.
+- **Cancellation window**: until PARTS_ORDERED either the customer or the store can cancel with a full refund (price + delivery fee) through a dedicated Refund flow; the order leaves its batch or triggers a purchase-request revision; after PARTS_ORDERED the customer can still cancel until shipping (parts become spare parts), pending legal review; 7-day withdrawal after delivery.
+- **Fulfillment**: workshop steps to DELIVERED are manual with an e-mail each (labelled "Saiu para entrega" / "Disponível para retirada"); at-risk orders are detected and the customer chooses the new date or cancels.
+- **Notification and Admin**: notifications are recorded with the business change, retried, and a failure never blocks the change; the admin sees alerts, procurement views, the showcase and the metrics.
+- **Integration**: messages are idempotent by `message_id`; no personal data crosses; Cava answers quotes in under 1 min and purchase plans in under 30 min.
+
+## 7. Roadmap
+
+Milestones in order (details, epics and issues on GitHub): M1 Cava foundation and optimizer; M2 Cava data; M3 Cava monitor, alerts and desktop app (first delivery); MV Cava validation fixes (rolling); M4 Store foundation, design system, catalog and compatibility; M5 Pricing, storefront, service area and delivery estimate; M6 Checkout, Mercado Pago PIX, order lifecycle and e-mails; M7 Integration (contracts first); M8 Fulfillment, cancellation window and refunds, admin and metrics (store MVP done); ML Local launch; M9 More sources; MN Carrier delivery and new assembly centers (later); MC Cloud deployment (later). User stories and rules are indexed by id in the issue bodies (`US-...`, `BR-...`).
+
+## 8. Decisions
+
+All dated 2026-12-20 (Tech Lead). Later entries supersede earlier ones where noted.
+
+- **A1** Cava is Python (same Clean/Hexagonal/DDD principles). **A4** Monorepo; labels `cava`, `store`, `relay`, `contract`, `platform`. **A6-A11** Cava first delivery = steps 1-8 without Kafka; validation scale ~50 items on 4 sources, ~200 parts on 4-6 sources at the "more sources" milestone; the Cava doc wins for Cava, the store doc for the store; guest checkout, single admin login, Mercado Pago PIX only, CPF required with NF-e issued manually; English code/issues/docs, pt-BR UI, Given/When/Then criteria. **A12** GitHub Project "TatuDaki" with Status, Size (S/M/L) and Priority (P0-P2).
+- **D1, D1.a** Topology: the store never talks to Kafka; it keeps an integration-event store behind a gRPC API; a local relay polls it and bridges Kafka both ways. **D1.b, D1.b.1, D1.b.2** Confirmation-based, at-least-once delivery; the relay stops at the first failure, never re-publishes events awaiting confirmation, same persist-then-retry on the return path. **D1.b.3** The relay uses the shared LocalPlatform PostgreSQL (provisioning script in this repo); Cava keeps SQLite. **D1.b.4, D1.b.5** Kafka and Apicurio Registry 3 in LocalPlatform; schemas registered only from `contracts/`; Confluent wire format; Kotlin-Python round-trip test. **D1.b.6** The relay declares its topics at startup (names amended by Q7). **D1.b.7** No H2: LocalPlatform PostgreSQL for dev, Testcontainers for tests (supersedes the H2 file mode of D1.b.1 and "dev H2" of D4.a.1). **D1.c** Relay = Kotlin + Spring Boot. **D1.d, D1.d.1** Typed Protobuf end to end, package `tatudaki.contracts.v1`. **D1.e** TLS + rotatable bearer token (mTLS later). **D1.f** Polling every 15 s; local alert after 5 min.
+- **D2, D4, D4.a, D4.a.1, D4.b-e** Store frontend is server-rendered Spring MVC + Thymeleaf + htmx + Alpine.js + Tailwind (D3 React is void); modules `store/{core, bff-web, api-relay-grpc, app}`; a design-system issue with a Tech Lead approval gate opens the store's first milestone.
+- **B1 (a-c)** Cava's destination CEP is a setting (the workshop), unrelated to customers; the site is nationwide, with an MVP service area = radius around assembly centers; personal delivery by the Tech Lead now, carriers later behind a port; the early CEP check is MVP-only and switchable; CEP geolocation by AwesomeAPI with BrasilAPI fallback and a cache; the CEP cookie is functional (CEP only, 90 days). **B2** Sites' business-day estimates become calendar dates in Cava; store promises stay in business days with an 18:00 cut-off; one shared holiday calendar; business days count from the next business day. **B3** Parts cost = Cava pay-now total; realized margin subtracts cashback ("cashback previsto"). **B4** Only the PIX price is shown and accepted. **B5** Connector health Healthy / Failing / Blocked. **B6** Purchase requests carry `revision`; cancelled orders' bought parts become spare parts. **B7** BuyPlan and Quote carry status, incomplete and unfulfillable lines. **B8** Half-up rounding per discount per source order. **B9** Pricing owns quote -> estimate -> repricing -> approval. **B10** All 18 field reconciliations are in contract v1.
+- **C** All business defaults approved as recommended and kept as configuration values, including full refund for any cancellation before shipping (lawyer to confirm) and units sold hidden at launch.
+- **D5** MVP cancellation window: until PARTS_ORDERED either side can cancel with a clean full refund; the checkout makes the conditional nature explicit and accepted (subject to legal review, issue M8-15).
+- **Q1** Cava: Python 3.15 + uv; SQLAlchemy + Alembic on SQLite; in-house `Result`. **Q2** HiGHS (`highspy`). **Q3** Cava mediator = `mediatr` 1.3.2 behind Cava's own dispatch port; store mediator = kediatR with Arrow `Either`. **Q4** Official Spring gRPC + grpc-kotlin. **Q5** `buf`; `contracts/` as a Gradle included build; Python stubs generated at build time. **Q6** M7-1 = Protobuf model + codegen; M7-2 = registration step + round-trip test. **Q7** Topics renamed to `tatudaki.purchase-requests`, `tatudaki.quote-requests`, `tatudaki.cava.buy-plans`, `tatudaki.cava.quotes`, `tatudaki.cava.purchases-recorded`; 1 partition; groups `tatudaki-relay` / `tatudaki-cava`. **Q8** Relay local alert = ERROR log with a fixed marker + `relay_status` row. **Q10** Business-day convention and shared holiday fixture. **Q11** M6 exits on the Mercado Pago sandbox; real money at launch. **Q12** Milestone ML "Local launch" and a placeholder MC "Cloud deployment (later)". **Q13** GreenMail in tests, Mailpit in dev. **Q14** First scraped coupon source = one site's promotions page. **Q15** No Cava CLI: the only artifact is the desktop app; verification through `uv run pytest` or the UI. **Q16** Desktop lists can be marked "para comprar" and are never published. **Q17** Allow-list entries name their center and delivery band. **Q18** Internal delivery cost per band (default R$ 0). **Q19** Store-cancellation suggestion when projected net margin is below 5% of the PIX price (configurable). **Q20** Customer cancellation after PARTS_ORDERED allowed until shipping, pending the lawyer. **Q21** Legal review issue M8-15 blocks the local launch, not development. **Q22** Early CEP check enabled by default; tests run with it on and off.
+- **D6 (supersedes the port-forwarding idea of Q9)** **D6.a** Cava is a native Windows desktop app (PySide6, PyInstaller) outside the compose. **D6.b** Cloudflare Tunnel exposes the store (no port forwarding, Caddy or DDNS). **D6.c** The whole web app goes through the tunnel; gRPC does not. **D6.d** Databases `tatudaki_store`, `tatudaki_store_dev`, `tatudaki_relay`, `tatudaki_relay_dev` created by `deploy/create-databases.ps1`. **D6.e** Release flow like ThesisInvestor (GitHub release -> workflow -> private GHCR -> `deploy/release.ps1`, rollback with `-Version`, weekly Trivy, Dependabot).
