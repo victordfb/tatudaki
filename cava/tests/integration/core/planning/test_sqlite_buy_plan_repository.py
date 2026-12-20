@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -7,7 +8,8 @@ from sqlalchemy import Engine
 from sqlalchemy.exc import IntegrityError
 
 from cava.app.database import create_database_engine, upgrade_database
-from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId, PlannedItem, SourceOrder
+from cava.core.planning.domain.buy_plan import AppliedCoupon, BuyPlan, BuyPlanId, PlannedItem, SourceOrder
+from cava.core.planning.domain.coupon import CouponCode
 from cava.core.planning.domain.offer import OfferId
 from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId
 from cava.core.planning.domain.values import OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
@@ -101,6 +103,47 @@ def test_a_saved_buy_plan_is_read_back_unchanged(engine: Engine, saved_shopping_
     ]
     assert loaded.source_orders[1].payment_method is PaymentMethod.PIX
     assert loaded.source_orders[0].items[0].refs == ("quote-17",)
+
+
+def a_buy_plan_with_two_coupons_on_its_first_order(shopping_list_id: ShoppingListId) -> BuyPlan:
+    buy_plan = a_buy_plan(shopping_list_id)
+    kabum_order, mercado_livre_order = buy_plan.source_orders
+    coupons = (
+        AppliedCoupon(CouponCode("TATU10"), Money.of("100.00")),
+        AppliedCoupon(CouponCode("KABUM50"), Money.of("50.05")),
+    )
+    return replace(buy_plan, source_orders=(replace(kabum_order, coupons=coupons), mercado_livre_order))
+
+
+def test_applied_coupons_are_read_back_in_order_on_their_own_source_order(
+    engine: Engine, saved_shopping_list: ShoppingList
+) -> None:
+    repository = SqliteBuyPlanRepository(engine)
+    buy_plan = a_buy_plan_with_two_coupons_on_its_first_order(saved_shopping_list.shopping_list_id)
+
+    repository.add(buy_plan)
+    loaded = repository.get(buy_plan.buy_plan_id)
+
+    assert loaded == buy_plan
+    assert loaded is not None
+    assert [coupon.code.value for coupon in loaded.source_orders[0].coupons] == ["TATU10", "KABUM50"]
+    assert loaded.source_orders[1].coupons == ()
+
+
+def test_the_loaded_discount_and_totals_include_the_applied_coupons(
+    engine: Engine, saved_shopping_list: ShoppingList
+) -> None:
+    repository = SqliteBuyPlanRepository(engine)
+    buy_plan = a_buy_plan_with_two_coupons_on_its_first_order(saved_shopping_list.shopping_list_id)
+
+    repository.add(buy_plan)
+    loaded = repository.get(buy_plan.buy_plan_id)
+
+    assert loaded is not None
+    assert loaded.source_orders[0].discount == Money.of("150.05")
+    assert loaded.source_orders[0].total == Money.of("2847.85")
+    assert loaded.source_orders[1].discount == Money.of("0.00")
+    assert loaded.pay_now == Money.of("3956.75")
 
 
 def test_each_loaded_order_is_paid_with_the_method_of_its_items(

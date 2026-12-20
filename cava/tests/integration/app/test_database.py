@@ -8,7 +8,14 @@ from sqlalchemy import Engine, inspect, text
 from cava.app.database import create_database_engine, upgrade_database
 from cava.core.planning.infrastructure.persistence.tables import planning_metadata
 
-PLANNING_TABLES = {"shopping_lists", "shopping_list_lines", "buy_plans", "source_orders", "planned_items"}
+PLANNING_TABLES = {
+    "shopping_lists",
+    "shopping_list_lines",
+    "buy_plans",
+    "source_orders",
+    "planned_items",
+    "order_coupons",
+}
 
 
 @pytest.fixture
@@ -25,7 +32,7 @@ def test_upgrade_creates_the_planning_tables_and_records_the_revision(engine: En
     upgrade_database(engine)
 
     assert set(inspect(engine).get_table_names()) == PLANNING_TABLES | {"alembic_version"}
-    assert applied_revisions(engine) == ["planning_0001"]
+    assert applied_revisions(engine) == ["planning_0002"]
 
 
 def test_upgrading_an_up_to_date_database_changes_nothing(engine: Engine) -> None:
@@ -34,7 +41,7 @@ def test_upgrading_an_up_to_date_database_changes_nothing(engine: Engine) -> Non
     upgrade_database(engine)
 
     assert set(inspect(engine).get_table_names()) == PLANNING_TABLES | {"alembic_version"}
-    assert applied_revisions(engine) == ["planning_0001"]
+    assert applied_revisions(engine) == ["planning_0002"]
 
 
 def test_the_table_definitions_match_the_migrated_schema(engine: Engine) -> None:
