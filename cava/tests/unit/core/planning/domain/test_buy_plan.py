@@ -526,3 +526,75 @@ def test_the_source_order_total_is_after_its_discount() -> None:
 def test_an_applied_coupon_needs_a_positive_discount(discount: str) -> None:
     with pytest.raises(ValueError, match="positive discount"):
         applied("TATU10", discount)
+
+
+KABUM_FREE_FROM_300 = ShippingRule(KABUM, Money.of("25.00"), Money.of("300.00"))
+
+
+def test_an_order_reaching_the_free_shipping_threshold_ships_free() -> None:
+    shopping_list = a_shopping_list(
+        LineDraft("SSD 1TB", 1, ("ssd-1tb",), False, ()), LineDraft("Cabo SATA", 1, ("cabo-sata",), False, ())
+    )
+    offers = [
+        an_offer("kabum-ssd-1tb", "ssd-1tb", KABUM, {CARD: "280.00"}),
+        an_offer("kabum-cabo-sata", "cabo-sata", KABUM, {CARD: "30.00"}),
+    ]
+    problem = a_problem(shopping_list, offers, [KABUM_FREE_FROM_300])
+
+    plan = plan_of(shopping_list, problem, allocate(1, "kabum-ssd-1tb", 1), allocate(2, "kabum-cabo-sata", 1))
+
+    assert len(plan.source_orders) == 1
+    assert plan.source_orders[0].shipping == Money.zero()
+    assert plan.source_orders[0].total == Money.of("310.00")
+    assert plan.pay_now == Money.of("310.00")
+
+
+def test_an_order_below_the_free_shipping_threshold_pays_the_fee(kabum_ssd_order: ShoppingList) -> None:
+    problem = a_problem(
+        kabum_ssd_order, [an_offer("kabum-ssd-1tb", "ssd-1tb", KABUM, {CARD: "280.00"})], [KABUM_FREE_FROM_300]
+    )
+
+    plan = plan_of(kabum_ssd_order, problem, allocate(1, "kabum-ssd-1tb", 1))
+
+    assert plan.source_orders[0].shipping == Money.of("25.00")
+    assert plan.pay_now == Money.of("305.00")
+
+
+@pytest.mark.parametrize(("method", "expected_shipping"), [(PIX, "25.00"), (CARD, "0.00")])
+def test_the_free_shipping_threshold_is_checked_on_the_price_paid(
+    kabum_ssd_order: ShoppingList, method: PaymentMethod, expected_shipping: str
+) -> None:
+    offer = an_offer("kabum-ssd-1tb", "ssd-1tb", KABUM, {PIX: "295.00", CARD: "305.00"})
+    problem = a_problem(kabum_ssd_order, [offer], [KABUM_FREE_FROM_300])
+
+    plan = plan_of(kabum_ssd_order, problem, allocate(1, "kabum-ssd-1tb", 1, method))
+
+    assert plan.source_orders[0].shipping == Money.of(expected_shipping)
+
+
+def test_the_free_shipping_threshold_is_checked_before_coupons(kabum_ssd_order: ShoppingList) -> None:
+    offer = an_offer("kabum-ssd-1tb", "ssd-1tb", KABUM, {CARD: "310.00"})
+    result = PlanProblem.build(
+        kabum_ssd_order.lines,
+        [offer],
+        [KABUM_FREE_FROM_300],
+        coupons=[a_coupon("FIXO20", amount_off("20.00"))],
+        planned_at=NOW,
+    )
+    assert isinstance(result, Ok)
+
+    plan = plan_with_coupons(kabum_ssd_order, result.value, [allocate(1, "kabum-ssd-1tb", 1)], [(KABUM, "FIXO20")])
+
+    order = plan.source_orders[0]
+    assert order.shipping == Money.zero()
+    assert order.discount == Money.of("20.00")
+    assert order.total == Money.of("290.00")
+
+
+def test_a_solution_buying_more_than_a_line_needs_is_rejected(kabum_ssd_order: ShoppingList) -> None:
+    problem = a_problem(
+        kabum_ssd_order, [an_offer("kabum-ssd-1tb", "ssd-1tb", KABUM, {CARD: "280.00"})], [KABUM_FREE_FROM_300]
+    )
+
+    with pytest.raises(ValueError, match="BR-BP-19"):
+        plan_of(kabum_ssd_order, problem, allocate(1, "kabum-ssd-1tb", 2))

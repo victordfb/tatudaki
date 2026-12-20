@@ -18,11 +18,12 @@ from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE, FakeClock
 from cava.core.shared_kernel.money import Money, format_brl
 from cava.core.shared_kernel.result import Err, Ok, Result
 
-scenarios("buy_plan.feature", "payment_methods.feature", "coupons.feature")
+scenarios("buy_plan.feature", "payment_methods.feature", "coupons.feature", "free_shipping.feature")
 
 type FixtureDocument = dict[str, Any]
 
 CODE = r"(?P<code>[A-Z0-9]+)"
+AMOUNT = r"[\d,.]+"
 
 PLANNING_INSTANT = datetime(2026, 12, 20, 14, 0, tzinfo=BUSINESS_TIME_ZONE)
 OFFERS_SEEN_AT = "2026-12-20T10:00:00-03:00"
@@ -40,9 +41,23 @@ def fixture_document() -> FixtureDocument:
     return {"shopping_list": {"name": "Lista de aceitação", "lines": []}, "order_groups": [], "offers": []}
 
 
-@given(parsers.parse('line "{label}" qty {quantity:d}'))
+@given(parsers.re(r'line "(?P<label>[^"]+)" qty (?P<quantity>\d+)'), converters={"quantity": int})
 def line_with_quantity(fixture_document: FixtureDocument, label: str, quantity: int) -> None:
     _add_line(fixture_document, label, quantity)
+
+
+@given(
+    parsers.re(
+        r'line "(?P<first_label>[^"]+)" qty (?P<first_quantity>\d+) '
+        r'and line "(?P<second_label>[^"]+)" qty (?P<second_quantity>\d+)'
+    ),
+    converters={"first_quantity": int, "second_quantity": int},
+)
+def two_lines_with_quantities(
+    fixture_document: FixtureDocument, first_label: str, first_quantity: int, second_label: str, second_quantity: int
+) -> None:
+    _add_line(fixture_document, first_label, first_quantity)
+    _add_line(fixture_document, second_label, second_quantity)
 
 
 @given(parsers.parse('{source} offers it at R$ {price} with "limite de {limit:d} por CPF", shipping R$ {fee}'))
@@ -67,6 +82,28 @@ def two_lines_cheapest_at_kabum(fixture_document: FixtureDocument, fee: str) -> 
         product = _add_line(fixture_document, label, 1)
         _add_offer(fixture_document, "Kabum", product, kabum_price, stock=10)
         _add_offer(fixture_document, "Pichau", product, pichau_price, stock=10)
+
+
+@given(
+    parsers.re(
+        rf"(?P<source>\w+) sells (?P<first>\w+) R\$ (?P<first_price>{AMOUNT}) "
+        rf"and (?P<second>\w+) R\$ (?P<second_price>{AMOUNT}), "
+        rf"shipping R\$ (?P<fee>{AMOUNT}), free from R\$ (?P<threshold>{AMOUNT})"
+    )
+)
+def sells_two_items_with_free_shipping_threshold(
+    fixture_document: FixtureDocument,
+    source: str,
+    first: str,
+    first_price: str,
+    second: str,
+    second_price: str,
+    fee: str,
+    threshold: str,
+) -> None:
+    _add_order_group(fixture_document, source, fee, free_shipping_threshold=threshold)
+    for short_name, price in ((first, first_price), (second, second_price)):
+        _add_offer(fixture_document, source, _product_of_line_starting_with(fixture_document, short_name), price)
 
 
 @given(parsers.parse('{source} sells "{label}" at R$ {pix_price} PIX / R$ {card_price} card'))
@@ -95,8 +132,7 @@ def free_shipping(fixture_document: FixtureDocument, source: str) -> None:
 
 @given(parsers.parse("{source} shipping is R$ {fee}, free from R$ {threshold}"))
 def shipping_with_free_threshold(fixture_document: FixtureDocument, source: str, fee: str, threshold: str) -> None:
-    # Thresholds join the fixture with #4; this order stays below it either way.
-    _add_order_group(fixture_document, source, fee)
+    _add_order_group(fixture_document, source, fee, free_shipping_threshold=threshold)
 
 
 @given(parsers.parse('{source} rule "PIX {percent}%"'))
@@ -247,6 +283,11 @@ def plan_the_fixture(fixture_document: FixtureDocument, tmp_path: Path) -> Plann
     return _plan(fixture_document, tmp_path)
 
 
+@when("I create a buy plan", target_fixture="planned")
+def create_a_buy_plan(fixture_document: FixtureDocument, tmp_path: Path) -> PlannedFixture:
+    return _plan(fixture_document, tmp_path)
+
+
 @when(
     parsers.re(r"fixture.json is planned with CreateBuyPlan on (?P<day>\d{1,2}) Dec (?P<year>\d{4})"),
     target_fixture="planned",
@@ -288,6 +329,32 @@ def one_order_with_shipping_once(fixture_document: FixtureDocument, tmp_path: Pa
     assert order.shipping == _money(shipping)
     assert [item.product_id for item in order.items] == ["ssd-1tb", "cabo-sata"]
     assert view.pay_now == Money.of("335.00")
+
+
+@then(
+    parsers.re(
+        rf"the plan has (?P<count>\d+) (?P<source>\w+) orders? with both items, "
+        rf"shipping R\$ (?P<shipping>{AMOUNT}), total R\$ (?P<total>{AMOUNT})"
+    ),
+    converters={"count": int},
+)
+def plan_with_every_item_in_one_order(
+    planned: PlannedFixture, fixture_document: FixtureDocument, count: int, source: str, shipping: str, total: str
+) -> None:
+    orders = planned.view.source_orders
+    assert len(orders) == count
+    assert all(order.source == source for order in orders)
+    [order] = orders
+    line_products = [line["accepted_products"][0] for line in fixture_document["shopping_list"]["lines"]]
+    assert [item.product_id for item in order.items] == line_products
+    assert (order.shipping, order.total) == (_money(shipping), _money(total))
+    assert planned.view.pay_now == _money(total)
+
+
+@then(parsers.re(rf"the (?P<source>[\w ]+?) order has shipping R\$ (?P<shipping>{AMOUNT})"))
+def order_shipping(planned: PlannedFixture, source: str, shipping: str) -> None:
+    [order] = [order for order in planned.view.source_orders if order.source == source]
+    assert order.shipping == _money(shipping)
 
 
 @then(parsers.parse('the {source} order pays by {method} with "{label}" at R$ {unit_price} and totals R$ {total}'))
@@ -402,6 +469,17 @@ def _product_of(label: str) -> str:
     return label.lower().replace(" ", "-")
 
 
+def _product_of_line_starting_with(fixture_document: FixtureDocument, short_name: str) -> str:
+    """The product of the single shopping-list line whose label's first word is short_name ("SSD" for "SSD 1TB")."""
+    [product] = [
+        line["accepted_products"][0]
+        for line in fixture_document["shopping_list"]["lines"]
+        if line["label"].split()[0] == short_name
+    ]
+    product_id: str = product
+    return product_id
+
+
 def _add_listing(
     fixture_document: FixtureDocument, source: str, card_price: str, *, unit_prices: dict[str, str] | None = None
 ) -> None:
@@ -414,11 +492,20 @@ def _last_line_product(fixture_document: FixtureDocument) -> str:
     return product
 
 
-def _add_order_group(fixture_document: FixtureDocument, source: str, fee: str, *, seller: str | None = None) -> None:
+def _add_order_group(
+    fixture_document: FixtureDocument,
+    source: str,
+    fee: str,
+    *,
+    seller: str | None = None,
+    free_shipping_threshold: str | None = None,
+) -> None:
     if all((group["source"], group.get("seller")) != (source, seller) for group in fixture_document["order_groups"]):
         group = {"source": source, "shipping_fee": _fixture_money(fee)}
         if seller is not None:
             group["seller"] = seller
+        if free_shipping_threshold is not None:
+            group["free_shipping_threshold"] = _fixture_money(free_shipping_threshold)
         fixture_document["order_groups"].append(group)
 
 

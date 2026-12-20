@@ -151,6 +151,26 @@ def test_an_offer_group_without_a_fee_is_left_to_the_handler() -> None:
     assert parsed(document).offer_catalog.shipping_rules_for(frozenset({OrderGroup("Mercado Livre")})) == ()
 
 
+def test_a_free_shipping_threshold_is_read_into_the_shipping_rule() -> None:
+    document = copy.deepcopy(PINNED_EXAMPLE)
+    document["order_groups"][0]["free_shipping_threshold"] = "300.00"
+
+    assert parsed(document).offer_catalog.shipping_rules_for(frozenset({KABUM})) == (
+        ShippingRule(KABUM, Money.zero(), Money.of("300.00")),
+    )
+
+
+@pytest.mark.parametrize("threshold", ["absent", None])
+def test_an_absent_or_null_free_shipping_threshold_means_no_threshold(threshold: str | None) -> None:
+    document = copy.deepcopy(PINNED_EXAMPLE)
+    if threshold != "absent":
+        document["order_groups"][0]["free_shipping_threshold"] = threshold
+
+    [rule] = parsed(document).offer_catalog.shipping_rules_for(frozenset({KABUM}))
+
+    assert rule.free_shipping_threshold is None
+
+
 def test_pix_rules_are_read_and_price_card_only_offers_of_their_source() -> None:
     document = copy.deepcopy(PINNED_EXAMPLE)
     document["pix_rules"] = [
@@ -429,6 +449,12 @@ def test_one_single_use_code_at_several_sellers_is_accepted() -> None:
         (setting(OFFER, "unit_prices", {"card": "0.00"}), "non-positive card price"),
         (setting(OFFER, "unit_prices", {}), "has no price"),
         (setting(("order_groups", 0), "shipping_fee", "-1.00"), "cannot be negative"),
+        (
+            setting(("order_groups", 0), "free_shipping_threshold", 300),
+            "'free_shipping_threshold' in order_groups[0] must be a string or null",
+        ),
+        (setting(("order_groups", 0), "free_shipping_threshold", "0.00"), "must be positive"),
+        (setting(("order_groups", 0), "free_shipping_threshold", "trezentos"), '"trezentos" is not a decimal amount'),
         (setting(OFFER, "stock", -1), "negative stock"),
         (setting(OFFER, "seen_at", "2026-12-20T10:00:00"), "naive datetime"),
         (setting(OFFER, "seen_at", "yesterday"), "yesterday"),

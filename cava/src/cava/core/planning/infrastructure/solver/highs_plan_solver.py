@@ -20,7 +20,7 @@ _FEASIBLE_SOLUTION_STATUS = 2
 
 class HighsPlanSolver:
     """Exact MILP over the valid (line, offer, payment method) pairs of §8, paying each placed order with one method
-    and choosing the coupons of each placed order.
+    choosing the coupons of each placed order and waiving shipping on orders that reach their free-shipping threshold.
 
     Prices become floats only here; the domain recomputes every total and every coupon discount in Decimal from the
     allocations and the coupon uses.
@@ -59,10 +59,10 @@ class HighsPlanSolver:
             for method in methods
         }
 
-        # c1 (BR-BP-1): every line receives at least its quantity.
+        # c1 (BR-BP-1, BR-BP-19): every line receives exactly its quantity; extra units are not planned until #9.
         for line in problem.lines:
             line_units = [variable for key, variable in units_bought.items() if key[0] == line.line_number]
-            highs.addConstr(highs.qsum(line_units) >= line.quantity.units)
+            highs.addConstr(highs.qsum(line_units) == line.quantity.units)
         # c2 + c3 (BR-BP-3, BR-BP-6): an offer sells at most its capacity, and only when its group's order is placed,
         # which charges that group's shipping once.
         for offer in problem.offers:
@@ -86,10 +86,35 @@ class HighsPlanSolver:
                         <= capacities[offer.offer_id] * payment_method_chosen[(offer.order_group, method)]
                     )
 
+        _add_free_shipping_constraints(highs, problem, units_bought, order_placed)
         coupon_used = _add_coupon_constraints(highs, problem, units_bought, order_placed, capacities)
 
         highs.minimize()
         return _solution_of(highs, units_bought, coupon_used)
+
+
+def _add_free_shipping_constraints(
+    highs: highspy.Highs,
+    problem: PlanProblem,
+    units_bought: dict[AllocationKey, highspy.highs_var],
+    order_placed: dict[OrderGroup, highspy.highs_var],
+) -> None:
+    """Adds ships_free[g] for every group with a free-shipping threshold and a fee to waive (§8 constraint 5)."""
+    offers_by_id = {offer.offer_id: offer for offer in problem.offers}
+    for group in problem.order_groups():
+        rule = problem.shipping_rule_for(group)
+        if rule.free_shipping_threshold is None or not rule.fee.is_positive():
+            continue
+        ships_free = highs.addBinary(obj=-float(rule.fee.amount))
+        paid = [
+            float(offers_by_id[offer_id].unit_prices[method].amount) * variable
+            for (_, offer_id, method), variable in units_bought.items()
+            if offers_by_id[offer_id].order_group == group
+        ]
+        # c5 (BR-BP-6): an order ships free only when placed and its items subtotal at the prices paid, before coupons,
+        # reaches the threshold.
+        highs.addConstr(ships_free <= order_placed[group])
+        highs.addConstr(highs.qsum(paid) >= float(rule.free_shipping_threshold.amount) * ships_free)
 
 
 def _add_coupon_constraints(

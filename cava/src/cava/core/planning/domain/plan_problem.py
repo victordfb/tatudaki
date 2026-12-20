@@ -38,7 +38,8 @@ class PlanProblem:
     coupons usable on them.
 
     Offers carry their resolved prices: source PIX rules are already applied (BR-DSC-10). Coupons are the usable ones
-    only: not expired at the planning instant and with an eligible candidate offer in their group.
+    only: not expired at the planning instant and with an eligible candidate offer in their group. Shipping rules carry
+    their free-shipping thresholds.
     """
 
     lines: tuple[Line, ...]
@@ -119,11 +120,18 @@ class PlanProblem:
     def order_groups(self) -> tuple[OrderGroup, ...]:
         return tuple(sorted({offer.order_group for offer in self.offers}, key=lambda group: group.sort_key))
 
-    def shipping_fee_for(self, order_group: OrderGroup) -> Money:
+    def shipping_rule_for(self, order_group: OrderGroup) -> ShippingRule:
         for rule in self.shipping_rules:
             if rule.order_group == order_group:
-                return rule.fee
+                return rule
         raise KeyError(order_group)
+
+    def shipping_fee_for(self, order_group: OrderGroup) -> Money:
+        """The fee charged when the order stays below its free-shipping threshold."""
+        return self.shipping_rule_for(order_group).fee
+
+    def shipping_for(self, order_group: OrderGroup, items_subtotal: Money) -> Money:
+        return self.shipping_rule_for(order_group).shipping_for(items_subtotal)
 
     def offer(self, offer_id: OfferId) -> Offer:
         for candidate in self.offers:
