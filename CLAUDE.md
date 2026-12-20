@@ -6,7 +6,7 @@ Product document: [docs/product.md](docs/product.md) (problem, language, archite
 
 - **Base branch:** `main`. Work on a branch per issue, open a PR, squash-merge.
 - **Labels:** component (`cava`, `store`, `relay`, `contract`, `platform`) + type (`type:feature`, `type:chore`, `type:bug`, `type:epic`) + size (`size:S|M|L`) + priority (`priority:high|medium|low`). Epics link their issues as sub-issues; "Depends on" is also recorded as GitHub "blocked by".
-- **GitHub Project:** "TatuDaki" (owner victordfb, v2: Status Todo/In progress/Done, Size S/M/L, Priority P0/P1/P2 = high/medium/low). Number/URL: see the project list of the repository (to be created once the gh token has the `project` scope).
+- **GitHub Project:** "TatuDaki" #3 — https://github.com/users/victordfb/projects/3 (Status Todo/In Progress/Done, Size S/M/L, Priority P0/P1/P2 = high/medium/low). Every new issue is added to it with Size and Priority set from its labels.
 - **Commit messages:** first line `feat:`, `fix:` or `chore:` + description; exactly one blank line; last line the issue number (`#12`). Never any `Co-Authored-By` or other trailer or attribution line, in commits or PR bodies.
 - **Language:** English for code, issues and docs; pt-BR for the UI.
 
