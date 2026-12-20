@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from decimal import Decimal
 
 import pytest
 
@@ -72,6 +73,30 @@ def allocation(line_number: int, offer_id: str, units: int, method: PaymentMetho
     return Allocation(line_number, OfferId(offer_id), method, Quantity(units))
 
 
+def pix_and_card(pix: str, card_price: str) -> dict[PaymentMethod, str]:
+    return {PaymentMethod.PIX: pix, PaymentMethod.CARD: card_price}
+
+
+def pay_now(problem: PlanProblem, solution: PlanSolution) -> Money:
+    items = sum(
+        (
+            problem.offer(each.offer_id).unit_prices[each.payment_method].amount * each.units.units
+            for each in solution.allocations
+        ),
+        Decimal(0),
+    )
+    used_groups = {problem.offer(each.offer_id).order_group for each in solution.allocations}
+    shipping_fees = sum((problem.shipping_fee_for(group).amount for group in used_groups), Decimal(0))
+    return Money(items + shipping_fees)
+
+
+def assert_one_payment_method_per_order_group(problem: PlanProblem, solution: PlanSolution) -> None:
+    methods_by_group: dict[OrderGroup, set[PaymentMethod]] = {}
+    for each in solution.allocations:
+        methods_by_group.setdefault(problem.offer(each.offer_id).order_group, set()).add(each.payment_method)
+    assert all(len(methods) == 1 for methods in methods_by_group.values()), methods_by_group
+
+
 def test_a_per_customer_limit_splits_the_line_between_sources() -> None:
     problem = built(
         [a_line(1, "RTX 4060", 3, "rtx-4060")],
@@ -82,7 +107,10 @@ def test_a_per_customer_limit_splits_the_line_between_sources() -> None:
         shipping((KABUM, "0.00"), (PICHAU, "0.00")),
     )
 
-    assert solved(problem).allocations == (allocation(1, "kabum-rtx", 2), allocation(1, "pichau-rtx", 1))
+    solution = solved(problem)
+
+    assert solution.allocations == (allocation(1, "kabum-rtx", 2), allocation(1, "pichau-rtx", 1))
+    assert_one_payment_method_per_order_group(problem, solution)
 
 
 def test_shipping_is_paid_once_when_two_lines_are_cheaper_at_one_group() -> None:
@@ -96,8 +124,10 @@ def test_shipping_is_paid_once_when_two_lines_are_cheaper_at_one_group() -> None
         ],
         shipping((KABUM, "25.00"), (PICHAU, "25.00")),
     )
+    solution = solved(problem)
 
-    assert solved(problem).allocations == (allocation(1, "kabum-ssd", 1), allocation(2, "kabum-cabo", 1))
+    assert solution.allocations == (allocation(1, "kabum-ssd", 1), allocation(2, "kabum-cabo", 1))
+    assert_one_payment_method_per_order_group(problem, solution)
 
 
 def test_shipping_drives_consolidation_into_one_order() -> None:
@@ -110,8 +140,10 @@ def test_shipping_drives_consolidation_into_one_order() -> None:
         ],
         shipping((KABUM, "10.00"), (TERABYTE, "25.00")),
     )
+    solution = solved(problem)
 
-    assert solved(problem).allocations == (allocation(1, "kabum-ssd", 1), allocation(2, "kabum-cabo", 1))
+    assert solution.allocations == (allocation(1, "kabum-ssd", 1), allocation(2, "kabum-cabo", 1))
+    assert_one_payment_method_per_order_group(problem, solution)
 
 
 def test_the_cheaper_accepted_alternative_product_is_chosen() -> None:
@@ -145,6 +177,52 @@ def test_the_cheaper_payment_method_of_an_offer_is_used() -> None:
     )
 
     assert solved(problem).allocations == (allocation(1, "kabum-ryzen", 1, PaymentMethod.PIX),)
+
+
+def gpu_and_cable_at_pichau_or_kabum(pichau_gpu_card_price: str, kabum_fee: str) -> PlanProblem:
+    return built(
+        [a_line(1, "RTX 5070", 1, "rtx-5070"), a_line(2, "Cabo 12V-2x6", 1, "cabo-12v")],
+        [
+            an_offer("pichau-rtx", "rtx-5070", PICHAU, pix_and_card("3869.91", pichau_gpu_card_price)),
+            an_offer("pichau-cabo", "cabo-12v", PICHAU, card("49.90")),
+            an_offer("kabum-cabo", "cabo-12v", KABUM, {PaymentMethod.PIX: "55.00"}),
+        ],
+        shipping((PICHAU, "0.00"), (KABUM, kabum_fee)),
+    )
+
+
+def test_a_card_only_item_moves_to_another_source_so_its_order_can_use_pix() -> None:
+    # US-BP-4: mixing PIX and card at Pichau would cost 3,919.81, but one order cannot mix methods (BR-BP-7).
+    problem = gpu_and_cable_at_pichau_or_kabum(pichau_gpu_card_price="4299.90", kabum_fee="20.00")
+    solution = solved(problem)
+
+    assert solution.allocations == (
+        allocation(1, "pichau-rtx", 1, PaymentMethod.PIX),
+        allocation(2, "kabum-cabo", 1, PaymentMethod.PIX),
+    )
+    assert pay_now(problem, solution) == Money.of("3944.91")
+    assert_one_payment_method_per_order_group(problem, solution)
+
+
+def test_the_item_moves_for_pix_while_the_pix_saving_beats_the_extra_order() -> None:
+    problem = gpu_and_cable_at_pichau_or_kabum(pichau_gpu_card_price="3900.00", kabum_fee="20.00")
+    solution = solved(problem)
+
+    assert solution.allocations == (
+        allocation(1, "pichau-rtx", 1, PaymentMethod.PIX),
+        allocation(2, "kabum-cabo", 1, PaymentMethod.PIX),
+    )
+    assert pay_now(problem, solution) == Money.of("3944.91")
+    assert_one_payment_method_per_order_group(problem, solution)
+
+
+def test_the_whole_order_goes_by_card_when_moving_the_item_costs_more_than_the_pix_saving() -> None:
+    problem = gpu_and_cable_at_pichau_or_kabum(pichau_gpu_card_price="3900.00", kabum_fee="40.00")
+    solution = solved(problem)
+
+    assert solution.allocations == (allocation(1, "pichau-rtx", 1), allocation(2, "pichau-cabo", 1))
+    assert pay_now(problem, solution) == Money.of("3949.90")
+    assert_one_payment_method_per_order_group(problem, solution)
 
 
 def test_demand_beyond_the_total_capacity_has_no_feasible_plan() -> None:

@@ -16,7 +16,7 @@ _FEASIBLE_SOLUTION_STATUS = 2
 
 
 class HighsPlanSolver:
-    """Exact MILP over the valid (line, offer, payment method) pairs of §8.
+    """Exact MILP over the valid (line, offer, payment method) pairs of §8, paying each placed order with one method.
 
     Prices become floats only here; the domain recomputes every total in Decimal from the allocations.
     """
@@ -41,6 +41,18 @@ class HighsPlanSolver:
             group: highs.addBinary(obj=float(problem.shipping_fee_for(group).amount))
             for group in problem.order_groups()
         }
+        methods_by_group: dict[OrderGroup, list[PaymentMethod]] = {
+            group: sorted(
+                {method for offer in problem.offers if offer.order_group == group for method in offer.unit_prices},
+                key=lambda method: method.value,
+            )
+            for group in problem.order_groups()
+        }
+        payment_method_chosen: dict[tuple[OrderGroup, PaymentMethod], highspy.highs_var] = {
+            (group, method): highs.addBinary(obj=0.0)
+            for group, methods in methods_by_group.items()
+            for method in methods
+        }
 
         # c1 (BR-BP-1): every line receives at least its quantity.
         for line in problem.lines:
@@ -51,6 +63,23 @@ class HighsPlanSolver:
         for offer in problem.offers:
             offer_units = [variable for key, variable in units_bought.items() if key[1] == offer.offer_id]
             highs.addConstr(highs.qsum(offer_units) <= capacities[offer.offer_id] * order_placed[offer.order_group])
+        # c4 (BR-BP-7): a placed order is paid with exactly one method, and an offer sells with a method only when its
+        # order uses it.
+        for group, methods in methods_by_group.items():
+            group_methods = [payment_method_chosen[(group, method)] for method in methods]
+            highs.addConstr(highs.qsum(group_methods) == order_placed[group])
+        for offer in problem.offers:
+            for method in offer.unit_prices:
+                method_units = [
+                    variable
+                    for (_, offer_id, bought_method), variable in units_bought.items()
+                    if offer_id == offer.offer_id and bought_method == method
+                ]
+                if method_units:
+                    highs.addConstr(
+                        highs.qsum(method_units)
+                        <= capacities[offer.offer_id] * payment_method_chosen[(offer.order_group, method)]
+                    )
 
         highs.minimize()
         return _solution_of(highs, units_bought)
