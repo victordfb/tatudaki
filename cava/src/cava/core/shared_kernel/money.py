@@ -135,3 +135,11 @@ def parse_brl(text: str) -> Result[Money, ParseError]:
     if price["leading_minus"] or price["inner_minus"] or amount == 0:
         return Err(ParseError(text, ParseErrorReason.NOT_POSITIVE))
     return Ok(Money(amount))
+
+
+def format_brl(money: Money) -> str:
+    """pt-BR display: Money("3177.00") -> "R$ 3.177,00"; Money("-150.00") -> "-R$ 150,00"."""
+    us_digits = f"{abs(money.amount):,.2f}"
+    pt_br_digits = us_digits.replace(",", "_").replace(".", ",").replace("_", ".")
+    sign = "-" if money.is_negative() else ""
+    return f"{sign}R$ {pt_br_digits}"

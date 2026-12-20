@@ -1,0 +1,78 @@
+from cava.core.planning.application.commands.create_buy_plan import (
+    SOLVER_TIME_LIMIT,
+    BuyPlanCreated,
+    CreateBuyPlan,
+    CreateBuyPlanError,
+    DemandCannotBeMet,
+    InvalidShoppingList,
+    MissingShippingFees,
+    NoOffersForLines,
+    PlanningFailed,
+)
+from cava.core.planning.application.ports.buy_plan_repository import BuyPlanRepository
+from cava.core.planning.application.ports.offer_catalog import OfferCatalog
+from cava.core.planning.application.ports.plan_solver import NoFeasiblePlan, PlanSolver, SolverGaveUp
+from cava.core.planning.application.ports.shopping_list_repository import ShoppingListRepository
+from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId
+from cava.core.planning.domain.plan_problem import LinesWithoutOffers, MissingShippingRules, PlanProblem
+from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId
+from cava.core.planning.domain.values import PlanningMode
+from cava.core.shared_kernel.clock import Clock
+from cava.core.shared_kernel.result import Err, Ok, Result
+
+
+class CreateBuyPlanHandler:
+    def __init__(
+        self,
+        shopping_lists: ShoppingListRepository,
+        buy_plans: BuyPlanRepository,
+        offer_catalog: OfferCatalog,
+        plan_solver: PlanSolver,
+        clock: Clock,
+    ) -> None:
+        self._shopping_lists = shopping_lists
+        self._buy_plans = buy_plans
+        self._offer_catalog = offer_catalog
+        self._plan_solver = plan_solver
+        self._clock = clock
+
+    def handle(self, request: CreateBuyPlan) -> Result[BuyPlanCreated, CreateBuyPlanError]:
+        now = self._clock.now()
+        match ShoppingList.create(
+            ShoppingListId.new(),
+            request.list_name,
+            PlanningMode(request.mode),
+            [
+                LineDraft(line.label, line.quantity, line.accepted_products, line.used_allowed, line.refs)
+                for line in request.lines
+            ],
+            now,
+        ):
+            case Err(rejected):
+                return Err(InvalidShoppingList(rejected.problems))
+            case Ok(shopping_list):
+                pass
+
+        offers = self._offer_catalog.offers_for(shopping_list.product_ids())
+        shipping_rules = self._offer_catalog.shipping_rules_for(frozenset(offer.order_group for offer in offers))
+        match PlanProblem.build(shopping_list.lines, offers, shipping_rules):
+            case Err(LinesWithoutOffers(line_labels)):
+                return Err(NoOffersForLines(line_labels))
+            case Err(MissingShippingRules(order_groups)):
+                return Err(MissingShippingFees(tuple(group.display_name for group in order_groups)))
+            case Ok(problem):
+                pass
+
+        match self._plan_solver.solve(problem, SOLVER_TIME_LIMIT):
+            case Err(NoFeasiblePlan()):
+                return Err(DemandCannotBeMet())
+            case Err(SolverGaveUp(status)):
+                return Err(PlanningFailed(status))
+            case Ok(solution):
+                pass
+
+        # Saved only after a successful solve, the list then the plan; no unit of work until the outbox (M7).
+        buy_plan = BuyPlan.from_solution(BuyPlanId.new(), shopping_list, problem, solution, now)
+        self._shopping_lists.add(shopping_list)
+        self._buy_plans.add(buy_plan)
+        return Ok(BuyPlanCreated(buy_plan.buy_plan_id.value, shopping_list.shopping_list_id.value, buy_plan.pay_now))

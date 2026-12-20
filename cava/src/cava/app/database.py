@@ -1,0 +1,40 @@
+import os
+from pathlib import Path
+
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import Engine, create_engine, event
+from sqlalchemy.engine.interfaces import DBAPIConnection
+from sqlalchemy.pool import ConnectionPoolEntry
+
+import cava.core.planning.infrastructure.persistence.migrations as planning_migrations
+
+# Each bounded context keeps its revisions in its own folder as an independent Alembic branch
+# (down_revision=None on its first revision, branch_labels=("<context>",), ids "<context>_NNNN")
+# and adds that folder here; upgrade_database then upgrades every branch to its head.
+MIGRATION_VERSION_LOCATIONS: tuple[str, ...] = (str(Path(planning_migrations.__file__).parent),)
+
+_ALEMBIC_ENVIRONMENT = Path(__file__).parent / "migrations"
+
+
+def create_database_engine(database_file: Path) -> Engine:
+    engine = create_engine(f"sqlite:///{database_file.as_posix()}")
+    event.listen(engine, "connect", _enable_foreign_keys)
+    return engine
+
+
+def upgrade_database(engine: Engine) -> None:
+    config = Config()
+    config.set_main_option("script_location", str(_ALEMBIC_ENVIRONMENT))
+    config.set_main_option("path_separator", "os")
+    config.set_main_option("version_locations", os.pathsep.join(MIGRATION_VERSION_LOCATIONS))
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.upgrade(config, "heads")
+
+
+def _enable_foreign_keys(dbapi_connection: DBAPIConnection, connection_record: ConnectionPoolEntry) -> None:
+    # SQLite ships with foreign keys off, per connection.
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()

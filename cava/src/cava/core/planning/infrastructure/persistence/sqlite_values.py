@@ -1,0 +1,22 @@
+from datetime import UTC, datetime
+
+from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
+from cava.core.shared_kernel.money import Money
+
+# SQLite has no decimal type and SQLAlchemy's Numeric goes through float there, so Money is stored as text.
+
+
+def money_to_text(money: Money) -> str:
+    return str(money.amount)
+
+
+def text_to_money(text: str) -> Money:
+    return Money.of(text)
+
+
+def instant_to_text(instant: datetime) -> str:
+    return instant.astimezone(UTC).isoformat()
+
+
+def text_to_instant(text: str) -> datetime:
+    return datetime.fromisoformat(text).astimezone(BUSINESS_TIME_ZONE)

@@ -1,0 +1,114 @@
+import uuid
+from datetime import datetime
+
+import pytest
+
+from cava.core.planning.application.handlers.get_plan_handler import GetPlanHandler
+from cava.core.planning.application.queries.get_plan import GetPlan, PlannedItemView, PlanNotFound
+from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId
+from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
+from cava.core.planning.domain.plan_problem import Allocation, PlanProblem, PlanSolution
+from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId
+from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
+from cava.core.planning.infrastructure.in_memory import InMemoryBuyPlanRepository, InMemoryShoppingListRepository
+from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
+from cava.core.shared_kernel.money import Money
+from cava.core.shared_kernel.result import Err, Ok
+
+NOW = datetime(2026, 12, 20, 14, 0, tzinfo=BUSINESS_TIME_ZONE)
+KABUM = OrderGroup("Kabum")
+MERCADO_LIVRE_XYZ = OrderGroup("Mercado Livre", "XYZ")
+
+
+def an_offer(offer_id: str, product: str, group: OrderGroup, method: PaymentMethod, price: str) -> Offer:
+    return Offer(
+        offer_id=OfferId(offer_id),
+        product_id=ProductId(product),
+        order_group=group,
+        condition=Condition.NEW,
+        unit_prices=frozendict({method: Money.of(price)}),
+        stock=None,
+        per_customer_limit=None,
+        seen_at=NOW,
+        expected_arrival=None,
+    )
+
+
+@pytest.fixture
+def saved_plan() -> tuple[GetPlanHandler, BuyPlan]:
+    created = ShoppingList.create(
+        ShoppingListId.new(),
+        "Upgrade",
+        PlanningMode.PURCHASE,
+        [
+            LineDraft("SSD 1TB", 2, ("ssd-1tb",), False, ("ref-ssd",)),
+            LineDraft("Cabo SATA", 1, ("cabo-sata",), False, ()),
+        ],
+        NOW,
+    )
+    assert isinstance(created, Ok)
+    shopping_list = created.value
+    offers = [
+        an_offer("kabum-ssd-1tb", "ssd-1tb", KABUM, PaymentMethod.PIX, "280.00"),
+        an_offer("ml-xyz-cabo-sata", "cabo-sata", MERCADO_LIVRE_XYZ, PaymentMethod.CARD, "30.00"),
+    ]
+    rules = [ShippingRule(KABUM, Money.of("25.00")), ShippingRule(MERCADO_LIVRE_XYZ, Money.of("12.50"))]
+    built = PlanProblem.build(shopping_list.lines, offers, rules)
+    assert isinstance(built, Ok)
+    solution = PlanSolution(
+        (
+            Allocation(1, OfferId("kabum-ssd-1tb"), PaymentMethod.PIX, Quantity(2)),
+            Allocation(2, OfferId("ml-xyz-cabo-sata"), PaymentMethod.CARD, Quantity(1)),
+        ),
+        proven_optimal=True,
+    )
+    plan = BuyPlan.from_solution(BuyPlanId.new(), shopping_list, built.value, solution, NOW)
+    shopping_lists = InMemoryShoppingListRepository()
+    buy_plans = InMemoryBuyPlanRepository()
+    shopping_lists.add(shopping_list)
+    buy_plans.add(plan)
+    return GetPlanHandler(buy_plans, shopping_lists), plan
+
+
+def test_the_view_carries_orders_items_and_totals(saved_plan: tuple[GetPlanHandler, BuyPlan]) -> None:
+    handler, plan = saved_plan
+
+    result = handler.handle(GetPlan(plan.buy_plan_id.value))
+
+    assert isinstance(result, Ok)
+    view = result.value
+    assert view.buy_plan_id == plan.buy_plan_id.value
+    assert view.shopping_list_id == plan.shopping_list_id.value
+    assert view.shopping_list_name == "Upgrade"
+    assert view.created_at == NOW
+    assert view.pay_now == Money.of("627.50")
+    kabum, mercado_livre = view.source_orders
+    assert (kabum.source, kabum.seller, kabum.display_name) == ("Kabum", None, "Kabum")
+    assert (kabum.subtotal, kabum.shipping, kabum.total) == (Money.of("560.00"), Money.of("25.00"), Money.of("585.00"))
+    assert kabum.items == (
+        PlannedItemView(
+            line_number=1,
+            line_label="SSD 1TB",
+            product_id="ssd-1tb",
+            offer_id="kabum-ssd-1tb",
+            payment_method="pix",
+            quantity=2,
+            unit_price=Money.of("280.00"),
+            subtotal=Money.of("560.00"),
+            refs=("ref-ssd",),
+        ),
+    )
+    assert (mercado_livre.source, mercado_livre.seller) == ("Mercado Livre", "XYZ")
+    assert mercado_livre.display_name == "Mercado Livre \u00b7 XYZ"
+    assert mercado_livre.total == Money.of("42.50")
+    assert mercado_livre.items[0].payment_method == "card"
+    assert mercado_livre.items[0].refs == ()
+
+
+def test_an_unknown_plan_is_not_found(saved_plan: tuple[GetPlanHandler, BuyPlan]) -> None:
+    handler, _ = saved_plan
+    unknown_id = uuid.uuid7()
+
+    result = handler.handle(GetPlan(unknown_id))
+
+    assert result == Err(PlanNotFound(unknown_id))

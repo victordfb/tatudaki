@@ -1,0 +1,82 @@
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Literal
+from uuid import UUID
+
+from cava.core.shared_kernel.messaging import Command
+from cava.core.shared_kernel.money import Money
+
+# Entry modules may import this module, so it carries primitives and Money only, never planning-domain types.
+
+SOLVER_TIME_LIMIT = timedelta(seconds=5)
+
+
+@dataclass(frozen=True, slots=True)
+class ShoppingListLine:
+    label: str
+    quantity: int
+    accepted_products: tuple[str, ...]
+    used_allowed: bool = False
+    refs: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class BuyPlanCreated:
+    buy_plan_id: UUID
+    shopping_list_id: UUID
+    pay_now: Money
+
+
+@dataclass(frozen=True, slots=True)
+class InvalidShoppingList:
+    problems: tuple[str, ...]
+
+    @property
+    def message(self) -> str:
+        return "invalid shopping list: " + "; ".join(self.problems)
+
+
+@dataclass(frozen=True, slots=True)
+class NoOffersForLines:
+    line_labels: tuple[str, ...]
+
+    @property
+    def message(self) -> str:
+        return "no offers for: " + ", ".join(self.line_labels)
+
+
+@dataclass(frozen=True, slots=True)
+class MissingShippingFees:
+    order_groups: tuple[str, ...]  # display names
+
+    @property
+    def message(self) -> str:
+        return "no shipping fee for: " + ", ".join(self.order_groups)
+
+
+@dataclass(frozen=True, slots=True)
+class DemandCannotBeMet:
+    @property
+    def message(self) -> str:
+        return "the offers cannot cover every line (stock or per-customer limits)"
+
+
+@dataclass(frozen=True, slots=True)
+class PlanningFailed:
+    reason: str
+
+    @property
+    def message(self) -> str:
+        return f"planning failed: {self.reason}"
+
+
+type CreateBuyPlanError = (
+    InvalidShoppingList | NoOffersForLines | MissingShippingFees | DemandCannotBeMet | PlanningFailed
+)
+
+
+@dataclass(frozen=True, slots=True)
+class CreateBuyPlan(Command[BuyPlanCreated, CreateBuyPlanError]):
+    list_name: str
+    lines: tuple[ShoppingListLine, ...]
+    mode: Literal["purchase", "quote"] = "purchase"

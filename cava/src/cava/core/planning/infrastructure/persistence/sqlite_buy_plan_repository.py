@@ -1,0 +1,122 @@
+from collections import defaultdict
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import Connection, Engine, Row, insert, select
+
+from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId, PlannedItem, SourceOrder
+from cava.core.planning.domain.offer import OfferId
+from cava.core.planning.domain.shopping_list import ShoppingListId
+from cava.core.planning.domain.values import OrderGroup, PaymentMethod, ProductId, Quantity
+from cava.core.planning.infrastructure.persistence.sqlite_values import (
+    instant_to_text,
+    money_to_text,
+    text_to_instant,
+    text_to_money,
+)
+from cava.core.planning.infrastructure.persistence.tables import buy_plans, planned_items, source_orders
+
+
+class SqliteBuyPlanRepository:
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def add(self, buy_plan: BuyPlan) -> None:
+        buy_plan_id = str(buy_plan.buy_plan_id.value)
+        numbered_orders = list(enumerate(buy_plan.source_orders, start=1))
+        with self._engine.begin() as connection:
+            connection.execute(
+                insert(buy_plans).values(
+                    id=buy_plan_id,
+                    shopping_list_id=str(buy_plan.shopping_list_id.value),
+                    created_at=instant_to_text(buy_plan.created_at),
+                )
+            )
+            connection.execute(
+                insert(source_orders),
+                [
+                    {
+                        "buy_plan_id": buy_plan_id,
+                        "order_number": order_number,
+                        "source": source_order.order_group.source,
+                        "seller": source_order.order_group.seller,
+                        "shipping": money_to_text(source_order.shipping),
+                    }
+                    for order_number, source_order in numbered_orders
+                ],
+            )
+            connection.execute(
+                insert(planned_items),
+                [
+                    {
+                        "buy_plan_id": buy_plan_id,
+                        "order_number": order_number,
+                        "item_number": item_number,
+                        "line_number": item.line_number,
+                        "line_label": item.line_label,
+                        "product_id": item.product_id.value,
+                        "offer_id": item.offer_id.value,
+                        "payment_method": item.payment_method.value,
+                        "quantity": item.quantity.units,
+                        "unit_price": money_to_text(item.unit_price),
+                        "refs": list(item.refs),
+                    }
+                    for order_number, source_order in numbered_orders
+                    for item_number, item in enumerate(source_order.items, start=1)
+                ],
+            )
+
+    def get(self, buy_plan_id: BuyPlanId) -> BuyPlan | None:
+        with self._engine.connect() as connection:
+            plan_row = connection.execute(
+                select(buy_plans).where(buy_plans.c.id == str(buy_plan_id.value))
+            ).one_or_none()
+            return None if plan_row is None else _load_buy_plan(connection, plan_row)
+
+    def list_all(self) -> tuple[BuyPlan, ...]:
+        with self._engine.connect() as connection:
+            plan_rows = connection.execute(
+                select(buy_plans).order_by(buy_plans.c.created_at.desc(), buy_plans.c.id.desc())
+            ).all()
+            return tuple(_load_buy_plan(connection, plan_row) for plan_row in plan_rows)
+
+
+def _load_buy_plan(connection: Connection, plan_row: Row[Any]) -> BuyPlan:
+    item_rows = connection.execute(
+        select(planned_items)
+        .where(planned_items.c.buy_plan_id == plan_row.id)
+        .order_by(planned_items.c.order_number, planned_items.c.item_number)
+    )
+    items_by_order_number: defaultdict[int, list[PlannedItem]] = defaultdict(list)
+    for item_row in item_rows:
+        items_by_order_number[item_row.order_number].append(_planned_item_from(item_row))
+
+    order_rows = connection.execute(
+        select(source_orders).where(source_orders.c.buy_plan_id == plan_row.id).order_by(source_orders.c.order_number)
+    )
+    return BuyPlan(
+        buy_plan_id=BuyPlanId(UUID(plan_row.id)),
+        shopping_list_id=ShoppingListId(UUID(plan_row.shopping_list_id)),
+        created_at=text_to_instant(plan_row.created_at),
+        source_orders=tuple(
+            SourceOrder(
+                order_group=OrderGroup(order_row.source, order_row.seller),
+                items=tuple(items_by_order_number[order_row.order_number]),
+                shipping=text_to_money(order_row.shipping),
+            )
+            for order_row in order_rows
+        ),
+    )
+
+
+def _planned_item_from(item_row: Row[Any]) -> PlannedItem:
+    return PlannedItem(
+        line_number=item_row.line_number,
+        line_label=item_row.line_label,
+        product_id=ProductId(item_row.product_id),
+        offer_id=OfferId(item_row.offer_id),
+        payment_method=PaymentMethod(item_row.payment_method),
+        quantity=Quantity(item_row.quantity),
+        unit_price=text_to_money(item_row.unit_price),
+        refs=tuple(item_row.refs),
+    )

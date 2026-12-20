@@ -1,0 +1,190 @@
+from datetime import datetime, timedelta
+
+import pytest
+
+from cava.core.planning.application.commands.create_buy_plan import (
+    SOLVER_TIME_LIMIT,
+    BuyPlanCreated,
+    CreateBuyPlan,
+    DemandCannotBeMet,
+    InvalidShoppingList,
+    MissingShippingFees,
+    NoOffersForLines,
+    PlanningFailed,
+    ShoppingListLine,
+)
+from cava.core.planning.application.handlers.create_buy_plan_handler import CreateBuyPlanHandler
+from cava.core.planning.application.ports.plan_solver import NoFeasiblePlan, SolverFailure, SolverGaveUp
+from cava.core.planning.domain.buy_plan import BuyPlanId
+from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
+from cava.core.planning.domain.plan_problem import Allocation, PlanProblem, PlanSolution
+from cava.core.planning.domain.shopping_list import ShoppingList, ShoppingListId
+from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
+from cava.core.planning.infrastructure.in_memory import (
+    InMemoryBuyPlanRepository,
+    InMemoryOfferCatalog,
+    InMemoryShoppingListRepository,
+)
+from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE, FakeClock
+from cava.core.shared_kernel.money import Money
+from cava.core.shared_kernel.result import Err, Ok, Result
+
+NOW = datetime(2026, 12, 20, 14, 0, tzinfo=BUSINESS_TIME_ZONE)
+KABUM = OrderGroup("Kabum")
+PICHAU = OrderGroup("Pichau")
+MERCADO_LIVRE_XYZ = OrderGroup("Mercado Livre", "XYZ")
+RYZEN_LINE = ShoppingListLine("Ryzen 5 7600", 3, ("ryzen-5-7600",), refs=("ref-a",))
+
+
+def an_offer(offer_id: str, product: str, group: OrderGroup, card_price: str, **limits: int | None) -> Offer:
+    return Offer(
+        offer_id=OfferId(offer_id),
+        product_id=ProductId(product),
+        order_group=group,
+        condition=Condition.NEW,
+        unit_prices=frozendict({PaymentMethod.CARD: Money.of(card_price)}),
+        stock=limits.get("stock"),
+        per_customer_limit=limits.get("per_customer_limit"),
+        seen_at=NOW,
+        expected_arrival=None,
+    )
+
+
+RYZEN_OFFERS = (
+    an_offer("kabum-ryzen-5-7600", "ryzen-5-7600", KABUM, "1049.00", per_customer_limit=2),
+    an_offer("pichau-ryzen-5-7600", "ryzen-5-7600", PICHAU, "1079.00", stock=10),
+)
+FREE_SHIPPING = (ShippingRule(KABUM, Money.zero()), ShippingRule(PICHAU, Money.zero()))
+
+
+class StubPlanSolver:
+    def __init__(self, outcome: Result[PlanSolution, SolverFailure]) -> None:
+        self._outcome = outcome
+        self.received: list[tuple[PlanProblem, timedelta]] = []
+
+    def solve(self, problem: PlanProblem, time_limit: timedelta) -> Result[PlanSolution, SolverFailure]:
+        self.received.append((problem, time_limit))
+        return self._outcome
+
+
+RYZEN_SPLIT = PlanSolution(
+    (
+        Allocation(1, OfferId("kabum-ryzen-5-7600"), PaymentMethod.CARD, Quantity(2)),
+        Allocation(1, OfferId("pichau-ryzen-5-7600"), PaymentMethod.CARD, Quantity(1)),
+    ),
+    proven_optimal=True,
+)
+RYZEN_SPLIT_SOLVED: Result[PlanSolution, SolverFailure] = Ok(RYZEN_SPLIT)
+
+
+class RecordingShoppingListRepository(InMemoryShoppingListRepository):
+    def __init__(self) -> None:
+        super().__init__()
+        self.added: list[ShoppingList] = []
+
+    def add(self, shopping_list: ShoppingList) -> None:
+        super().add(shopping_list)
+        self.added.append(shopping_list)
+
+
+class HandlerFixture:
+    def __init__(
+        self,
+        solver_outcome: Result[PlanSolution, SolverFailure] = RYZEN_SPLIT_SOLVED,
+        offers: tuple[Offer, ...] = RYZEN_OFFERS,
+        shipping_rules: tuple[ShippingRule, ...] = FREE_SHIPPING,
+    ) -> None:
+        self.shopping_lists = RecordingShoppingListRepository()
+        self.buy_plans = InMemoryBuyPlanRepository()
+        self.solver = StubPlanSolver(solver_outcome)
+        self.handler = CreateBuyPlanHandler(
+            self.shopping_lists,
+            self.buy_plans,
+            InMemoryOfferCatalog(offers, shipping_rules),
+            self.solver,
+            FakeClock(NOW),
+        )
+
+    def nothing_persisted(self) -> bool:
+        return self.shopping_lists.added == [] and self.buy_plans.list_all() == ()
+
+
+def test_creates_and_saves_the_list_and_the_plan() -> None:
+    fixture = HandlerFixture()
+
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,), mode="quote"))
+
+    assert isinstance(result, Ok)
+    created: BuyPlanCreated = result.value
+    assert created.pay_now == Money.of("3177.00")
+    shopping_list = fixture.shopping_lists.get(ShoppingListId(created.shopping_list_id))
+    assert shopping_list is not None
+    assert shopping_list.name == "Ryzen split"
+    assert shopping_list.mode is PlanningMode.QUOTE
+    assert shopping_list.created_at == NOW
+    assert shopping_list.lines[0].refs == ("ref-a",)
+    buy_plan = fixture.buy_plans.get(BuyPlanId(created.buy_plan_id))
+    assert buy_plan is not None
+    assert buy_plan.created_at == NOW
+    assert buy_plan.shopping_list_id == shopping_list.shopping_list_id
+    assert [order.order_group for order in buy_plan.source_orders] == [KABUM, PICHAU]
+
+
+def test_solves_with_the_shared_time_limit_and_only_candidate_offers() -> None:
+    fixture = HandlerFixture()
+
+    fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,)))
+
+    [(problem, time_limit)] = fixture.solver.received
+    assert time_limit == SOLVER_TIME_LIMIT
+    assert {offer.offer_id.value for offer in problem.offers} == {"kabum-ryzen-5-7600", "pichau-ryzen-5-7600"}
+
+
+def test_an_invalid_list_is_rejected_with_every_problem() -> None:
+    fixture = HandlerFixture()
+
+    result = fixture.handler.handle(CreateBuyPlan(" ", (ShoppingListLine("Ryzen", 0, ("ryzen-5-7600",)),)))
+
+    assert result == Err(
+        InvalidShoppingList(("the shopping list name is blank", "line 1: quantity must be at least 1, got 0"))
+    )
+    assert fixture.nothing_persisted()
+    assert fixture.solver.received == []
+
+
+def test_lines_without_offers_are_named() -> None:
+    fixture = HandlerFixture()
+    lines = (RYZEN_LINE, ShoppingListLine("Placa-mãe B650", 1, ("b650",)))
+
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", lines))
+
+    assert result == Err(NoOffersForLines(("Placa-mãe B650",)))
+    assert fixture.nothing_persisted()
+
+
+def test_groups_without_a_shipping_fee_are_named_by_display_name() -> None:
+    offers = (*RYZEN_OFFERS, an_offer("ml-xyz-ryzen-5-7600", "ryzen-5-7600", MERCADO_LIVRE_XYZ, "999.00"))
+    fixture = HandlerFixture(offers=offers, shipping_rules=(ShippingRule(KABUM, Money.zero()),))
+
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,)))
+
+    assert result == Err(MissingShippingFees(("Mercado Livre \u00b7 XYZ", "Pichau")))
+    assert fixture.nothing_persisted()
+
+
+@pytest.mark.parametrize(
+    ("solver_failure", "expected_error"),
+    [
+        (NoFeasiblePlan(), DemandCannotBeMet()),
+        (SolverGaveUp("Time limit reached"), PlanningFailed("Time limit reached")),
+    ],
+)
+def test_solver_failures_are_mapped_and_nothing_is_saved(
+    solver_failure: SolverFailure, expected_error: DemandCannotBeMet | PlanningFailed
+) -> None:
+    fixture = HandlerFixture(solver_outcome=Err(solver_failure))
+
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,)))
+
+    assert result == Err(expected_error)
+    assert fixture.nothing_persisted()

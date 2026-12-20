@@ -1,0 +1,70 @@
+import sqlalchemy as sa
+
+# Mirrors migration planning_0001, which is the schema authority; a test keeps both identical.
+planning_metadata = sa.MetaData()
+
+shopping_lists = sa.Table(
+    "shopping_lists",
+    planning_metadata,
+    sa.Column("id", sa.Text, primary_key=True),
+    sa.Column("name", sa.Text, nullable=False),
+    sa.Column("mode", sa.Text, nullable=False),
+    sa.Column("created_at", sa.Text, nullable=False),
+)
+
+shopping_list_lines = sa.Table(
+    "shopping_list_lines",
+    planning_metadata,
+    sa.Column(
+        "shopping_list_id",
+        sa.Text,
+        sa.ForeignKey("shopping_lists.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    sa.Column("line_number", sa.Integer, primary_key=True, autoincrement=False),
+    sa.Column("label", sa.Text, nullable=False),
+    sa.Column("quantity", sa.Integer, nullable=False),
+    sa.Column("accepted_product_ids", sa.JSON, nullable=False),
+    sa.Column("used_allowed", sa.Boolean, nullable=False),
+    sa.Column("refs", sa.JSON, nullable=False),
+)
+
+buy_plans = sa.Table(
+    "buy_plans",
+    planning_metadata,
+    sa.Column("id", sa.Text, primary_key=True),
+    sa.Column("shopping_list_id", sa.Text, sa.ForeignKey("shopping_lists.id"), nullable=False),
+    sa.Column("created_at", sa.Text, nullable=False),
+    sa.Index("ix_buy_plans_created_at", "created_at"),
+)
+
+source_orders = sa.Table(
+    "source_orders",
+    planning_metadata,
+    sa.Column("buy_plan_id", sa.Text, sa.ForeignKey("buy_plans.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("order_number", sa.Integer, primary_key=True, autoincrement=False),
+    sa.Column("source", sa.Text, nullable=False),
+    sa.Column("seller", sa.Text, nullable=True),
+    sa.Column("shipping", sa.Text, nullable=False),
+)
+
+planned_items = sa.Table(
+    "planned_items",
+    planning_metadata,
+    sa.Column("buy_plan_id", sa.Text, primary_key=True),
+    sa.Column("order_number", sa.Integer, primary_key=True, autoincrement=False),
+    sa.Column("item_number", sa.Integer, primary_key=True, autoincrement=False),
+    sa.Column("line_number", sa.Integer, nullable=False),
+    sa.Column("line_label", sa.Text, nullable=False),
+    sa.Column("product_id", sa.Text, nullable=False),
+    sa.Column("offer_id", sa.Text, nullable=False),
+    sa.Column("payment_method", sa.Text, nullable=False),
+    sa.Column("quantity", sa.Integer, nullable=False),
+    sa.Column("unit_price", sa.Text, nullable=False),
+    sa.Column("refs", sa.JSON, nullable=False),
+    sa.ForeignKeyConstraint(
+        ["buy_plan_id", "order_number"],
+        ["source_orders.buy_plan_id", "source_orders.order_number"],
+        ondelete="CASCADE",
+    ),
+)
