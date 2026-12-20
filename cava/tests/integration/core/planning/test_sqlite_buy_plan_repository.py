@@ -71,7 +71,7 @@ def a_buy_plan(shopping_list_id: ShoppingListId, created_at: datetime = NOW) -> 
                 order_group=KABUM,
                 items=(
                     an_item(1, "kabum-ryzen-5-7600", "ryzen-5-7600", PaymentMethod.CARD, 2, "1049.00"),
-                    an_item(2, "kabum-asus-b650", "asus-b650", PaymentMethod.PIX, 1, "899.90"),
+                    an_item(2, "kabum-asus-b650", "asus-b650", PaymentMethod.CARD, 1, "899.90"),
                 ),
                 shipping=Money.of("0.00"),
             ),
@@ -99,8 +99,21 @@ def test_a_saved_buy_plan_is_read_back_unchanged(engine: Engine, saved_shopping_
         "kabum-ryzen-5-7600",
         "kabum-asus-b650",
     ]
-    assert loaded.source_orders[0].items[1].payment_method is PaymentMethod.PIX
+    assert loaded.source_orders[1].payment_method is PaymentMethod.PIX
     assert loaded.source_orders[0].items[0].refs == ("quote-17",)
+
+
+def test_each_loaded_order_is_paid_with_the_method_of_its_items(
+    engine: Engine, saved_shopping_list: ShoppingList
+) -> None:
+    repository = SqliteBuyPlanRepository(engine)
+    buy_plan = a_buy_plan(saved_shopping_list.shopping_list_id)
+
+    repository.add(buy_plan)
+    loaded = repository.get(buy_plan.buy_plan_id)
+
+    assert loaded is not None
+    assert [order.payment_method for order in loaded.source_orders] == [PaymentMethod.CARD, PaymentMethod.PIX]
 
 
 def test_money_comes_back_exact(engine: Engine, saved_shopping_list: ShoppingList) -> None:

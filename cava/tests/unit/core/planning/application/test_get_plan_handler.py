@@ -84,6 +84,7 @@ def test_the_view_carries_orders_items_and_totals(saved_plan: tuple[GetPlanHandl
     assert view.pay_now == Money.of("627.50")
     kabum, mercado_livre = view.source_orders
     assert (kabum.source, kabum.seller, kabum.display_name) == ("Kabum", None, "Kabum")
+    assert kabum.payment_method == "pix"
     assert (kabum.subtotal, kabum.shipping, kabum.total) == (Money.of("560.00"), Money.of("25.00"), Money.of("585.00"))
     assert kabum.items == (
         PlannedItemView(
@@ -101,6 +102,7 @@ def test_the_view_carries_orders_items_and_totals(saved_plan: tuple[GetPlanHandl
     assert (mercado_livre.source, mercado_livre.seller) == ("Mercado Livre", "XYZ")
     assert mercado_livre.display_name == "Mercado Livre \u00b7 XYZ"
     assert mercado_livre.total == Money.of("42.50")
+    assert mercado_livre.payment_method == "card"
     assert mercado_livre.items[0].payment_method == "card"
     assert mercado_livre.items[0].refs == ()
 

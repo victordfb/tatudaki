@@ -1,7 +1,7 @@
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
-from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
+from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.shopping_list import Line
 from cava.core.planning.domain.values import OrderGroup, PaymentMethod, Quantity
 from cava.core.shared_kernel.money import Money
@@ -31,7 +31,10 @@ type PlanProblemRejected = LinesWithoutOffers | MissingShippingRules
 
 @dataclass(frozen=True, slots=True)
 class PlanProblem:
-    """The lines to cover, the offers that can cover them (valid pairs, §8) and the shipping of their groups."""
+    """The lines to cover, the offers that can cover them (valid pairs, §8) and the shipping of their groups.
+
+    Offers carry their resolved prices: source PIX rules are already applied (BR-DSC-10).
+    """
 
     lines: tuple[Line, ...]
     offers: tuple[Offer, ...]
@@ -39,9 +42,23 @@ class PlanProblem:
 
     @classmethod
     def build(
-        cls, lines: Sequence[Line], offers: Iterable[Offer], shipping_rules: Iterable[ShippingRule]
+        cls,
+        lines: Sequence[Line],
+        offers: Iterable[Offer],
+        shipping_rules: Iterable[ShippingRule],
+        pix_rules: Iterable[PixDiscountRule] = (),
     ) -> Result[PlanProblem, PlanProblemRejected]:
-        all_offers = tuple(offers)
+        rules_by_source: dict[str, PixDiscountRule] = {}
+        for pix_rule in pix_rules:
+            if pix_rule.source in rules_by_source:
+                raise ValueError(f"two PIX rules for {pix_rule.source}")
+            rules_by_source[pix_rule.source] = pix_rule
+        all_offers = tuple(
+            offer.with_pix_rule(rules_by_source[offer.order_group.source])
+            if offer.order_group.source in rules_by_source
+            else offer
+            for offer in offers
+        )
         candidates_by_line = {line.line_number: _candidates(line, all_offers) for line in lines}
         lines_without_offers = tuple(line.label for line in lines if not candidates_by_line[line.line_number])
         if lines_without_offers:

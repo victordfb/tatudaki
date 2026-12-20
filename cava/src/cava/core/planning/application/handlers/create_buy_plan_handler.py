@@ -55,7 +55,8 @@ class CreateBuyPlanHandler:
 
         offers = self._offer_catalog.offers_for(shopping_list.product_ids())
         shipping_rules = self._offer_catalog.shipping_rules_for(frozenset(offer.order_group for offer in offers))
-        match PlanProblem.build(shopping_list.lines, offers, shipping_rules):
+        pix_rules = self._offer_catalog.pix_rules_for(frozenset(offer.order_group.source for offer in offers))
+        match PlanProblem.build(shopping_list.lines, offers, shipping_rules, pix_rules=pix_rules):
             case Err(LinesWithoutOffers(line_labels)):
                 return Err(NoOffersForLines(line_labels))
             case Err(MissingShippingRules(order_groups)):

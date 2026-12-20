@@ -42,6 +42,7 @@ def _to_source_order_view(order: SourceOrder) -> SourceOrderView:
         source=order.order_group.source,
         seller=order.order_group.seller,
         display_name=order.order_group.display_name,
+        payment_method=order.payment_method.value,
         items=tuple(_to_planned_item_view(item) for item in order.items),
         subtotal=order.subtotal,
         shipping=order.shipping,

@@ -1,7 +1,7 @@
 from collections.abc import Iterable
 
 from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId
-from cava.core.planning.domain.offer import Offer, ShippingRule
+from cava.core.planning.domain.offer import Offer, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.shopping_list import ShoppingList, ShoppingListId
 from cava.core.planning.domain.values import OrderGroup, ProductId
 
@@ -9,15 +9,24 @@ from cava.core.planning.domain.values import OrderGroup, ProductId
 class InMemoryOfferCatalog:
     """Offer catalog held in memory: the JSON fixture's real catalog until collected data arrives (M2-7)."""
 
-    def __init__(self, offers: Iterable[Offer], shipping_rules: Iterable[ShippingRule]) -> None:
+    def __init__(
+        self,
+        offers: Iterable[Offer],
+        shipping_rules: Iterable[ShippingRule],
+        pix_rules: Iterable[PixDiscountRule] = (),
+    ) -> None:
         self._offers = tuple(offers)
         self._shipping_rules = tuple(shipping_rules)
+        self._pix_rules = tuple(pix_rules)
 
     def offers_for(self, product_ids: frozenset[ProductId]) -> tuple[Offer, ...]:
         return tuple(offer for offer in self._offers if offer.product_id in product_ids)
 
     def shipping_rules_for(self, order_groups: frozenset[OrderGroup]) -> tuple[ShippingRule, ...]:
         return tuple(rule for rule in self._shipping_rules if rule.order_group in order_groups)
+
+    def pix_rules_for(self, sources: frozenset[str]) -> tuple[PixDiscountRule, ...]:
+        return tuple(rule for rule in self._pix_rules if rule.source in sources)
 
 
 class InMemoryShoppingListRepository:

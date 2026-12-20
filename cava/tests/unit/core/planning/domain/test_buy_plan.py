@@ -117,7 +117,7 @@ def test_two_lines_at_one_group_make_one_order_charging_shipping_once() -> None:
     assert plan.pay_now == Money.of("335.00")
 
 
-def test_orders_are_sorted_by_group_and_items_by_line_offer_and_method() -> None:
+def test_orders_are_sorted_by_group_and_items_by_line_and_offer() -> None:
     shopping_list = a_shopping_list(
         LineDraft("SSD", 4, ("ssd",), False, ()), LineDraft("Cabo", 1, ("cabo",), False, ())
     )
@@ -137,8 +137,7 @@ def test_orders_are_sorted_by_group_and_items_by_line_offer_and_method() -> None
         problem,
         allocate(2, "b-ml-cabo", 1),
         allocate(1, "ml-xyz-ssd", 1),
-        allocate(1, "ml-ssd", 1, PIX),
-        allocate(1, "ml-ssd", 1, CARD),
+        allocate(1, "ml-ssd", 2),
         allocate(1, "a-ml-ssd", 1),
     )
 
@@ -146,11 +145,10 @@ def test_orders_are_sorted_by_group_and_items_by_line_offer_and_method() -> None
     assert [(item.line_number, item.offer_id.value, item.payment_method) for item in plan.source_orders[0].items] == [
         (1, "a-ml-ssd", CARD),
         (1, "ml-ssd", CARD),
-        (1, "ml-ssd", PIX),
         (2, "b-ml-cabo", CARD),
     ]
     assert plan.source_orders[1].shipping == Money.of("7.00")
-    assert plan.pay_now == Money.of("55.50")
+    assert plan.pay_now == Money.of("56.00")
 
 
 def test_unknown_line_is_rejected(ryzen_split: tuple[ShoppingList, PlanProblem]) -> None:
@@ -195,3 +193,34 @@ def test_source_order_needs_items() -> None:
 
 def test_buy_plan_ids_are_uuid7() -> None:
     assert BuyPlanId.new().value.version == 7
+
+
+def test_a_solution_paying_one_order_with_two_methods_is_rejected() -> None:
+    shopping_list = a_shopping_list(
+        LineDraft("SSD 1TB", 1, ("ssd-1tb",), False, ()), LineDraft("Cabo SATA", 1, ("cabo-sata",), False, ())
+    )
+    offers = [
+        an_offer("kabum-ssd-1tb", "ssd-1tb", KABUM, {CARD: "280.00", PIX: "260.00"}),
+        an_offer("kabum-cabo-sata", "cabo-sata", KABUM, {CARD: "30.00"}),
+    ]
+    problem = a_problem(shopping_list, offers, [ShippingRule(KABUM, Money.zero())])
+
+    with pytest.raises(ValueError, match="BR-BP-7"):
+        plan_of(shopping_list, problem, allocate(1, "kabum-ssd-1tb", 1, PIX), allocate(2, "kabum-cabo-sata", 1))
+
+
+def a_planned_item(offer_id: str, method: PaymentMethod) -> PlannedItem:
+    return PlannedItem(1, "SSD", ProductId("ssd"), OfferId(offer_id), method, Quantity(1), Money.of("10.00"), ())
+
+
+def test_source_order_cannot_mix_payment_methods() -> None:
+    items = (a_planned_item("kabum-ssd", CARD), a_planned_item("kabum-ssd-pro", PIX))
+
+    with pytest.raises(ValueError, match=r"mixes payment methods \['card', 'pix'\] \(BR-BP-7\)"):
+        SourceOrder(KABUM, items, Money.zero())
+
+
+def test_source_order_payment_method_is_the_one_its_items_share() -> None:
+    items = (a_planned_item("kabum-ssd", PIX), a_planned_item("kabum-ssd-pro", PIX))
+
+    assert SourceOrder(KABUM, items, Money.zero()).payment_method is PIX
