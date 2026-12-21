@@ -28,12 +28,15 @@ scenarios(
     "coupons.feature",
     "free_shipping.feature",
     "free_shipping_coupons.feature",
+    "cashback.feature",
 )
 
 type FixtureDocument = dict[str, Any]
 
 CODE = r"(?P<code>[A-Z0-9]+)"
 AMOUNT = r"[\d,.]+"
+
+DEFAULT_PORTAL = "Méliuz"
 
 PLANNING_INSTANT = datetime(2026, 12, 20, 14, 0, tzinfo=BUSINESS_TIME_ZONE)
 OFFERS_SEEN_AT = "2026-12-20T10:00:00-03:00"
@@ -175,6 +178,19 @@ def order_with_pix_subtotal(fixture_document: FixtureDocument, source: str, amou
     product = _add_line(fixture_document, f"Pedido {source}", 1)
     _add_order_group(fixture_document, source, "0.00")
     _add_offer(fixture_document, source, product, amount, unit_prices={"pix": amount})
+
+
+@given(
+    parsers.re(
+        rf"a (?P<source>\w+) order subtotal R\$ (?P<amount>{AMOUNT}) PIX, "
+        rf"coupon R\$ (?P<coupon>{AMOUNT}), free shipping"
+    )
+)
+def order_with_pix_subtotal_and_coupon(
+    fixture_document: FixtureDocument, source: str, amount: str, coupon: str
+) -> None:
+    order_with_pix_subtotal(fixture_document, source, amount)
+    _add_coupon(fixture_document, "CUPOM100", {"amount": _fixture_money(coupon)})
 
 
 @given(
@@ -341,6 +357,30 @@ def fixed_coupon_with_verification(
     _add_coupon(fixture_document, code, {"amount": _fixture_money(amount)}, verification=verification)
 
 
+@given(parsers.re(rf"(?P<verification>verified|unverified) {CODE} worth R\$ (?P<amount>{AMOUNT}) from a promo page"))
+def fixed_coupon_from_a_promo_page(
+    fixture_document: FixtureDocument, verification: str, code: str, amount: str
+) -> None:
+    _add_coupon(fixture_document, code, {"amount": _fixture_money(amount)}, verification=verification)
+
+
+@given(
+    parsers.re(
+        rf"(?P<verification>verified|unverified) {CODE} worth R\$ (?P<amount>{AMOUNT}) from the (?P<provider>.+) portal"
+    )
+)
+def fixed_coupon_from_a_cashback_portal(
+    fixture_document: FixtureDocument, verification: str, code: str, amount: str, provider: str
+) -> None:
+    _add_coupon(
+        fixture_document,
+        code,
+        {"amount": _fixture_money(amount)},
+        verification=verification,
+        cashback_provider=provider,
+    )
+
+
 @given(parsers.re(rf"verified {CODE} worth R\$ (?P<amount>{AMOUNT}) limited to an unknown category"))
 def verified_fixed_coupon_with_unknown_eligibility(fixture_document: FixtureDocument, code: str, amount: str) -> None:
     _add_coupon(fixture_document, code, {"amount": _fixture_money(amount)}, eligibility_known=False)
@@ -350,6 +390,43 @@ def verified_fixed_coupon_with_unknown_eligibility(fixture_document: FixtureDocu
 def coupon_marked_failed(fixture_document: FixtureDocument, code: str) -> None:
     [coupon] = [coupon for coupon in fixture_document.get("coupons", []) if coupon["code"] == code]
     coupon["verification"] = "failed"
+
+
+@given(
+    parsers.re(
+        rf"(?P<source>\w+) cashback (?P<percent>[\d.]+)% cap R\$ (?P<cap>{AMOUNT}) min R\$ (?P<minimum>{AMOUNT})"
+    )
+)
+def portal_cashback_with_cap_and_minimum(
+    fixture_document: FixtureDocument, source: str, percent: str, cap: str, minimum: str
+) -> None:
+    _add_cashback_rule(fixture_document, source, DEFAULT_PORTAL, "portal", percent, cap=cap, minimum=minimum)
+
+
+@given(parsers.re(r'(?P<source>[\w ]+?) portal "(?P<provider>[^"]+)" cashback (?P<percent>[\d.]+)%'))
+def portal_cashback(fixture_document: FixtureDocument, source: str, provider: str, percent: str) -> None:
+    _add_cashback_rule(fixture_document, source, provider, "portal", percent)
+
+
+@given(parsers.re(r"(?P<source>[\w ]+?) own cashback program (?P<percent>[\d.]+)%"))
+def own_cashback_program(fixture_document: FixtureDocument, source: str, percent: str) -> None:
+    _add_cashback_rule(fixture_document, source, source, "source_program", percent)
+
+
+@given(parsers.re(r"the (?P<source>[\w ]+?) cashback provider is disabled"))
+def cashback_provider_disabled(fixture_document: FixtureDocument, source: str) -> None:
+    providers = [rule["provider"] for rule in fixture_document.get("cashback_rules", []) if rule["source"] == source]
+    assert providers, f"no {source} cashback rule in the fixture"
+    fixture_document.setdefault("cashback_providers", []).extend(
+        {"provider": provider, "enabled": False} for provider in providers
+    )
+
+
+@given(parsers.re(r'portal rule "void with third-party coupons"'))
+def portal_rule_voided_by_outside_coupons(fixture_document: FixtureDocument) -> None:
+    rule = fixture_document["cashback_rules"][-1]
+    assert rule["kind"] == "portal"
+    rule["void_with_outside_coupons"] = True
 
 
 @when("fixture.json is planned with CreateBuyPlan", target_fixture="planned")
@@ -538,6 +615,55 @@ def optimistic_plan_total(planned: PlannedFixture, total: str) -> None:
     assert planned.view.optimistic_pay_now == _money(total)
 
 
+@then(
+    parsers.re(
+        rf"pay now R\$ (?P<pay_now>{AMOUNT}), cashback R\$ (?P<cashback>{AMOUNT}), "
+        rf"real total R\$ (?P<real_total>{AMOUNT})"
+    )
+)
+def pay_now_cashback_and_real_total(planned: PlannedFixture, pay_now: str, cashback: str, real_total: str) -> None:
+    view = planned.view
+    assert (view.pay_now, view.cashback, view.real_total) == (_money(pay_now), _money(cashback), _money(real_total))
+    assert all(order.real_total == order.total - order.cashback for order in view.source_orders)
+
+
+@then(parsers.re(rf"cashback R\$ (?P<cashback>{AMOUNT}) and real total R\$ (?P<real_total>{AMOUNT})"))
+def cashback_and_real_total(planned: PlannedFixture, cashback: str, real_total: str) -> None:
+    view = planned.view
+    assert (view.cashback, view.real_total) == (_money(cashback), _money(real_total))
+    assert view.real_total == view.pay_now - view.cashback
+
+
+@then(parsers.re(rf"that order's cashback is R\$ (?P<cashback>{AMOUNT})"))
+def single_order_cashback(planned: PlannedFixture, cashback: str) -> None:
+    [order] = planned.view.source_orders
+    assert order.cashback == _money(cashback)
+    if order.cashback.is_zero():
+        assert order.earned_cashback == ()
+
+
+@then(parsers.re(rf"the (?P<source>[\w ]+?) order earns R\$ (?P<amount>{AMOUNT}) from (?P<provider>[^ ]+)"))
+def order_earns_cashback_from_one_provider(planned: PlannedFixture, source: str, amount: str, provider: str) -> None:
+    [order] = [order for order in planned.view.source_orders if order.source == source]
+    assert [(earned.provider, earned.amount) for earned in order.earned_cashback] == [(provider, _money(amount))]
+
+
+@then(
+    parsers.re(
+        rf"the (?P<source>[\w ]+?) order earns R\$ (?P<first>{AMOUNT}) from (?P<first_provider>\S+) "
+        rf"and R\$ (?P<second>{AMOUNT}) from (?P<second_provider>\S+)"
+    )
+)
+def order_earns_cashback_from_two_providers(
+    planned: PlannedFixture, source: str, first: str, first_provider: str, second: str, second_provider: str
+) -> None:
+    [order] = [order for order in planned.view.source_orders if order.source == source]
+    assert [(earned.provider, earned.amount) for earned in order.earned_cashback] == [
+        (first_provider, _money(first)),
+        (second_provider, _money(second)),
+    ]
+
+
 @then("the ListPlans query returns it with its total and creation time")
 def list_plans_returns_the_plan(planned: PlannedFixture) -> None:
     # A fresh engine and mediator prove the plan was read back from the database file, not from memory.
@@ -676,6 +802,7 @@ def _add_coupon(
     eligible_products: list[str] | None = None,
     verification: str = "verified",
     eligibility_known: bool | None = None,
+    cashback_provider: str | None = None,
 ) -> None:
     """The coupon belongs to the source of the last added offer."""
     coupon: FixtureDocument = {
@@ -690,9 +817,28 @@ def _add_coupon(
         "expires_at": expires_at,
         "eligible_products": eligible_products,
         "eligibility_known": eligibility_known,
+        "cashback_provider": cashback_provider,
     }
     coupon |= {key: value for key, value in optional_terms.items() if value is not None}
     fixture_document.setdefault("coupons", []).append(coupon)
+
+
+def _add_cashback_rule(
+    fixture_document: FixtureDocument,
+    source: str,
+    provider: str,
+    kind: str,
+    percent: str,
+    *,
+    cap: str | None = None,
+    minimum: str | None = None,
+) -> None:
+    rule: FixtureDocument = {"source": source, "provider": provider, "kind": kind, "percent": percent}
+    if cap is not None:
+        rule["cap"] = _fixture_money(cap)
+    if minimum is not None:
+        rule["minimum"] = _fixture_money(minimum)
+    fixture_document.setdefault("cashback_rules", []).append(rule)
 
 
 def _applied_coupons(view: BuyPlanView) -> list[AppliedCouponView]:
