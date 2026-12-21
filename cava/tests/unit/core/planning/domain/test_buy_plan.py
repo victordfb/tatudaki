@@ -11,6 +11,7 @@ from cava.core.planning.domain.buy_plan import (
     PlannedItem,
     SourceOrder,
 )
+from cava.core.planning.domain.cashback import CashbackKind, CashbackRule, EarnedCashback
 from cava.core.planning.domain.coupon import (
     AmountOff,
     Coupon,
@@ -263,6 +264,7 @@ def a_coupon(
     minimum_base: CouponMinimumBase = CouponMinimumBase.ELIGIBLE_ITEMS,
     verification: CouponVerification = CouponVerification.VERIFIED,
     eligibility_known: bool = True,
+    cashback_provider: str | None = None,
 ) -> Coupon:
     return Coupon(
         CouponCode(code),
@@ -274,6 +276,7 @@ def a_coupon(
         multi_use=multi_use,
         verification=verification,
         eligibility_known=eligibility_known,
+        cashback_provider=cashback_provider,
     )
 
 
@@ -293,6 +296,7 @@ def a_coupon_problem(
     shipping: str = "0.00",
     price_bases: list[CouponPriceBaseRule] | None = None,
     shipping_rules: list[ShippingRule] | None = None,
+    cashback_rules: list[CashbackRule] | None = None,
 ) -> PlanProblem:
     groups = {offer.order_group for offer in offers}
     result = PlanProblem.build(
@@ -301,6 +305,7 @@ def a_coupon_problem(
         shipping_rules or [ShippingRule(group, Money.of(shipping)) for group in groups],
         coupons=coupons,
         coupon_price_bases=price_bases or [],
+        cashback_rules=cashback_rules or [],
         planned_at=NOW,
     )
     assert isinstance(result, Ok)
@@ -860,8 +865,10 @@ def test_the_optimistic_coupons_cannot_apply_one_code_twice() -> None:
         SourceOrder(KABUM, PIX_ITEM, Money.zero(), optimistic_outcome=outcome)
 
 
-def test_the_optimistic_total_cannot_exceed_the_total() -> None:
-    with pytest.raises(ValueError, match="the optimistic total of the order at Kabum exceeds its total \\(BR-BP-13\\)"):
+def test_the_optimistic_real_total_cannot_exceed_the_real_total() -> None:
+    with pytest.raises(
+        ValueError, match="the optimistic real total of the order at Kabum exceeds its real total \\(BR-BP-13\\)"
+    ):
         SourceOrder(
             KABUM, PIX_ITEM, Money.zero(), (applied("TATU10", "4.00"),), optimistic_outcome=CouponOutcome(Money.zero())
         )
@@ -887,3 +894,239 @@ def test_an_optimistic_outcome_equal_to_the_primary_figures_is_normalized_away()
     assert order == SourceOrder(KABUM, PIX_ITEM, Money.of("5.00"), coupons)
     assert order.optimistic == CouponOutcome(Money.of("5.00"), coupons)
     assert order.optimistic_total == order.total == Money.of("11.00")
+
+
+def meliuz(
+    source: str = "Kabum",
+    percent: str = "3",
+    *,
+    cap: str | None = "50.00",
+    minimum: str | None = "500.00",
+    void_with_outside_coupons: bool = False,
+) -> CashbackRule:
+    return CashbackRule(
+        source,
+        "Méliuz",
+        CashbackKind.PORTAL,
+        Decimal(percent),
+        cap=None if cap is None else Money.of(cap),
+        minimum=None if minimum is None else Money.of(minimum),
+        void_with_outside_coupons=void_with_outside_coupons,
+    )
+
+
+def earned(amount: str, provider: str = "Méliuz", kind: CashbackKind = CashbackKind.PORTAL) -> EarnedCashback:
+    return EarnedCashback(provider, kind, Money.of(amount))
+
+
+KABUM_SSD_PIX = [allocate(1, "kabum-ssd-1tb", 1, PIX)]
+
+
+def test_cashback_is_capped_and_lowers_the_real_total_not_pay_now(kabum_ssd_order: ShoppingList) -> None:
+    cupom100 = a_coupon("CUPOM100", amount_off("100.00"))
+    problem = a_coupon_problem(kabum_ssd_order, [kabum_ssd_at("2000.00")], [cupom100], cashback_rules=[meliuz()])
+
+    plan = plan_with_coupons(kabum_ssd_order, problem, KABUM_SSD_PIX, [(KABUM, "CUPOM100")])
+
+    order = plan.source_orders[0]
+    assert order.earned_cashback == (earned("50.00"),)
+    assert order.cashback == Money.of("50.00")
+    assert order.real_total == Money.of("1850.00")
+    assert (plan.pay_now, plan.cashback, plan.real_total) == (
+        Money.of("1900.00"),
+        Money.of("50.00"),
+        Money.of("1850.00"),
+    )
+
+
+def test_shipping_is_not_part_of_the_cashback_base(terabyte_ssd_order: ShoppingList) -> None:
+    rule = meliuz("Terabyte", cap=None)
+    problem = a_coupon_problem(
+        terabyte_ssd_order, [terabyte_ssd_at("1600.00")], [], shipping_rules=[TERABYTE_FEE_45], cashback_rules=[rule]
+    )
+
+    plan = plan_with_coupons(terabyte_ssd_order, problem, TERABYTE_SSD, [])
+
+    order = plan.source_orders[0]
+    assert order.total == Money.of("1645.00")
+    assert order.earned_cashback == (earned("48.00"),)
+    assert plan.real_total == Money.of("1597.00")
+
+
+def test_a_free_shipping_coupon_from_outside_that_waives_a_fee_voids_a_void_rule(
+    terabyte_ssd_order: ShoppingList,
+) -> None:
+    rule = meliuz("Terabyte", cap=None, void_with_outside_coupons=True)
+    problem = a_coupon_problem(
+        terabyte_ssd_order,
+        [terabyte_ssd_at("1600.00")],
+        [fretegratis()],
+        shipping_rules=[TERABYTE_FEE_45],
+        cashback_rules=[rule],
+    )
+
+    plan = plan_with_coupons(terabyte_ssd_order, problem, TERABYTE_SSD, [(TERABYTE, "FRETEGRATIS")])
+
+    assert plan.source_orders[0].free_shipping_coupon == CouponCode("FRETEGRATIS")
+    assert plan.source_orders[0].earned_cashback == ()
+    assert plan.real_total == plan.pay_now == Money.of("1600.00")
+
+
+def test_a_free_shipping_coupon_that_waives_nothing_does_not_void(terabyte_ssd_order: ShoppingList) -> None:
+    rule = meliuz("Terabyte", cap=None, void_with_outside_coupons=True)
+    free_from_1000 = ShippingRule(TERABYTE, Money.of("45.00"), Money.of("1000.00"))
+    problem = a_coupon_problem(
+        terabyte_ssd_order,
+        [terabyte_ssd_at("1600.00")],
+        [fretegratis()],
+        shipping_rules=[free_from_1000],
+        cashback_rules=[rule],
+    )
+
+    plan = plan_with_coupons(terabyte_ssd_order, problem, TERABYTE_SSD, [(TERABYTE, "FRETEGRATIS")])
+
+    assert plan.source_orders[0].free_shipping_coupon is None
+    assert plan.source_orders[0].earned_cashback == (earned("48.00"),)
+
+
+def test_the_optimistic_outcome_earns_its_own_cashback(kabum_ssd_order: ShoppingList) -> None:
+    tatu100 = a_coupon("TATU100", amount_off("100.00"), verification=CouponVerification.UNVERIFIED)
+    problem = a_coupon_problem(kabum_ssd_order, [kabum_ssd_at("2000.00")], [tatu100], cashback_rules=[meliuz(cap=None)])
+
+    plan = plan_with_coupons(kabum_ssd_order, problem, KABUM_SSD_PIX, [], [(KABUM, "TATU100")])
+
+    order = plan.source_orders[0]
+    assert order.earned_cashback == (earned("60.00"),)
+    assert order.optimistic.earned_cashback == (earned("57.00"),)
+    assert order.optimistic_real_total == Money.of("1843.00")
+    assert (plan.optimistic_pay_now, plan.optimistic_cashback, plan.optimistic_real_total) == (
+        Money.of("1900.00"),
+        Money.of("57.00"),
+        Money.of("1843.00"),
+    )
+
+
+def test_an_optimistic_coupon_voiding_more_cashback_than_it_saves_falls_back_to_the_primary_figures(
+    kabum_ssd_order: ShoppingList,
+) -> None:
+    tatu30 = a_coupon("TATU30", amount_off("30.00"), verification=CouponVerification.UNVERIFIED)
+    rule = meliuz(void_with_outside_coupons=True)
+    problem = a_coupon_problem(kabum_ssd_order, [kabum_ssd_at("2000.00")], [tatu30], cashback_rules=[rule])
+
+    plan = plan_with_coupons(kabum_ssd_order, problem, KABUM_SSD_PIX, [], [(KABUM, "TATU30")])
+
+    order = plan.source_orders[0]
+    assert order.optimistic_outcome is None
+    assert plan.optimistic_pay_now == plan.pay_now == Money.of("2000.00")
+    assert plan.optimistic_real_total == plan.real_total == Money.of("1950.00")
+
+
+def test_an_optimistic_pay_now_above_pay_now_is_kept_when_its_real_total_is_lower(
+    kabum_ssd_order: ShoppingList,
+) -> None:
+    tatu30 = a_coupon("TATU30", amount_off("30.00"), stackable=False)
+    meliuz20 = a_coupon(
+        "MELIUZ20",
+        amount_off("20.00"),
+        stackable=False,
+        verification=CouponVerification.UNVERIFIED,
+        cashback_provider="Méliuz",
+    )
+    rule = meliuz(void_with_outside_coupons=True)
+    problem = a_coupon_problem(kabum_ssd_order, [kabum_ssd_at("2000.00")], [tatu30, meliuz20], cashback_rules=[rule])
+
+    plan = plan_with_coupons(kabum_ssd_order, problem, KABUM_SSD_PIX, [(KABUM, "TATU30")], [(KABUM, "MELIUZ20")])
+
+    order = plan.source_orders[0]
+    assert order.optimistic_outcome is not None
+    assert (plan.pay_now, plan.cashback, plan.real_total) == (Money.of("1970.00"), Money.zero(), Money.of("1970.00"))
+    assert (plan.optimistic_pay_now, plan.optimistic_cashback, plan.optimistic_real_total) == (
+        Money.of("1980.00"),
+        Money.of("50.00"),
+        Money.of("1930.00"),
+    )
+
+
+def test_the_plan_sums_the_cashback_of_its_orders() -> None:
+    shopping_list, _ = kabum_and_pichau_with_coupons()
+    offers = [
+        an_offer("kabum-ssd-1tb", "ssd-1tb", KABUM, {PIX: "2000.00"}),
+        an_offer("pichau-cabo-sata", "cabo-sata", PICHAU, {PIX: "1200.00"}),
+    ]
+    rules = [meliuz(), meliuz("Pichau", "2", cap=None)]
+    problem = a_coupon_problem(shopping_list, offers, [], cashback_rules=rules)
+
+    plan = plan_with_coupons(shopping_list, problem, KABUM_AND_PICHAU, [])
+
+    assert [order.cashback for order in plan.source_orders] == [Money.of("50.00"), Money.of("24.00")]
+    assert plan.cashback == plan.optimistic_cashback == Money.of("74.00")
+    assert plan.real_total == plan.optimistic_real_total == Money.of("3126.00")
+
+
+@pytest.mark.parametrize(
+    ("earned_cashback", "message"),
+    [
+        ((earned("1.00"), earned("2.00")), "the order at Kabum earns cashback from Méliuz twice"),
+        (
+            (earned("1.00"), earned("2.00", "Cuponomia")),
+            "the order at Kabum earns cashback from portals \\['Cuponomia', 'Méliuz'\\]; one order uses one portal",
+        ),
+        (
+            (
+                earned("1.00", "Kabum", CashbackKind.SOURCE_PROGRAM),
+                earned("1.00", "Kabum Club", CashbackKind.SOURCE_PROGRAM),
+            ),
+            "the order at Kabum earns cashback from own programs",
+        ),
+        (
+            (earned("6.01"),),
+            "the order at Kabum cashback from Méliuz exceeds what its items cost after coupons \\(BR-DSC-11\\)",
+        ),
+    ],
+)
+def test_source_order_cashback_invariants(earned_cashback: tuple[EarnedCashback, ...], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        SourceOrder(KABUM, PIX_ITEM, Money.zero(), (applied("TATU10", "4.00"),), earned_cashback=earned_cashback)
+
+
+def test_the_optimistic_cashback_is_checked_against_the_optimistic_discount() -> None:
+    outcome = CouponOutcome(Money.zero(), (applied("TATU10", "4.00"),), earned_cashback=(earned("6.01"),))
+
+    with pytest.raises(ValueError, match="the optimistic outcome of the order at Kabum cashback from Méliuz exceeds"):
+        SourceOrder(KABUM, PIX_ITEM, Money.zero(), optimistic_outcome=outcome)
+
+
+def test_the_optimistic_real_total_counts_the_cashback() -> None:
+    with pytest.raises(ValueError, match="optimistic real total"):
+        SourceOrder(
+            KABUM,
+            PIX_ITEM,
+            Money.zero(),
+            earned_cashback=(earned("5.00"),),
+            optimistic_outcome=CouponOutcome(Money.zero()),
+        )
+
+
+def test_an_optimistic_outcome_equal_to_the_primary_figures_with_cashback_is_normalized_away() -> None:
+    cashback = (earned("3.00"),)
+
+    order = SourceOrder(
+        KABUM,
+        PIX_ITEM,
+        Money.zero(),
+        earned_cashback=cashback,
+        optimistic_outcome=CouponOutcome(Money.zero(), earned_cashback=cashback),
+    )
+
+    assert order.optimistic_outcome is None
+    assert order.optimistic.cashback == order.cashback == Money.of("3.00")
+    assert order.optimistic_real_total == order.real_total == Money.of("7.00")
+
+
+def test_an_optimistic_outcome_differing_only_in_cashback_is_kept() -> None:
+    outcome = CouponOutcome(Money.zero(), earned_cashback=(earned("4.00"),))
+
+    order = SourceOrder(KABUM, PIX_ITEM, Money.zero(), earned_cashback=(earned("3.00"),), optimistic_outcome=outcome)
+
+    assert order.optimistic_outcome == outcome
+    assert order.optimistic_real_total == Money.of("6.00")

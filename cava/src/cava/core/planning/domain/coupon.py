@@ -111,6 +111,7 @@ class Coupon:
     expires_at: datetime | None = None  # None: no known expiry
     verification: CouponVerification = CouponVerification.UNVERIFIED  # unknown: never counted in the primary total
     eligibility_known: bool = True  # False: e.g. category-limited; eligible_products is then a best guess (BR-DSC-2)
+    cashback_provider: str | None = None  # None: from a promo page, an aggregator or manual entry (BR-DSC-12)
 
     def __post_init__(self) -> None:
         if self.eligible_products is not None:
@@ -119,6 +120,8 @@ class Coupon:
             object.__setattr__(self, "eligible_products", frozenset(self.eligible_products))
         if self.expires_at is not None and (self.expires_at.tzinfo is None or self.expires_at.utcoffset() is None):
             raise ValueError(f"coupon {self.code.value} expires at a naive datetime {self.expires_at.isoformat()}")
+        if self.cashback_provider is not None and not self.cashback_provider.strip():
+            raise ValueError(f"coupon {self.code.value} has a blank cashback provider")
 
     @property
     def is_stackable(self) -> bool:

@@ -16,6 +16,7 @@ from cava.core.planning.domain.buy_plan import (
     PlannedItem,
     SourceOrder,
 )
+from cava.core.planning.domain.cashback import CashbackKind, EarnedCashback
 from cava.core.planning.domain.coupon import CouponCode
 from cava.core.planning.domain.offer import OfferId
 from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId
@@ -29,6 +30,8 @@ from cava.core.shared_kernel.result import Ok
 NOW = datetime(2026, 12, 20, 14, 0, tzinfo=BUSINESS_TIME_ZONE)
 KABUM = OrderGroup("Kabum")
 MERCADO_LIVRE_XYZ = OrderGroup("Mercado Livre", "XYZ")
+MELIUZ_CASHBACK = EarnedCashback("Méliuz", CashbackKind.PORTAL, Money.of("50.00"))
+KABUM_PROGRAM_CASHBACK = EarnedCashback("Kabum", CashbackKind.SOURCE_PROGRAM, Money.of("29.98"))
 
 
 @pytest.fixture
@@ -244,6 +247,79 @@ def test_the_optimistic_pay_now_survives_the_round_trip(engine: Engine, saved_sh
     assert loaded is not None
     assert loaded.pay_now == Money.of("4076.90")
     assert loaded.optimistic_pay_now == Money.of("3972.95")
+
+
+def a_buy_plan_with_cashback_on_both_orders(shopping_list_id: ShoppingListId) -> BuyPlan:
+    buy_plan = a_buy_plan(shopping_list_id)
+    kabum_order, mercado_livre_order = buy_plan.source_orders
+    kabum_order = replace(kabum_order, earned_cashback=(MELIUZ_CASHBACK, KABUM_PROGRAM_CASHBACK))
+    mercado_livre_order = replace(
+        mercado_livre_order,
+        optimistic_outcome=CouponOutcome(
+            shipping=Money.of("29.90"),
+            coupons=(AppliedCoupon(CouponCode("MELI50"), Money.of("50.00")),),
+            earned_cashback=(EarnedCashback("Méliuz", CashbackKind.PORTAL, Money.of("30.87")),),
+        ),
+    )
+    return replace(buy_plan, source_orders=(kabum_order, mercado_livre_order))
+
+
+def test_primary_and_optimistic_cashback_are_read_back_in_order_on_their_own_source_order(
+    engine: Engine, saved_shopping_list: ShoppingList
+) -> None:
+    repository = SqliteBuyPlanRepository(engine)
+    buy_plan = a_buy_plan_with_cashback_on_both_orders(saved_shopping_list.shopping_list_id)
+
+    repository.add(buy_plan)
+    loaded = repository.get(buy_plan.buy_plan_id)
+
+    assert loaded == buy_plan
+    assert loaded is not None
+    kabum_order, mercado_livre_order = loaded.source_orders
+    assert kabum_order.earned_cashback == (MELIUZ_CASHBACK, KABUM_PROGRAM_CASHBACK)
+    assert kabum_order.optimistic_outcome is None
+    assert mercado_livre_order.earned_cashback == ()
+    assert mercado_livre_order.optimistic_outcome is not None
+    assert mercado_livre_order.optimistic_outcome.earned_cashback == (
+        EarnedCashback("Méliuz", CashbackKind.PORTAL, Money.of("30.87")),
+    )
+    assert (loaded.cashback, loaded.real_total) == (Money.of("79.98"), Money.of("4026.82"))
+    assert (loaded.optimistic_cashback, loaded.optimistic_real_total) == (Money.of("110.85"), Money.of("3945.95"))
+
+
+def test_an_order_without_cashback_loads_none_and_its_real_total_is_its_total(
+    engine: Engine, saved_shopping_list: ShoppingList
+) -> None:
+    repository = SqliteBuyPlanRepository(engine)
+    buy_plan = a_buy_plan(saved_shopping_list.shopping_list_id)
+
+    repository.add(buy_plan)
+    loaded = repository.get(buy_plan.buy_plan_id)
+
+    assert loaded is not None
+    assert [order.earned_cashback for order in loaded.source_orders] == [(), ()]
+    assert loaded.real_total == loaded.pay_now == Money.of("4106.80")
+
+
+def test_an_optimistic_outcome_that_differs_only_in_cashback_is_read_back_unchanged(
+    engine: Engine, saved_shopping_list: ShoppingList
+) -> None:
+    repository = SqliteBuyPlanRepository(engine)
+    buy_plan = a_buy_plan(saved_shopping_list.shopping_list_id)
+    kabum_order, mercado_livre_order = buy_plan.source_orders
+    optimistic_outcome = CouponOutcome(
+        Money.of("0.00"), (), None, earned_cashback=(MELIUZ_CASHBACK, KABUM_PROGRAM_CASHBACK)
+    )
+    kabum_order = replace(kabum_order, earned_cashback=(MELIUZ_CASHBACK,), optimistic_outcome=optimistic_outcome)
+    buy_plan = replace(buy_plan, source_orders=(kabum_order, mercado_livre_order))
+
+    repository.add(buy_plan)
+    loaded = repository.get(buy_plan.buy_plan_id)
+
+    assert loaded == buy_plan
+    assert loaded is not None
+    assert loaded.source_orders[0].optimistic_outcome == optimistic_outcome
+    assert loaded.source_orders[0].earned_cashback == (MELIUZ_CASHBACK,)
 
 
 def test_each_loaded_order_is_paid_with_the_method_of_its_items(

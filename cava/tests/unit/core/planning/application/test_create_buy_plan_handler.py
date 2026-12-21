@@ -17,6 +17,7 @@ from cava.core.planning.application.commands.create_buy_plan import (
 from cava.core.planning.application.handlers.create_buy_plan_handler import CreateBuyPlanHandler
 from cava.core.planning.application.ports.plan_solver import NoFeasiblePlan, SolverFailure, SolverGaveUp
 from cava.core.planning.domain.buy_plan import AppliedCoupon, BuyPlanId
+from cava.core.planning.domain.cashback import CashbackKind, CashbackRule, EarnedCashback
 from cava.core.planning.domain.coupon import (
     AmountOff,
     Coupon,
@@ -31,6 +32,7 @@ from cava.core.planning.domain.shopping_list import ShoppingList, ShoppingListId
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
 from cava.core.planning.infrastructure.in_memory import (
     InMemoryBuyPlanRepository,
+    InMemoryCashbackCatalog,
     InMemoryCouponCatalog,
     InMemoryOfferCatalog,
     InMemoryShoppingListRepository,
@@ -106,6 +108,7 @@ class HandlerFixture:
         pix_rules: tuple[PixDiscountRule, ...] = (),
         coupons: tuple[Coupon, ...] = (),
         coupon_price_bases: tuple[CouponPriceBaseRule, ...] = (),
+        cashback_rules: tuple[CashbackRule, ...] = (),
     ) -> None:
         self.shopping_lists = RecordingShoppingListRepository()
         self.buy_plans = InMemoryBuyPlanRepository()
@@ -115,6 +118,7 @@ class HandlerFixture:
             self.buy_plans,
             InMemoryOfferCatalog(offers, shipping_rules, pix_rules),
             InMemoryCouponCatalog(coupons, coupon_price_bases),
+            InMemoryCashbackCatalog(cashback_rules),
             self.solver,
             FakeClock(NOW),
         )
@@ -280,3 +284,45 @@ def test_a_used_coupon_discounts_the_plan() -> None:
     assert kabum_order.coupons == (AppliedCoupon(CouponCode("TATU100"), Money.of("100.00")),)
     assert kabum_order.total == Money.of("1998.00")
     assert pichau_order.coupons == ()
+
+
+def a_portal_rule(source: str, percent: str, valid_until: datetime | None = None) -> CashbackRule:
+    return CashbackRule(source, "Méliuz", CashbackKind.PORTAL, Decimal(percent), valid_until=valid_until)
+
+
+def test_cashback_rules_of_the_candidate_sources_reach_the_problem() -> None:
+    kabum_rule = a_portal_rule("Kabum", "3")
+    pichau_rule = a_portal_rule("Pichau", "2")
+    fixture = HandlerFixture(cashback_rules=(a_portal_rule("Terabyte", "5"), pichau_rule, kabum_rule))
+
+    fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,)))
+
+    [(problem, _)] = fixture.solver.received
+    assert problem.cashback_rules == (kabum_rule, pichau_rule)
+
+
+def test_cashback_rules_are_checked_for_expiry_at_the_clock_instant() -> None:
+    valid_until_now = a_portal_rule("Kabum", "3", valid_until=NOW)
+    expired_a_second_ago = a_portal_rule("Pichau", "2", valid_until=NOW - timedelta(seconds=1))
+    fixture = HandlerFixture(cashback_rules=(valid_until_now, expired_a_second_ago))
+
+    fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,)))
+
+    [(problem, _)] = fixture.solver.received
+    assert problem.cashback_rules == (valid_until_now,)
+
+
+def test_the_created_plan_carries_its_cashback_and_real_total() -> None:
+    fixture = HandlerFixture(cashback_rules=(a_portal_rule("Kabum", "3"),))
+
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,)))
+
+    assert isinstance(result, Ok)
+    assert result.value.pay_now == Money.of("3177.00")
+    assert result.value.cashback == Money.of("62.94")
+    assert result.value.real_total == Money.of("3114.06")
+    buy_plan = fixture.buy_plans.get(BuyPlanId(result.value.buy_plan_id))
+    assert buy_plan is not None
+    kabum_order, pichau_order = buy_plan.source_orders
+    assert kabum_order.earned_cashback == (EarnedCashback("Méliuz", CashbackKind.PORTAL, Money.of("62.94")),)
+    assert pichau_order.earned_cashback == ()

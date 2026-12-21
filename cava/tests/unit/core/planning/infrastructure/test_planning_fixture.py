@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan, ShoppingListLine
+from cava.core.planning.domain.cashback import CashbackKind, CashbackRule
 from cava.core.planning.domain.coupon import (
     AmountOff,
     Coupon,
@@ -335,6 +336,95 @@ def test_absent_coupon_keys_mean_an_empty_coupon_catalog() -> None:
     assert catalog.coupon_price_bases_for(frozenset({"Kabum"})) == ()
 
 
+def test_a_coupon_cashback_provider_is_read() -> None:
+    [coupon] = parsed(with_coupons(FIXED_COUPON | {"cashback_provider": "Méliuz"})).coupon_catalog.coupons_for(
+        frozenset({KABUM})
+    )
+
+    assert coupon.cashback_provider == "Méliuz"
+
+
+@pytest.mark.parametrize("terms", [{}, {"cashback_provider": None}])
+def test_a_coupon_without_a_cashback_provider_comes_from_outside_any_portal(terms: dict[str, Any]) -> None:
+    [coupon] = parsed(with_coupons(FIXED_COUPON | terms)).coupon_catalog.coupons_for(frozenset({KABUM}))
+
+    assert coupon.cashback_provider is None
+
+
+MELIUZ_RULE: dict[str, Any] = {
+    "source": "Kabum",
+    "provider": "Méliuz",
+    "kind": "portal",
+    "percent": "3",
+    "cap": "50.00",
+    "minimum": "500.00",
+    "valid_until": "2026-12-31T23:59:00-03:00",
+    "void_with_outside_coupons": True,
+}
+
+KABUM_PROGRAM_RULE: dict[str, Any] = {"source": "Kabum", "provider": "Kabum", "kind": "source_program", "percent": "1"}
+
+
+def with_cashback(*rules: dict[str, Any], providers: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    document = copy.deepcopy(PINNED_EXAMPLE)
+    document["cashback_rules"] = [copy.deepcopy(rule) for rule in rules]
+    if providers is not None:
+        document["cashback_providers"] = providers
+    return document
+
+
+def test_a_cashback_rule_with_every_term_is_read() -> None:
+    catalog = parsed(with_cashback(MELIUZ_RULE)).cashback_catalog
+
+    assert catalog.cashback_rules_for(frozenset({"Kabum"})) == (
+        CashbackRule(
+            source="Kabum",
+            provider="Méliuz",
+            kind=CashbackKind.PORTAL,
+            percent=Decimal("3"),
+            cap=Money.of("50.00"),
+            minimum=Money.of("500.00"),
+            valid_until=datetime(2026, 12, 31, 23, 59, tzinfo=BUSINESS_TIME_ZONE),
+            void_with_outside_coupons=True,
+            provider_enabled=True,
+        ),
+    )
+
+
+def test_a_cashback_rule_takes_the_defaults_of_its_absent_terms() -> None:
+    [rule] = parsed(with_cashback(KABUM_PROGRAM_RULE)).cashback_catalog.cashback_rules_for(frozenset({"Kabum"}))
+
+    assert rule == CashbackRule("Kabum", "Kabum", CashbackKind.SOURCE_PROGRAM, Decimal("1"))
+    assert (rule.cap, rule.minimum, rule.valid_until, rule.void_with_outside_coupons, rule.provider_enabled) == (
+        None,
+        None,
+        None,
+        False,
+        True,
+    )
+
+
+def test_a_switched_off_provider_disables_its_rules_and_others_stay_enabled() -> None:
+    document = with_cashback(
+        MELIUZ_RULE,
+        MELIUZ_RULE | {"source": "Pichau"},
+        KABUM_PROGRAM_RULE,
+        providers=[{"provider": "Méliuz", "enabled": False}, {"provider": "Cuponomia", "enabled": True}],
+    )
+
+    rules = parsed(document).cashback_catalog.cashback_rules_for(frozenset({"Kabum", "Pichau"}))
+
+    assert [(rule.source, rule.provider, rule.provider_enabled) for rule in rules] == [
+        ("Kabum", "Méliuz", False),
+        ("Pichau", "Méliuz", False),
+        ("Kabum", "Kabum", True),
+    ]
+
+
+def test_absent_cashback_keys_mean_an_empty_cashback_catalog() -> None:
+    assert parsed(PINNED_EXAMPLE).cashback_catalog.cashback_rules_for(frozenset({"Kabum"})) == ()
+
+
 def test_invalid_json_is_rejected_with_its_source() -> None:
     result = parse_planning_fixture("{ not json", source="fixture.json")
 
@@ -585,3 +675,78 @@ def test_load_reads_a_file_and_names_it_in_rejections(tmp_path: Path) -> None:
     assert isinstance(loaded, Ok)
     assert loaded.value.create_buy_plan == parsed(PINNED_EXAMPLE).create_buy_plan
     assert rejected == Err(FixtureRejected(str(broken_file), "the document must be an object"))
+
+
+CASHBACK_RULE = ("cashback_rules", 0)
+CASHBACK_PROVIDER = ("cashback_providers", 0)
+
+
+def with_cashback_rule(mutation: Mutation | None = None) -> Mutation:
+    def mutate(document: dict[str, Any]) -> None:
+        document["cashback_rules"] = [copy.deepcopy(MELIUZ_RULE)]
+        if mutation is not None:
+            mutation(document)
+
+    return mutate
+
+
+def with_cashback_provider(mutation: Mutation | None = None) -> Mutation:
+    def mutate(document: dict[str, Any]) -> None:
+        document["cashback_providers"] = [{"provider": "Méliuz", "enabled": False}]
+        if mutation is not None:
+            mutation(document)
+
+    return mutate
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected_reason"),
+    [
+        (
+            with_cashback_rule(setting(CASHBACK_RULE, "kind", "bank")),
+            "unknown cashback kind in cashback_rules[0]: 'bank'",
+        ),
+        (
+            with_cashback_rule(setting(CASHBACK_RULE, "category", "ssd")),
+            "unknown key 'category' in cashback_rules[0]",
+        ),
+        (with_cashback_rule(without(CASHBACK_RULE, "percent")), "missing key 'percent' in cashback_rules[0]"),
+        (with_cashback_rule(without(CASHBACK_RULE, "provider")), "missing key 'provider' in cashback_rules[0]"),
+        (
+            with_cashback_rule(setting(CASHBACK_RULE, "percent", 3)),
+            "'percent' in cashback_rules[0] must be a decimal string",
+        ),
+        (with_cashback_rule(setting(CASHBACK_RULE, "percent", "100")), "between 0 and 100 percent"),
+        (with_cashback_rule(setting(CASHBACK_RULE, "cap", "0.00")), "must be positive"),
+        (with_cashback_rule(setting(CASHBACK_RULE, "valid_until", "2026-12-31T23:59:00")), "naive"),
+        (
+            with_cashback_rule(setting(CASHBACK_RULE, "void_with_outside_coupons", "yes")),
+            "'void_with_outside_coupons' in cashback_rules[0] must be true or false",
+        ),
+        (with_cashback_rule(appending("cashback_rules", 0)), "duplicate cashback rule 'Méliuz at Kabum'"),
+        (setting((), "cashback_rules", {}), "'cashback_rules' in the document must be a list"),
+        (
+            with_cashback_provider(appending("cashback_providers", 0)),
+            "duplicate cashback provider 'Méliuz'",
+        ),
+        (
+            with_cashback_provider(setting(CASHBACK_PROVIDER, "enabled", "no")),
+            "'enabled' in cashback_providers[0] must be true or false",
+        ),
+        (
+            with_cashback_provider(without(CASHBACK_PROVIDER, "enabled")),
+            "missing key 'enabled' in cashback_providers[0]",
+        ),
+        (
+            with_cashback_provider(setting(CASHBACK_PROVIDER, "since", "2026-12-01")),
+            "unknown key 'since' in cashback_providers[0]",
+        ),
+        (with_coupon(setting(COUPON, "cashback_provider", 1)), "'cashback_provider' in coupons[0] must be a string"),
+        (with_coupon(setting(COUPON, "cashback_provider", " ")), "has a blank cashback provider"),
+    ],
+)
+def test_malformed_cashback_input_is_rejected(mutation: Mutation, expected_reason: str) -> None:
+    document = copy.deepcopy(PINNED_EXAMPLE)
+    mutation(document)
+
+    assert expected_reason in rejection_of(document)

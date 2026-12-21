@@ -26,6 +26,13 @@ class AppliedCouponView:
 
 
 @dataclass(frozen=True, slots=True)
+class EarnedCashbackView:
+    provider: str
+    kind: str  # "portal" | "source_program"
+    amount: Money
+
+
+@dataclass(frozen=True, slots=True)
 class OptimisticOrderView:
     """The order if its unverified coupons also work; equal to the primary figures when they change nothing."""
 
@@ -34,6 +41,9 @@ class OptimisticOrderView:
     free_shipping_coupon: str | None
     discount: Money
     total: Money
+    earned_cashback: tuple[EarnedCashbackView, ...]
+    cashback: Money
+    real_total: Money  # total - cashback
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +59,9 @@ class SourceOrderView:
     free_shipping_coupon: str | None
     discount: Money
     total: Money  # subtotal + shipping - discount
+    earned_cashback: tuple[EarnedCashbackView, ...]
+    cashback: Money
+    real_total: Money  # total - cashback, the cashback comes back later
     optimistic: OptimisticOrderView
 
 
@@ -61,6 +74,10 @@ class BuyPlanView:
     source_orders: tuple[SourceOrderView, ...]
     pay_now: Money
     optimistic_pay_now: Money
+    cashback: Money
+    real_total: Money
+    optimistic_cashback: Money
+    optimistic_real_total: Money
 
 
 @dataclass(frozen=True, slots=True)

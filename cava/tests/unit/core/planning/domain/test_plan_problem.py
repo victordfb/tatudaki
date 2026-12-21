@@ -3,6 +3,7 @@ from decimal import Decimal
 
 import pytest
 
+from cava.core.planning.domain.cashback import CashbackKind, CashbackRule
 from cava.core.planning.domain.coupon import (
     AmountOff,
     Coupon,
@@ -457,3 +458,115 @@ def test_verified_coupons_keep_only_verified_ones_with_known_eligibility_in_orde
 
     assert problem.coupons == (kabum_black, kabum_category, kabum_tatu, pichau_verified)
     assert problem.verified_coupons() == (kabum_black, pichau_verified)
+
+
+def a_cashback_rule(
+    source: str = "Kabum",
+    provider: str = "Méliuz",
+    kind: CashbackKind = CashbackKind.PORTAL,
+    *,
+    valid_until: datetime | None = None,
+    provider_enabled: bool = True,
+) -> CashbackRule:
+    return CashbackRule(
+        source, provider, kind, Decimal("3"), valid_until=valid_until, provider_enabled=provider_enabled
+    )
+
+
+def built_with_cashback(offers: list[Offer], cashback_rules: list[CashbackRule]) -> PlanProblem:
+    groups = sorted({offer.order_group for offer in offers}, key=lambda group: group.sort_key)
+    result = PlanProblem.build(
+        [a_line(1, "SSD", "ssd")],
+        offers,
+        free_shipping(*groups),
+        cashback_rules=cashback_rules,
+        planned_at=PLANNED_AT,
+    )
+    assert isinstance(result, Ok)
+    return result.value
+
+
+def test_only_usable_cashback_rules_are_kept() -> None:
+    valid_until_now = a_cashback_rule(valid_until=PLANNED_AT)
+    expired = a_cashback_rule("Pichau", valid_until=datetime(2026, 12, 19, 23, 59, tzinfo=BUSINESS_TIME_ZONE))
+    disabled = a_cashback_rule(provider="Cuponomia", provider_enabled=False)
+    unused_source = a_cashback_rule("Terabyte")
+    offers = [an_offer("kabum-ssd", "ssd", KABUM), an_offer("pichau-ssd", "ssd", PICHAU)]
+
+    problem = built_with_cashback(offers, [valid_until_now, expired, disabled, unused_source])
+
+    assert problem.cashback_rules == (valid_until_now,)
+
+
+def test_cashback_rules_are_sorted_by_source_kind_and_provider() -> None:
+    kabum_program = a_cashback_rule(provider="Kabum", kind=CashbackKind.SOURCE_PROGRAM)
+    kabum_meliuz = a_cashback_rule()
+    kabum_cuponomia = a_cashback_rule(provider="Cuponomia")
+    pichau_meliuz = a_cashback_rule("Pichau")
+    offers = [an_offer("kabum-ssd", "ssd", KABUM), an_offer("pichau-ssd", "ssd", PICHAU)]
+
+    problem = built_with_cashback(offers, [pichau_meliuz, kabum_program, kabum_meliuz, kabum_cuponomia])
+
+    assert problem.cashback_rules == (kabum_cuponomia, kabum_meliuz, kabum_program, pichau_meliuz)
+
+
+def test_a_source_rule_applies_to_its_marketplace_sellers() -> None:
+    seller_a, seller_b = OrderGroup("Mercado Livre", "Loja A"), OrderGroup("Mercado Livre", "Loja B")
+    marketplace_rule = a_cashback_rule("Mercado Livre")
+    kabum_rule = a_cashback_rule()
+    offers = [
+        an_offer("ml-a-ssd", "ssd", seller_a),
+        an_offer("ml-b-ssd", "ssd", seller_b),
+        an_offer("kabum-ssd", "ssd", KABUM),
+    ]
+
+    problem = built_with_cashback(offers, [marketplace_rule, kabum_rule])
+
+    assert problem.cashback_rules_for(seller_a) == (marketplace_rule,)
+    assert problem.cashback_rules_for(seller_b) == (marketplace_rule,)
+    assert problem.cashback_rules_for(KABUM) == (kabum_rule,)
+    assert problem.cashback_rules_for(PICHAU) == ()
+
+
+def test_without_cashback_arguments_the_problem_has_no_cashback_rules() -> None:
+    problem = built([a_line(1, "SSD", "ssd")], [an_offer("kabum-ssd", "ssd", KABUM)], free_shipping(KABUM))
+
+    assert problem.cashback_rules == ()
+
+
+@pytest.mark.parametrize(
+    ("cashback_rules", "message"),
+    [
+        ([a_cashback_rule(), a_cashback_rule()], "two cashback rules of Méliuz at Kabum"),
+        (
+            [
+                a_cashback_rule(provider="Kabum", kind=CashbackKind.SOURCE_PROGRAM),
+                a_cashback_rule(provider="Kabum Club", kind=CashbackKind.SOURCE_PROGRAM),
+            ],
+            "two own cashback programs at Kabum",
+        ),
+        (
+            [a_cashback_rule(), a_cashback_rule("Pichau", provider_enabled=False)],
+            "cashback provider Méliuz is both enabled and disabled",
+        ),
+    ],
+)
+def test_inconsistent_cashback_input_is_a_programming_error(cashback_rules: list[CashbackRule], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        PlanProblem.build(
+            [a_line(1, "SSD", "ssd")],
+            [an_offer("kabum-ssd", "ssd", KABUM)],
+            free_shipping(KABUM),
+            cashback_rules=cashback_rules,
+            planned_at=PLANNED_AT,
+        )
+
+
+def test_cashback_rules_need_the_planning_instant() -> None:
+    with pytest.raises(ValueError, match="planning with cashback rules needs the planning instant"):
+        PlanProblem.build(
+            [a_line(1, "SSD", "ssd")],
+            [an_offer("kabum-ssd", "ssd", KABUM)],
+            free_shipping(KABUM),
+            cashback_rules=[a_cashback_rule()],
+        )

@@ -2,12 +2,14 @@ from cava.core.planning.application.ports.shopping_list_repository import Shoppi
 from cava.core.planning.application.queries.get_plan import (
     AppliedCouponView,
     BuyPlanView,
+    EarnedCashbackView,
     OptimisticOrderView,
     PlannedItemView,
     SourceOrderView,
 )
 from cava.core.planning.application.queries.list_plans import BuyPlanSummary
 from cava.core.planning.domain.buy_plan import AppliedCoupon, BuyPlan, PlannedItem, SourceOrder
+from cava.core.planning.domain.cashback import EarnedCashback
 from cava.core.planning.domain.coupon import CouponCode
 from cava.core.planning.domain.shopping_list import ShoppingList
 
@@ -21,6 +23,10 @@ def to_buy_plan_view(plan: BuyPlan, shopping_list_name: str) -> BuyPlanView:
         source_orders=tuple(_to_source_order_view(order) for order in plan.source_orders),
         pay_now=plan.pay_now,
         optimistic_pay_now=plan.optimistic_pay_now,
+        cashback=plan.cashback,
+        real_total=plan.real_total,
+        optimistic_cashback=plan.optimistic_cashback,
+        optimistic_real_total=plan.optimistic_real_total,
     )
 
 
@@ -32,6 +38,8 @@ def to_buy_plan_summary(plan: BuyPlan, shopping_list_name: str) -> BuyPlanSummar
         created_at=plan.created_at,
         source_order_count=len(plan.source_orders),
         pay_now=plan.pay_now,
+        cashback=plan.cashback,
+        real_total=plan.real_total,
     )
 
 
@@ -58,18 +66,28 @@ def _to_source_order_view(order: SourceOrder) -> SourceOrderView:
         free_shipping_coupon=_code_value(order.free_shipping_coupon),
         discount=order.discount,
         total=order.total,
+        earned_cashback=_to_earned_cashback_views(order.earned_cashback),
+        cashback=order.cashback,
+        real_total=order.real_total,
         optimistic=OptimisticOrderView(
             shipping=order.optimistic.shipping,
             coupons=_to_applied_coupon_views(order.optimistic.coupons),
             free_shipping_coupon=_code_value(order.optimistic.free_shipping_coupon),
             discount=order.optimistic.discount,
             total=order.optimistic_total,
+            earned_cashback=_to_earned_cashback_views(order.optimistic.earned_cashback),
+            cashback=order.optimistic.cashback,
+            real_total=order.optimistic_real_total,
         ),
     )
 
 
 def _to_applied_coupon_views(coupons: tuple[AppliedCoupon, ...]) -> tuple[AppliedCouponView, ...]:
     return tuple(AppliedCouponView(coupon.code.value, coupon.discount) for coupon in coupons)
+
+
+def _to_earned_cashback_views(earned: tuple[EarnedCashback, ...]) -> tuple[EarnedCashbackView, ...]:
+    return tuple(EarnedCashbackView(provider=e.provider, kind=e.kind.value, amount=e.amount) for e in earned)
 
 
 def _code_value(code: CouponCode | None) -> str | None:

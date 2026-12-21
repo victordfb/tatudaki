@@ -10,6 +10,7 @@ from cava.core.planning.application.commands.create_buy_plan import (
     PlanningFailed,
 )
 from cava.core.planning.application.ports.buy_plan_repository import BuyPlanRepository
+from cava.core.planning.application.ports.cashback_catalog import CashbackCatalog
 from cava.core.planning.application.ports.coupon_catalog import CouponCatalog
 from cava.core.planning.application.ports.offer_catalog import OfferCatalog
 from cava.core.planning.application.ports.plan_solver import NoFeasiblePlan, PlanSolver, SolverGaveUp
@@ -29,6 +30,7 @@ class CreateBuyPlanHandler:
         buy_plans: BuyPlanRepository,
         offer_catalog: OfferCatalog,
         coupon_catalog: CouponCatalog,
+        cashback_catalog: CashbackCatalog,
         plan_solver: PlanSolver,
         clock: Clock,
     ) -> None:
@@ -36,6 +38,7 @@ class CreateBuyPlanHandler:
         self._buy_plans = buy_plans
         self._offer_catalog = offer_catalog
         self._coupon_catalog = coupon_catalog
+        self._cashback_catalog = cashback_catalog
         self._plan_solver = plan_solver
         self._clock = clock
 
@@ -63,6 +66,7 @@ class CreateBuyPlanHandler:
         pix_rules = self._offer_catalog.pix_rules_for(sources)
         coupons = self._coupon_catalog.coupons_for(order_groups)
         coupon_price_bases = self._coupon_catalog.coupon_price_bases_for(sources)
+        cashback_rules = self._cashback_catalog.cashback_rules_for(sources)
         match PlanProblem.build(
             shopping_list.lines,
             offers,
@@ -70,6 +74,7 @@ class CreateBuyPlanHandler:
             pix_rules=pix_rules,
             coupons=coupons,
             coupon_price_bases=coupon_price_bases,
+            cashback_rules=cashback_rules,
             planned_at=now,
         ):
             case Err(LinesWithoutOffers(line_labels)):
@@ -91,4 +96,12 @@ class CreateBuyPlanHandler:
         buy_plan = BuyPlan.from_solution(BuyPlanId.new(), shopping_list, problem, solution, now)
         self._shopping_lists.add(shopping_list)
         self._buy_plans.add(buy_plan)
-        return Ok(BuyPlanCreated(buy_plan.buy_plan_id.value, shopping_list.shopping_list_id.value, buy_plan.pay_now))
+        return Ok(
+            BuyPlanCreated(
+                buy_plan.buy_plan_id.value,
+                shopping_list.shopping_list_id.value,
+                buy_plan.pay_now,
+                buy_plan.cashback,
+                buy_plan.real_total,
+            )
+        )

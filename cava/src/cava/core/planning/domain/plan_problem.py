@@ -3,6 +3,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
+from cava.core.planning.domain.cashback import CashbackKind, CashbackRule
 from cava.core.planning.domain.coupon import Coupon, CouponCode, CouponPriceBase, CouponPriceBaseRule
 from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.shopping_list import Line
@@ -39,7 +40,8 @@ class PlanProblem:
 
     Offers carry their resolved prices: source PIX rules are already applied (BR-DSC-10). Coupons are the usable ones
     only: not failed, not expired at the planning instant and with an eligible candidate offer in their group; verified
-    and unverified ones are both kept. Shipping rules carry their free-shipping thresholds.
+    and unverified ones are both kept. Shipping rules carry their free-shipping thresholds. Cashback rules are the
+    usable ones only: provider enabled, not expired at the planning instant and at a source with a candidate offer.
     """
 
     lines: tuple[Line, ...]
@@ -47,6 +49,7 @@ class PlanProblem:
     shipping_rules: tuple[ShippingRule, ...]
     coupons: tuple[Coupon, ...] = ()
     coupon_price_bases: tuple[CouponPriceBaseRule, ...] = ()
+    cashback_rules: tuple[CashbackRule, ...] = ()
 
     @classmethod
     def build(
@@ -58,11 +61,14 @@ class PlanProblem:
         *,
         coupons: Iterable[Coupon] = (),
         coupon_price_bases: Iterable[CouponPriceBaseRule] = (),
+        cashback_rules: Iterable[CashbackRule] = (),
         planned_at: datetime | None = None,
     ) -> Result[PlanProblem, PlanProblemRejected]:
         all_coupons = tuple(coupons)
         all_coupon_price_bases = tuple(coupon_price_bases)
+        all_cashback_rules = tuple(cashback_rules)
         _validate_coupons(all_coupons, all_coupon_price_bases, planned_at)
+        _validate_cashback_rules(all_cashback_rules, planned_at)
         rules_by_source: dict[str, PixDiscountRule] = {}
         for pix_rule in pix_rules:
             if pix_rule.source in rules_by_source:
@@ -105,6 +111,17 @@ class PlanProblem:
             key=lambda coupon: (coupon.order_group.sort_key, coupon.code.value),
         )
         used_sources = {group.source for group in used_groups}
+        usable_cashback_rules = sorted(
+            (
+                rule
+                for rule in all_cashback_rules
+                if planned_at is not None
+                and rule.provider_enabled
+                and not rule.is_expired_at(planned_at)
+                and rule.source in used_sources
+            ),
+            key=lambda rule: (rule.source, rule.kind.value, rule.provider),
+        )
         return Ok(
             cls(
                 lines=tuple(lines),
@@ -112,6 +129,7 @@ class PlanProblem:
                 shipping_rules=tuple(rule for group, rule in rules_by_group.items() if group in used_groups),
                 coupons=tuple(usable_coupons),
                 coupon_price_bases=tuple(rule for rule in all_coupon_price_bases if rule.source in used_sources),
+                cashback_rules=tuple(usable_cashback_rules),
             )
         )
 
@@ -152,6 +170,9 @@ class PlanProblem:
             if candidate.order_group == order_group and candidate.code == code:
                 return candidate
         raise KeyError((order_group, code))
+
+    def cashback_rules_for(self, order_group: OrderGroup) -> tuple[CashbackRule, ...]:
+        return tuple(rule for rule in self.cashback_rules if rule.applies_to(order_group))
 
     def coupon_price_base_for(self, source: str) -> CouponPriceBase:
         for rule in self.coupon_price_bases:
@@ -201,6 +222,27 @@ def _validate_coupons(
         raise ValueError("planning with coupons needs the planning instant")
     if planned_at is not None and (planned_at.tzinfo is None or planned_at.utcoffset() is None):
         raise ValueError(f"the planning instant is a naive datetime {planned_at.isoformat()}")
+
+
+def _validate_cashback_rules(rules: tuple[CashbackRule, ...], planned_at: datetime | None) -> None:
+    """Inconsistent cashback input is a catalog or programming error, never a rejected plan."""
+    seen_keys: set[tuple[str, str]] = set()
+    sources_with_own_program: set[str] = set()
+    enabled_by_provider: defaultdict[str, set[bool]] = defaultdict(set)
+    for rule in rules:
+        if rule.key in seen_keys:
+            raise ValueError(f"two cashback rules of {rule.provider} at {rule.source}")
+        seen_keys.add(rule.key)
+        if rule.kind is CashbackKind.SOURCE_PROGRAM:
+            if rule.source in sources_with_own_program:
+                raise ValueError(f"two own cashback programs at {rule.source}")
+            sources_with_own_program.add(rule.source)
+        enabled_by_provider[rule.provider].add(rule.provider_enabled)
+    for provider, enabled_values in enabled_by_provider.items():
+        if len(enabled_values) > 1:
+            raise ValueError(f"cashback provider {provider} is both enabled and disabled")
+    if rules and planned_at is None:
+        raise ValueError("planning with cashback rules needs the planning instant")
 
 
 def _candidates(line: Line, offers: Iterable[Offer]) -> tuple[Offer, ...]:

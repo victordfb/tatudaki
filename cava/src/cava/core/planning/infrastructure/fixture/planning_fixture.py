@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan, ShoppingListLine
+from cava.core.planning.domain.cashback import CashbackKind, CashbackRule
 from cava.core.planning.domain.coupon import (
     AmountOff,
     Coupon,
@@ -23,7 +24,11 @@ from cava.core.planning.domain.coupon import (
 )
 from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, ProductId
-from cava.core.planning.infrastructure.in_memory import InMemoryCouponCatalog, InMemoryOfferCatalog
+from cava.core.planning.infrastructure.in_memory import (
+    InMemoryCashbackCatalog,
+    InMemoryCouponCatalog,
+    InMemoryOfferCatalog,
+)
 from cava.core.shared_kernel.money import Money
 from cava.core.shared_kernel.result import Err, Ok, Result
 
@@ -33,6 +38,7 @@ class PlanningFixture:
     create_buy_plan: CreateBuyPlan
     offer_catalog: InMemoryOfferCatalog
     coupon_catalog: InMemoryCouponCatalog
+    cashback_catalog: InMemoryCashbackCatalog
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,7 +86,7 @@ def _planning_fixture_from(document: Any) -> PlanningFixture:
         document,
         where,
         required={"shopping_list", "order_groups", "offers"},
-        optional={"pix_rules", "coupons", "coupon_price_bases"},
+        optional={"pix_rules", "coupons", "coupon_price_bases", "cashback_rules", "cashback_providers"},
     )
     shipping_rules = [
         _shipping_rule_from(group, f"order_groups[{index}]")
@@ -107,10 +113,22 @@ def _planning_fixture_from(document: Any) -> PlanningFixture:
     _reject_duplicates([f"{coupon.code.value} at {coupon.order_group.display_name}" for coupon in coupons], "coupon")
     _reject_conflicting_multi_use(coupons)
     _reject_duplicates([rule.source for rule in coupon_price_bases], "coupon price base source")
+    provider_switches = [
+        _cashback_provider_switch_from(switch, f"cashback_providers[{index}]")
+        for index, switch in enumerate(_optional_list(fixture, "cashback_providers", where))
+    ]
+    _reject_duplicates([provider for provider, _ in provider_switches], "cashback provider")
+    enabled_by_provider = dict(provider_switches)
+    cashback_rules = [
+        _cashback_rule_from(rule, f"cashback_rules[{index}]", enabled_by_provider)
+        for index, rule in enumerate(_optional_list(fixture, "cashback_rules", where))
+    ]
+    _reject_duplicates([f"{rule.provider} at {rule.source}" for rule in cashback_rules], "cashback rule")
     return PlanningFixture(
         create_buy_plan=_create_buy_plan_from(fixture["shopping_list"], "shopping_list"),
         offer_catalog=InMemoryOfferCatalog(offers, shipping_rules, pix_rules),
         coupon_catalog=InMemoryCouponCatalog(coupons, coupon_price_bases),
+        cashback_catalog=InMemoryCashbackCatalog(cashback_rules),
     )
 
 
@@ -172,6 +190,7 @@ def _coupon_from(value: Any, where: str) -> Coupon:
             "expires_at",
             "verification",
             "eligibility_known",
+            "cashback_provider",
         },
     )
     expires_at_text = _optional_str(coupon, "expires_at", where)
@@ -190,6 +209,7 @@ def _coupon_from(value: Any, where: str) -> Coupon:
             f"coupon verification in {where}",
         ),
         eligibility_known=_optional_bool(coupon, "eligibility_known", where, default=True),
+        cashback_provider=_optional_str(coupon, "cashback_provider", where),
     )
 
 
@@ -243,6 +263,36 @@ def _coupon_price_base_from(value: Any, where: str) -> CouponPriceBaseRule:
         source=_require_str(rule, "source", where),
         base=_enum_member(CouponPriceBase, _require_str(rule, "base", where), f"coupon price base in {where}"),
     )
+
+
+def _cashback_rule_from(value: Any, where: str, enabled_by_provider: dict[str, bool]) -> CashbackRule:
+    rule = _object(
+        value,
+        where,
+        required={"source", "provider", "kind", "percent"},
+        optional={"cap", "minimum", "valid_until", "void_with_outside_coupons"},
+    )
+    provider = _require_str(rule, "provider", where)
+    cap_text = _optional_str(rule, "cap", where)
+    minimum_text = _optional_str(rule, "minimum", where)
+    valid_until_text = _optional_str(rule, "valid_until", where)
+    return CashbackRule(
+        source=_require_str(rule, "source", where),
+        provider=provider,
+        kind=_enum_member(CashbackKind, _require_str(rule, "kind", where), f"cashback kind in {where}"),
+        percent=_decimal_from(rule, "percent", where),
+        cap=None if cap_text is None else Money.of(cap_text),
+        minimum=None if minimum_text is None else Money.of(minimum_text),
+        valid_until=None if valid_until_text is None else datetime.fromisoformat(valid_until_text),
+        void_with_outside_coupons=_optional_bool(rule, "void_with_outside_coupons", where, default=False),
+        provider_enabled=enabled_by_provider.get(provider, True),
+    )
+
+
+def _cashback_provider_switch_from(value: Any, where: str) -> tuple[str, bool]:
+    """A provider absent from the switches is enabled (BR-DSC-11)."""
+    switch = _object(value, where, required={"provider", "enabled"})
+    return _require_str(switch, "provider", where), _require_bool(switch, "enabled", where)
 
 
 def _offer_from(value: Any, where: str) -> Offer:
@@ -337,6 +387,13 @@ def _optional_int(json_object: _JsonObject, key: str, where: str) -> int | None:
     value = json_object.get(key)
     if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
         raise _FixtureProblem(f"'{key}' in {where} must be an integer or null")
+    return value
+
+
+def _require_bool(json_object: _JsonObject, key: str, where: str) -> bool:
+    value = json_object[key]
+    if not isinstance(value, bool):
+        raise _FixtureProblem(f"'{key}' in {where} must be true or false")
     return value
 
 
