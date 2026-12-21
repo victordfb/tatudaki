@@ -1,10 +1,12 @@
 from datetime import datetime, timedelta
+from decimal import Decimal
 
 import pytest
 
 from cava.core.planning.application.handlers.list_plans_handler import ListPlansHandler
 from cava.core.planning.application.queries.list_plans import BuyPlanSummary, ListPlans
 from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId
+from cava.core.planning.domain.cashback import CashbackKind, CashbackRule
 from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
 from cava.core.planning.domain.plan_problem import Allocation, PlanProblem, PlanSolution
 from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId
@@ -35,6 +37,7 @@ def a_saved_plan(
     name: str,
     units: int,
     created_at: datetime,
+    cashback_rules: tuple[CashbackRule, ...] = (),
 ) -> BuyPlan:
     created = ShoppingList.create(
         ShoppingListId.new(),
@@ -44,7 +47,13 @@ def a_saved_plan(
         created_at,
     )
     assert isinstance(created, Ok)
-    built = PlanProblem.build(created.value.lines, [RYZEN], [ShippingRule(KABUM, Money.of("10.00"))])
+    built = PlanProblem.build(
+        created.value.lines,
+        [RYZEN],
+        [ShippingRule(KABUM, Money.of("10.00"))],
+        cashback_rules=cashback_rules,
+        planned_at=created_at,
+    )
     assert isinstance(built, Ok)
     solution = PlanSolution((Allocation(1, RYZEN.offer_id, PaymentMethod.CARD, Quantity(units)),), proven_optimal=True)
     plan = BuyPlan.from_solution(BuyPlanId.new(), created.value, built.value, solution, created_at)
@@ -70,6 +79,8 @@ def test_lists_summaries_newest_first() -> None:
                 created_at=MORNING + timedelta(hours=1),
                 source_order_count=1,
                 pay_now=Money.of("2108.00"),
+                cashback=Money.zero(),
+                real_total=Money.of("2108.00"),
             ),
             BuyPlanSummary(
                 buy_plan_id=older.buy_plan_id.value,
@@ -78,8 +89,27 @@ def test_lists_summaries_newest_first() -> None:
                 created_at=MORNING,
                 source_order_count=1,
                 pay_now=Money.of("1059.00"),
+                cashback=Money.zero(),
+                real_total=Money.of("1059.00"),
             ),
         )
+    )
+
+
+def test_a_summary_carries_the_cashback_and_the_real_total() -> None:
+    shopping_lists = InMemoryShoppingListRepository()
+    buy_plans = InMemoryBuyPlanRepository()
+    meliuz = CashbackRule("Kabum", "Méliuz", CashbackKind.PORTAL, Decimal(3), cap=Money.of("25.00"))
+    a_saved_plan(shopping_lists, buy_plans, "Ryzen", 1, MORNING, cashback_rules=(meliuz,))
+
+    result = ListPlansHandler(buy_plans, shopping_lists).handle(ListPlans())
+
+    assert isinstance(result, Ok)
+    (summary,) = result.value
+    assert (summary.pay_now, summary.cashback, summary.real_total) == (
+        Money.of("1059.00"),
+        Money.of("25.00"),
+        Money.of("1034.00"),
     )
 
 

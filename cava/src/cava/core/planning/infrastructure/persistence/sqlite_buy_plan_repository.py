@@ -12,6 +12,7 @@ from cava.core.planning.domain.buy_plan import (
     PlannedItem,
     SourceOrder,
 )
+from cava.core.planning.domain.cashback import CashbackKind, EarnedCashback
 from cava.core.planning.domain.coupon import CouponCode
 from cava.core.planning.domain.offer import OfferId
 from cava.core.planning.domain.shopping_list import ShoppingListId
@@ -24,7 +25,9 @@ from cava.core.planning.infrastructure.persistence.sqlite_values import (
 )
 from cava.core.planning.infrastructure.persistence.tables import (
     buy_plans,
+    optimistic_order_cashback,
     optimistic_order_coupons,
+    order_cashback,
     order_coupons,
     planned_items,
     source_orders,
@@ -102,6 +105,22 @@ class SqliteBuyPlanRepository:
                     if source_order.optimistic_outcome is not None
                 ],
             )
+            _insert_cashback(
+                connection,
+                order_cashback,
+                buy_plan_id,
+                [(order_number, source_order.earned_cashback) for order_number, source_order in numbered_orders],
+            )
+            _insert_cashback(
+                connection,
+                optimistic_order_cashback,
+                buy_plan_id,
+                [
+                    (order_number, source_order.optimistic_outcome.earned_cashback)
+                    for order_number, source_order in numbered_orders
+                    if source_order.optimistic_outcome is not None
+                ],
+            )
 
     def get(self, buy_plan_id: BuyPlanId) -> BuyPlan | None:
         with self._engine.connect() as connection:
@@ -130,6 +149,8 @@ def _load_buy_plan(connection: Connection, plan_row: Row[Any]) -> BuyPlan:
 
     coupons_by_order_number = _coupons_by_order_number(connection, order_coupons, plan_row.id)
     optimistic_coupons_by_order_number = _coupons_by_order_number(connection, optimistic_order_coupons, plan_row.id)
+    cashback_by_order_number = _cashback_by_order_number(connection, order_cashback, plan_row.id)
+    optimistic_cashback_by_order_number = _cashback_by_order_number(connection, optimistic_order_cashback, plan_row.id)
 
     order_rows = connection.execute(
         select(source_orders).where(source_orders.c.buy_plan_id == plan_row.id).order_by(source_orders.c.order_number)
@@ -151,7 +172,9 @@ def _load_buy_plan(connection: Connection, plan_row: Row[Any]) -> BuyPlan:
                     shipping=text_to_money(order_row.optimistic_shipping),
                     coupons=tuple(optimistic_coupons_by_order_number[order_row.order_number]),
                     free_shipping_coupon=_code_of(order_row.optimistic_free_shipping_coupon),
+                    earned_cashback=tuple(optimistic_cashback_by_order_number[order_row.order_number]),
                 ),
+                earned_cashback=tuple(cashback_by_order_number[order_row.order_number]),
             )
             for order_row in order_rows
         ),
@@ -193,6 +216,44 @@ def _coupons_by_order_number(
             AppliedCoupon(CouponCode(coupon_row.code), text_to_money(coupon_row.discount))
         )
     return coupons_by_order_number
+
+
+def _insert_cashback(
+    connection: Connection,
+    cashback_table: Table,
+    buy_plan_id: str,
+    cashback_by_order_number: list[tuple[int, tuple[EarnedCashback, ...]]],
+) -> None:
+    cashback_rows = [
+        {
+            "buy_plan_id": buy_plan_id,
+            "order_number": order_number,
+            "cashback_number": cashback_number,
+            "provider": earned.provider,
+            "kind": earned.kind.value,
+            "amount": money_to_text(earned.amount),
+        }
+        for order_number, earned_cashback in cashback_by_order_number
+        for cashback_number, earned in enumerate(earned_cashback, start=1)
+    ]
+    if cashback_rows:  # SQLAlchemy rejects an executemany without parameters
+        connection.execute(insert(cashback_table), cashback_rows)
+
+
+def _cashback_by_order_number(
+    connection: Connection, cashback_table: Table, buy_plan_id: str
+) -> defaultdict[int, list[EarnedCashback]]:
+    cashback_rows = connection.execute(
+        select(cashback_table)
+        .where(cashback_table.c.buy_plan_id == buy_plan_id)
+        .order_by(cashback_table.c.order_number, cashback_table.c.cashback_number)
+    )
+    cashback_by_order_number: defaultdict[int, list[EarnedCashback]] = defaultdict(list)
+    for cashback_row in cashback_rows:
+        cashback_by_order_number[cashback_row.order_number].append(
+            EarnedCashback(cashback_row.provider, CashbackKind(cashback_row.kind), text_to_money(cashback_row.amount))
+        )
+    return cashback_by_order_number
 
 
 def _code_text(code: CouponCode | None) -> str | None:

@@ -1,17 +1,20 @@
 import uuid
 from datetime import datetime
+from decimal import Decimal
 
 import pytest
 
 from cava.core.planning.application.handlers.get_plan_handler import GetPlanHandler
 from cava.core.planning.application.queries.get_plan import (
     AppliedCouponView,
+    EarnedCashbackView,
     GetPlan,
     OptimisticOrderView,
     PlannedItemView,
     PlanNotFound,
 )
 from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId
+from cava.core.planning.domain.cashback import CashbackKind, CashbackRule
 from cava.core.planning.domain.coupon import AmountOff, Coupon, CouponCode, CouponVerification, FreeShipping
 from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
 from cava.core.planning.domain.plan_problem import Allocation, CouponUse, PlanProblem, PlanSolution
@@ -25,6 +28,8 @@ from cava.core.shared_kernel.result import Err, Ok
 NOW = datetime(2026, 12, 20, 14, 0, tzinfo=BUSINESS_TIME_ZONE)
 KABUM = OrderGroup("Kabum")
 MERCADO_LIVRE_XYZ = OrderGroup("Mercado Livre", "XYZ")
+MELIUZ_AT_KABUM = CashbackRule("Kabum", "Méliuz", CashbackKind.PORTAL, Decimal(3))
+KABUM_OWN_PROGRAM = CashbackRule("Kabum", "Kabum", CashbackKind.SOURCE_PROGRAM, Decimal(1))
 
 
 def an_offer(offer_id: str, product: str, group: OrderGroup, method: PaymentMethod, price: str) -> Offer:
@@ -47,7 +52,9 @@ def saved_plan() -> tuple[GetPlanHandler, BuyPlan]:
 
 
 def a_saved_plan(
-    kabum_coupon: Coupon | None = None, unverified_coupons: tuple[Coupon, ...] = ()
+    kabum_coupon: Coupon | None = None,
+    unverified_coupons: tuple[Coupon, ...] = (),
+    cashback_rules: tuple[CashbackRule, ...] = (),
 ) -> tuple[GetPlanHandler, BuyPlan]:
     created = ShoppingList.create(
         ShoppingListId.new(),
@@ -68,7 +75,9 @@ def a_saved_plan(
     rules = [ShippingRule(KABUM, Money.of("25.00")), ShippingRule(MERCADO_LIVRE_XYZ, Money.of("12.50"))]
     verified_coupons = () if kabum_coupon is None else (kabum_coupon,)
     coupons = verified_coupons + unverified_coupons
-    built = PlanProblem.build(shopping_list.lines, offers, rules, coupons=coupons, planned_at=NOW)
+    built = PlanProblem.build(
+        shopping_list.lines, offers, rules, coupons=coupons, cashback_rules=cashback_rules, planned_at=NOW
+    )
     assert isinstance(built, Ok)
     solution = PlanSolution(
         (
@@ -136,8 +145,12 @@ def test_without_unverified_coupons_the_optimistic_figures_equal_the_primary_one
 
     assert isinstance(result, Ok)
     kabum, mercado_livre = result.value.source_orders
-    assert kabum.optimistic == OptimisticOrderView(Money.of("25.00"), (), None, Money.zero(), Money.of("585.00"))
-    assert mercado_livre.optimistic == OptimisticOrderView(Money.of("12.50"), (), None, Money.zero(), Money.of("42.50"))
+    assert kabum.optimistic == OptimisticOrderView(
+        Money.of("25.00"), (), None, Money.zero(), Money.of("585.00"), (), Money.zero(), Money.of("585.00")
+    )
+    assert mercado_livre.optimistic == OptimisticOrderView(
+        Money.of("12.50"), (), None, Money.zero(), Money.of("42.50"), (), Money.zero(), Money.of("42.50")
+    )
     assert result.value.optimistic_pay_now == result.value.pay_now == Money.of("627.50")
 
 
@@ -155,7 +168,9 @@ def test_the_view_carries_the_free_shipping_coupon_that_waives_the_shipping_of_a
         "FRETEGRATIS",
         Money.of("560.00"),
     )
-    assert kabum.optimistic == OptimisticOrderView(Money.zero(), (), "FRETEGRATIS", Money.zero(), Money.of("560.00"))
+    assert kabum.optimistic == OptimisticOrderView(
+        Money.zero(), (), "FRETEGRATIS", Money.zero(), Money.of("560.00"), (), Money.zero(), Money.of("560.00")
+    )
     assert mercado_livre.free_shipping_coupon is None
     assert result.value.pay_now == result.value.optimistic_pay_now == Money.of("602.50")
 
@@ -174,13 +189,18 @@ def test_the_view_maps_the_optimistic_outcome_of_the_unverified_coupons() -> Non
     view = result.value
     kabum, mercado_livre = view.source_orders
     assert (kabum.shipping, kabum.free_shipping_coupon, kabum.total) == (Money.of("25.00"), None, Money.of("585.00"))
-    assert kabum.optimistic == OptimisticOrderView(Money.zero(), (), "FRETEKABUM", Money.zero(), Money.of("560.00"))
+    assert kabum.optimistic == OptimisticOrderView(
+        Money.zero(), (), "FRETEKABUM", Money.zero(), Money.of("560.00"), (), Money.zero(), Money.of("560.00")
+    )
     assert (mercado_livre.coupons, mercado_livre.discount) == ((), Money.zero())
     assert mercado_livre.optimistic == OptimisticOrderView(
         Money.of("12.50"),
         (AppliedCouponView("XYZ10", Money.of("10.00")),),
         None,
         Money.of("10.00"),
+        Money.of("32.50"),
+        (),
+        Money.zero(),
         Money.of("32.50"),
     )
     assert view.pay_now == Money.of("627.50")
@@ -201,6 +221,58 @@ def test_the_view_carries_the_applied_coupons_and_the_discount_of_each_order() -
     assert kabum.total == Money.of("525.00")
     assert (mercado_livre.coupons, mercado_livre.discount) == ((), Money.zero())
     assert result.value.pay_now == Money.of("567.50")
+
+
+def test_the_view_carries_the_cashback_and_the_real_total_of_each_order_and_of_the_plan() -> None:
+    handler, plan = a_saved_plan(cashback_rules=(MELIUZ_AT_KABUM, KABUM_OWN_PROGRAM))
+
+    result = handler.handle(GetPlan(plan.buy_plan_id.value))
+
+    assert isinstance(result, Ok)
+    view = result.value
+    kabum, mercado_livre = view.source_orders
+    assert kabum.earned_cashback == (
+        EarnedCashbackView(provider="Méliuz", kind="portal", amount=Money.of("16.80")),
+        EarnedCashbackView(provider="Kabum", kind="source_program", amount=Money.of("5.60")),
+    )
+    assert (kabum.total, kabum.cashback, kabum.real_total) == (
+        Money.of("585.00"),
+        Money.of("22.40"),
+        Money.of("562.60"),
+    )
+    assert (mercado_livre.earned_cashback, mercado_livre.cashback, mercado_livre.real_total) == (
+        (),
+        Money.zero(),
+        Money.of("42.50"),
+    )
+    assert kabum.optimistic.earned_cashback == kabum.earned_cashback
+    assert (kabum.optimistic.cashback, kabum.optimistic.real_total) == (Money.of("22.40"), Money.of("562.60"))
+    assert (view.pay_now, view.cashback, view.real_total) == (Money.of("627.50"), Money.of("22.40"), Money.of("605.10"))
+    assert (view.optimistic_cashback, view.optimistic_real_total) == (Money.of("22.40"), Money.of("605.10"))
+
+
+def test_the_optimistic_view_carries_the_cashback_left_by_the_unverified_coupons() -> None:
+    handler, plan = a_saved_plan(
+        unverified_coupons=(Coupon(CouponCode("TATU60"), KABUM, AmountOff(Money.of("60.00"))),),
+        cashback_rules=(MELIUZ_AT_KABUM,),
+    )
+
+    result = handler.handle(GetPlan(plan.buy_plan_id.value))
+
+    assert isinstance(result, Ok)
+    view = result.value
+    kabum, _ = view.source_orders
+    assert (kabum.cashback, kabum.real_total) == (Money.of("16.80"), Money.of("568.20"))
+    assert kabum.optimistic.earned_cashback == (
+        EarnedCashbackView(provider="Méliuz", kind="portal", amount=Money.of("15.00")),
+    )
+    assert (kabum.optimistic.total, kabum.optimistic.cashback, kabum.optimistic.real_total) == (
+        Money.of("525.00"),
+        Money.of("15.00"),
+        Money.of("510.00"),
+    )
+    assert (view.cashback, view.real_total) == (Money.of("16.80"), Money.of("610.70"))
+    assert (view.optimistic_cashback, view.optimistic_real_total) == (Money.of("15.00"), Money.of("552.50"))
 
 
 def test_an_unknown_plan_is_not_found(saved_plan: tuple[GetPlanHandler, BuyPlan]) -> None:

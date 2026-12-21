@@ -15,6 +15,8 @@ class BuyPlanSummary:
     created_at: datetime  # aware, America/Sao_Paulo
     source_order_count: int
     pay_now: Money
+    cashback: Money
+    real_total: Money
 
 
 @dataclass(frozen=True, slots=True)
