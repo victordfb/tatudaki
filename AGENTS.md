@@ -20,7 +20,7 @@ Product document: [docs/product.md](docs/product.md) (problem, language, archite
 | `contracts/` | Protobuf contracts (`tatudaki.contracts.v1`), Gradle included build | `buf lint`, `buf breaking`, `buf generate`, `./gradlew :contracts:registerSchemas` |
 | `deploy/` | Compose project `tatudaki`, provisioning and release scripts | `deploy/create-databases.ps1`, `deploy/release.ps1` |
 
-These commands are planned; they exist once the issues that create them (M1-1, M4-2, M7-1, M4-1) are done.
+The `cava/` commands exist since M1-1. The others are planned and come with M4-1, M4-2, M7-1, M7-2, M7-5 and ML-3.
 
 ## Rules specific to this project
 
