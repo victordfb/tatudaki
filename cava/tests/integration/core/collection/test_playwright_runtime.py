@@ -1,6 +1,5 @@
 """The browser runtime on a real Chromium, against a server on 127.0.0.1 and never a real site."""
 
-import os
 import re
 import socket
 import threading
@@ -44,19 +43,6 @@ from cava.core.shared_kernel.result import Err, Ok, Result
 
 KABUM, PICHAU = Source(SourceId("kabum"), "Kabum"), Source(SourceId("pichau"), "Pichau")
 NOW = datetime(2026, 12, 27, 8, 0, tzinfo=BUSINESS_TIME_ZONE)
-
-
-@pytest.fixture(scope="session")
-def chromium() -> None:
-    try:
-        with sync_playwright() as playwright:
-            playwright.chromium.launch().close()
-    except PlaywrightError as error:
-        reason = f"Chromium does not start; run `playwright install chromium`: {error.message.partition(chr(10))[0]}"
-        if os.environ.get("CI"):
-            pytest.fail(reason)
-        pytest.skip(reason)
-
 
 pytestmark = [pytest.mark.browser, pytest.mark.usefixtures("chromium")]
 

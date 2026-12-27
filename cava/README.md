@@ -19,3 +19,9 @@ uv run lint-imports
 ```
 
 Tests marked `browser` drive that Chromium against a local server, never a real site. Leave them out with `uv run pytest -m "not browser"`.
+
+Tests marked `live` read a real site, at Cava's polite pace. They are skipped unless the `-m` expression names `live`, so no other command here and no CI job runs them. Run one source's test when you want to check its connector against the site:
+
+```
+uv run pytest -m live -k kabum
+```

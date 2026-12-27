@@ -5,13 +5,15 @@ from uuid import uuid7
 
 import pytest
 
-from cava.app.composition_root import build_mediator
+from cava.app.composition_root import build_mediator, build_source_connectors
 from cava.app.database import create_database_engine, upgrade_database
 from cava.core.collection.application.commands.collect_offers import (
     CollectOffers,
     InvalidCollectionRequest,
     OffersCollected,
 )
+from cava.core.collection.domain.source import Source, SourceId
+from cava.core.collection.infrastructure.browser.browser_settings import BrowserSettings
 from cava.core.collection.infrastructure.in_memory import InMemorySourceConnectors
 from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan, InvalidShoppingList
 from cava.core.planning.application.queries.get_plan import GetPlan, PlanNotFound
@@ -68,3 +70,9 @@ def test_create_buy_plan_is_registered(mediator: Mediator) -> None:
 def test_collect_offers_is_registered(mediator: Mediator) -> None:
     assert mediator.send(CollectOffers()) == Ok(OffersCollected(()))
     assert mediator.send(CollectOffers(sources=("kabum",))) == Err(InvalidCollectionRequest(("unknown source kabum",)))
+
+
+def test_kabum_is_a_registered_source(tmp_path: Path) -> None:
+    connectors = build_source_connectors(BrowserSettings(tmp_path / "profiles"), SaoPauloClock())
+
+    assert connectors.sources() == (Source(SourceId("kabum"), "Kabum"),)
