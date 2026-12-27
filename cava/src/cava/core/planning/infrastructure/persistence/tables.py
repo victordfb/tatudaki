@@ -49,7 +49,24 @@ buy_plans = sa.Table(
     sa.Column("data_as_of", sa.Text, nullable=True),
     sa.Column("uses_stale_data", sa.Boolean, nullable=False, server_default=sa.text("0")),
     sa.Column("deadline", sa.Text, nullable=True),
+    sa.Column("proven_optimal", sa.Boolean, nullable=True),
+    sa.Column("single_store_source", sa.Text, nullable=True),
+    sa.Column("single_store_seller", sa.Text, nullable=True),
+    sa.Column("single_store_total", sa.Text, nullable=True),
+    sa.Column("cheapest_per_item_total", sa.Text, nullable=True),
     sa.Index("ix_buy_plans_created_at", "created_at"),
+)
+
+unfulfillable_lines = sa.Table(
+    "unfulfillable_lines",
+    planning_metadata,
+    sa.Column("buy_plan_id", sa.Text, sa.ForeignKey("buy_plans.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("line_number", sa.Integer, primary_key=True, autoincrement=False),
+    sa.Column("label", sa.Text, nullable=False),
+    sa.Column("quantity", sa.Integer, nullable=False),
+    sa.Column("reason", sa.Text, nullable=False),
+    sa.Column("available_units", sa.Integer, nullable=True),
+    sa.Column("refs", sa.JSON, nullable=False),
 )
 
 source_orders = sa.Table(

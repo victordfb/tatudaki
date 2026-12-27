@@ -36,7 +36,9 @@ class BuyPlanCreated:
     pay_now: Money
     cashback: Money
     real_total: Money
-    deadline_met: bool | None  # None: the list has no deadline
+    deadline_met: bool | None  # None: the list has no deadline, or nothing is bought
+    is_complete: bool  # False: some lines cannot be bought, maybe all; GetPlan says which and why
+    proven_optimal: bool  # False: the time limit came first, and a cheaper plan may exist
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,35 +51,12 @@ class InvalidShoppingList:
 
 
 @dataclass(frozen=True, slots=True)
-class NoOffersForLines:
-    line_labels: tuple[str, ...]
-    stale_only_labels: tuple[str, ...] = ()  # the lines above that include_stale would give offers to
-    undated_only_labels: tuple[str, ...] = ()  # the lines above that offers without an arrival date would serve
-
-    @property
-    def message(self) -> str:
-        message = "no offers for: " + ", ".join(self.line_labels)
-        if self.stale_only_labels:
-            message += f" (only stale offers for: {', '.join(self.stale_only_labels)})"
-        if self.undated_only_labels:
-            message += f" (only offers without an arrival date for: {', '.join(self.undated_only_labels)})"
-        return message
-
-
-@dataclass(frozen=True, slots=True)
 class MissingShippingFees:
     order_groups: tuple[str, ...]  # display names
 
     @property
     def message(self) -> str:
         return "no shipping fee for: " + ", ".join(self.order_groups)
-
-
-@dataclass(frozen=True, slots=True)
-class DemandCannotBeMet:
-    @property
-    def message(self) -> str:
-        return "the offers cannot cover every line (stock or per-customer limits)"
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,9 +68,7 @@ class PlanningFailed:
         return f"planning failed: {self.reason}"
 
 
-type CreateBuyPlanError = (
-    InvalidShoppingList | NoOffersForLines | MissingShippingFees | DemandCannotBeMet | PlanningFailed
-)
+type CreateBuyPlanError = InvalidShoppingList | MissingShippingFees | PlanningFailed
 
 
 @dataclass(frozen=True, slots=True)

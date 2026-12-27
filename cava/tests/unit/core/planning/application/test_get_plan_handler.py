@@ -8,6 +8,8 @@ import pytest
 from cava.core.planning.application.handlers.get_plan_handler import GetPlanHandler
 from cava.core.planning.application.queries.get_plan import (
     AppliedCouponView,
+    BuyPlanView,
+    CheapestPerItemView,
     EarnedCashbackView,
     ExtraItemView,
     GetPlan,
@@ -15,12 +17,22 @@ from cava.core.planning.application.queries.get_plan import (
     OptimisticOrderView,
     PlannedItemView,
     PlanNotFound,
+    SingleStoreView,
+    UnfulfillableLineView,
 )
+from cava.core.planning.domain.baselines import SingleStoreBaseline
 from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId, ExtraItem, PlannedItem, SourceOrder
 from cava.core.planning.domain.cashback import CashbackKind, CashbackRule
 from cava.core.planning.domain.coupon import AmountOff, Coupon, CouponCode, CouponVerification, FreeShipping
 from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
-from cava.core.planning.domain.plan_problem import Allocation, CouponUse, PlanProblem, PlanSolution
+from cava.core.planning.domain.plan_problem import (
+    Allocation,
+    CouponUse,
+    PlanProblem,
+    PlanSolution,
+    UnfulfillableLine,
+    UnfulfillableReason,
+)
 from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId, UsefulExtraDraft
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
 from cava.core.planning.infrastructure.in_memory import InMemoryBuyPlanRepository, InMemoryShoppingListRepository
@@ -404,3 +416,84 @@ def test_a_view_without_a_deadline_shows_none(saved_plan: tuple[GetPlanHandler, 
 
     assert isinstance(result, Ok)
     assert (result.value.deadline, result.value.deadline_met, result.value.late_items) == (None, None, ())
+
+
+def view_of(plan: BuyPlan) -> BuyPlanView:
+    created = ShoppingList.create(
+        plan.shopping_list_id, "Upgrade", PlanningMode.PURCHASE, [LineDraft("SSD", 1, ("ssd",), False, ())], NOW
+    )
+    assert isinstance(created, Ok)
+    shopping_lists, buy_plans = InMemoryShoppingListRepository(), InMemoryBuyPlanRepository()
+    shopping_lists.add(created.value)
+    buy_plans.add(plan)
+    result = GetPlanHandler(buy_plans, shopping_lists).handle(GetPlan(plan.buy_plan_id.value))
+    assert isinstance(result, Ok)
+    return result.value
+
+
+def test_the_view_shows_the_unfulfillable_lines_with_their_reasons_and_refs(
+    saved_plan: tuple[GetPlanHandler, BuyPlan],
+) -> None:
+    _, plan = saved_plan
+    refs = ("TDK-000101", "TDK-000104")
+    rtx = UnfulfillableLine(3, "RTX 5070", Quantity(3), UnfulfillableReason.INSUFFICIENT_STOCK, refs, 2)
+    fan = UnfulfillableLine(4, "Fan", Quantity(1), UnfulfillableReason.ONLY_STALE_OFFERS, ())
+
+    view = view_of(replace(plan, unfulfillable_lines=(rtx, fan)))
+
+    assert view.is_complete is False
+    assert view.unfulfillable_lines == (
+        UnfulfillableLineView(3, "RTX 5070", 3, "insufficient_stock", 2, "insufficient stock (2 of 3)", refs),
+        UnfulfillableLineView(4, "Fan", 1, "only_stale_offers", None, "only stale offers", ()),
+    )
+
+
+def test_the_view_shows_both_savings_and_names_the_store(saved_plan: tuple[GetPlanHandler, BuyPlan]) -> None:
+    _, plan = saved_plan
+    baseline = SingleStoreBaseline(MERCADO_LIVRE_XYZ, Money.of("700.00"))
+
+    view = view_of(replace(plan, single_store=baseline, cheapest_per_item_total=Money.of("600.00")))
+
+    assert view.real_total == Money.of("627.50")
+    assert view.single_store == SingleStoreView(
+        source="Mercado Livre",
+        seller="XYZ",
+        display_name="Mercado Livre \u00b7 XYZ",
+        total=Money.of("700.00"),
+        saving=Money.of("72.50"),
+        saving_percent=Decimal("10.4"),
+    )
+    assert view.cheapest_per_item == CheapestPerItemView(Money.of("600.00"), Money.of("-27.50"), Decimal("-4.6"))
+
+
+@pytest.mark.parametrize("proven_optimal", [True, False, None])
+def test_the_view_shows_whether_the_plan_is_proven_optimal(
+    saved_plan: tuple[GetPlanHandler, BuyPlan], proven_optimal: bool | None
+) -> None:
+    _, plan = saved_plan
+
+    view = view_of(replace(plan, proven_optimal=proven_optimal))
+
+    assert view.proven_optimal is proven_optimal
+    assert (view.is_complete, view.unfulfillable_lines) == (True, ())
+
+
+def test_a_view_without_recorded_baselines_shows_none(saved_plan: tuple[GetPlanHandler, BuyPlan]) -> None:
+    _, plan = saved_plan
+
+    view = view_of(replace(plan, single_store=None, cheapest_per_item_total=None))
+
+    assert (view.single_store, view.cheapest_per_item) == (None, None)
+
+
+def test_the_late_items_of_the_view_carry_the_refs_of_their_line(saved_plan: tuple[GetPlanHandler, BuyPlan]) -> None:
+    _, plan = saved_plan
+    late_arrival = date(2027, 1, 18)
+    orders = tuple(
+        replace(order, items=tuple(replace(item, expected_arrival=late_arrival) for item in order.items))
+        for order in plan.source_orders
+    )
+
+    view = view_of(replace(plan, source_orders=orders, deadline=date(2027, 1, 15)))
+
+    assert [(late.line_number, late.refs) for late in view.late_items] == [(1, ("ref-ssd",)), (2, ())]

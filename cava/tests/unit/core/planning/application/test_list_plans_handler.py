@@ -9,7 +9,13 @@ from cava.core.planning.application.queries.list_plans import BuyPlanSummary, Li
 from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId
 from cava.core.planning.domain.cashback import CashbackKind, CashbackRule
 from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
-from cava.core.planning.domain.plan_problem import Allocation, PlanProblem, PlanSolution
+from cava.core.planning.domain.plan_problem import (
+    Allocation,
+    PlanProblem,
+    PlanSolution,
+    UnfulfillableLine,
+    UnfulfillableReason,
+)
 from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
 from cava.core.planning.infrastructure.in_memory import InMemoryBuyPlanRepository, InMemoryShoppingListRepository
@@ -86,6 +92,8 @@ def test_lists_summaries_newest_first() -> None:
                 uses_stale_data=False,
                 deadline=None,
                 deadline_met=None,
+                is_complete=True,
+                proven_optimal=True,
             ),
             BuyPlanSummary(
                 buy_plan_id=older.buy_plan_id.value,
@@ -100,6 +108,8 @@ def test_lists_summaries_newest_first() -> None:
                 uses_stale_data=False,
                 deadline=None,
                 deadline_met=None,
+                is_complete=True,
+                proven_optimal=True,
             ),
         )
     )
@@ -178,3 +188,27 @@ def test_a_summary_shows_the_deadline_and_whether_it_is_met() -> None:
         met.buy_plan_id.value: (arrival, True),
         missed.buy_plan_id.value: (date(2027, 1, 15), False),
     }
+
+
+def test_a_summary_shows_whether_the_plan_is_complete_and_proven() -> None:
+    shopping_lists = InMemoryShoppingListRepository()
+    buy_plans = InMemoryBuyPlanRepository()
+    plan = a_saved_plan(shopping_lists, buy_plans, "Ryzen", 1, MORNING)
+    ssd = UnfulfillableLine(2, "SSD", Quantity(1), UnfulfillableReason.NO_OFFERS, ())
+    incomplete = replace(plan, buy_plan_id=BuyPlanId.new(), unfulfillable_lines=(ssd,), proven_optimal=False)
+    before_the_migration = replace(plan, buy_plan_id=BuyPlanId.new(), proven_optimal=None)
+    nothing_bought = replace(incomplete, buy_plan_id=BuyPlanId.new(), source_orders=(), data_as_of=None)
+    for each in (incomplete, before_the_migration, nothing_bought):
+        buy_plans.add(each)
+
+    result = ListPlansHandler(buy_plans, shopping_lists).handle(ListPlans())
+
+    assert isinstance(result, Ok)
+    assert {each.buy_plan_id: (each.is_complete, each.proven_optimal) for each in result.value} == {
+        plan.buy_plan_id.value: (True, True),
+        incomplete.buy_plan_id.value: (False, False),
+        before_the_migration.buy_plan_id.value: (True, None),
+        nothing_bought.buy_plan_id.value: (False, False),
+    }
+    [empty] = [each for each in result.value if each.buy_plan_id == nothing_bought.buy_plan_id.value]
+    assert (empty.source_order_count, empty.real_total) == (0, Money.zero())
