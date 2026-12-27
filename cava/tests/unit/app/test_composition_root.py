@@ -16,6 +16,11 @@ from cava.core.collection.application.queries.list_sources_health import ListSou
 from cava.core.collection.domain.source import Source, SourceId
 from cava.core.collection.infrastructure.browser.browser_settings import BrowserSettings
 from cava.core.collection.infrastructure.in_memory import InMemorySourceConnectors
+from cava.core.identification.application.commands.identify_product import (
+    IdentifyProduct,
+    ListingsIdentified,
+    UnknownListings,
+)
 from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan, InvalidShoppingList
 from cava.core.planning.application.queries.get_plan import GetPlan, PlanNotFound
 from cava.core.planning.application.queries.list_plans import ListPlans
@@ -75,6 +80,13 @@ def test_collect_offers_is_registered(mediator: Mediator) -> None:
 
 def test_list_sources_health_is_registered(mediator: Mediator) -> None:
     assert mediator.send(ListSourcesHealth()) == Ok(())
+
+
+def test_identify_product_is_registered(mediator: Mediator) -> None:
+    unknown = uuid7()
+
+    assert mediator.send(IdentifyProduct()) == Ok(ListingsIdentified(()))
+    assert mediator.send(IdentifyProduct((unknown,))) == Err(UnknownListings((unknown,)))
 
 
 def test_every_source_is_registered_in_order(tmp_path: Path) -> None:

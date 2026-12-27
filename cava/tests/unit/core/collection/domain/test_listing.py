@@ -1,3 +1,4 @@
+import dataclasses
 from datetime import UTC, datetime
 
 import pytest
@@ -112,3 +113,21 @@ def test_a_listing_cannot_be_closed_at_a_naive_time() -> None:
 
     with pytest.raises(ValueError, match="naive"):
         listing.closed(datetime(2026, 12, 27, 8, 0))
+
+
+@pytest.mark.parametrize("closed_at", [None, NOW])
+def test_linking_changes_only_the_product(closed_at: datetime | None) -> None:
+    listing = dataclasses.replace(Listing.first_seen(observed()), closed_at=closed_at)
+
+    linked = listing.linked_to("p1")
+
+    assert linked.product_id == "p1"
+    assert dataclasses.replace(linked, product_id=None) == listing
+    assert linked.linked_to("p2").product_id == "p2"
+    assert linked.linked_to(None) == listing
+
+
+def test_the_link_survives_an_update_with_other_codes() -> None:
+    linked = Listing.first_seen(observed()).linked_to("p1")
+
+    assert linked.updated_from(observed(identifiers=ListingIdentifiers(gtin="789"))).product_id == "p1"

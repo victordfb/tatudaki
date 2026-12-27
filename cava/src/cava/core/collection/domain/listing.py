@@ -82,5 +82,8 @@ class Listing:
             closed_at=None,
         )
 
+    def linked_to(self, product_id: str | None) -> Listing:
+        return dataclasses.replace(self, product_id=product_id)
+
     def closed(self, at: datetime) -> Listing:
         return dataclasses.replace(self, closed_at=at)

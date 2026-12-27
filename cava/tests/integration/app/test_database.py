@@ -7,6 +7,7 @@ from sqlalchemy import Engine, MetaData, inspect, text
 
 from cava.app.database import create_database_engine, upgrade_database
 from cava.core.collection.infrastructure.persistence.tables import collection_metadata
+from cava.core.identification.infrastructure.persistence.tables import identification_metadata
 from cava.core.planning.infrastructure.persistence.tables import planning_metadata
 
 PLANNING_TABLES = {
@@ -24,7 +25,9 @@ PLANNING_TABLES = {
     "optimistic_order_cashback",
 }
 COLLECTION_TABLES = {"sellers", "listings", "collection_runs", "price_snapshots", "source_health"}
-HEADS = {"planning_0008", "collection_0002"}
+IDENTIFICATION_TABLES = {"products", "product_gtins", "match_decisions"}
+EVERY_TABLE = PLANNING_TABLES | COLLECTION_TABLES | IDENTIFICATION_TABLES | {"alembic_version"}
+HEADS = {"planning_0008", "collection_0002", "identification_0001"}
 
 
 @pytest.fixture
@@ -37,10 +40,10 @@ def applied_revisions(engine: Engine) -> set[str]:
         return set(connection.execute(text("SELECT version_num FROM alembic_version")).scalars())
 
 
-def test_upgrade_creates_the_tables_of_every_context_and_records_both_heads(engine: Engine) -> None:
+def test_upgrade_creates_the_tables_of_every_context_and_records_every_head(engine: Engine) -> None:
     upgrade_database(engine)
 
-    assert set(inspect(engine).get_table_names()) == PLANNING_TABLES | COLLECTION_TABLES | {"alembic_version"}
+    assert set(inspect(engine).get_table_names()) == EVERY_TABLE
     assert applied_revisions(engine) == HEADS
 
 
@@ -49,15 +52,16 @@ def test_upgrading_an_up_to_date_database_changes_nothing(engine: Engine) -> Non
 
     upgrade_database(engine)
 
-    assert set(inspect(engine).get_table_names()) == PLANNING_TABLES | COLLECTION_TABLES | {"alembic_version"}
+    assert set(inspect(engine).get_table_names()) == EVERY_TABLE
     assert applied_revisions(engine) == HEADS
 
 
 def test_the_table_definitions_match_the_migrated_schema(engine: Engine) -> None:
     upgrade_database(engine)
     every_context = MetaData()
-    for table in (*planning_metadata.sorted_tables, *collection_metadata.sorted_tables):
-        table.to_metadata(every_context)
+    for context in (planning_metadata, collection_metadata, identification_metadata):
+        for table in context.sorted_tables:
+            table.to_metadata(every_context)
 
     with engine.connect() as connection:
         differences = compare_metadata(MigrationContext.configure(connection), every_context)

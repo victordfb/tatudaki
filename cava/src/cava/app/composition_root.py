@@ -22,6 +22,14 @@ from cava.core.collection.infrastructure.persistence.sqlite_listing_repository i
 from cava.core.collection.infrastructure.persistence.sqlite_source_health_repository import (
     SqliteSourceHealthRepository,
 )
+from cava.core.identification.application.commands.identify_product import IdentifyProduct
+from cava.core.identification.application.handlers.identify_product_handler import IdentifyProductHandler
+from cava.core.identification.infrastructure.codes_product_matcher import CodesProductMatcher
+from cava.core.identification.infrastructure.collected_listings_adapter import CollectedListingsAdapter
+from cava.core.identification.infrastructure.persistence.sqlite_match_decision_repository import (
+    SqliteMatchDecisionRepository,
+)
+from cava.core.identification.infrastructure.persistence.sqlite_product_repository import SqliteProductRepository
 from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan
 from cava.core.planning.application.handlers.create_buy_plan_handler import CreateBuyPlanHandler
 from cava.core.planning.application.handlers.get_plan_handler import GetPlanHandler
@@ -53,6 +61,7 @@ def build_mediator(
     # Each bounded context registers its handlers here as it arrives.
     _register_buy_planning(mediator, engine, clock, offer_catalog, coupon_catalog, cashback_catalog)
     _register_offer_collection(mediator, engine, clock, source_connectors)
+    _register_product_identification(mediator, engine, clock)
     return mediator
 
 
@@ -97,3 +106,15 @@ def _register_offer_collection(
         CollectOffersHandler(source_connectors, SqliteListingRepository(engine), runs, source_health, clock),
     )
     mediator.register(ListSourcesHealth, ListSourcesHealthHandler(source_connectors, source_health, runs))
+
+
+def _register_product_identification(mediator: MediatrMediator, engine: Engine, clock: Clock) -> None:
+    mediator.register(
+        IdentifyProduct,
+        IdentifyProductHandler(
+            CollectedListingsAdapter(SqliteListingRepository(engine)),
+            CodesProductMatcher(SqliteProductRepository(engine)),
+            SqliteMatchDecisionRepository(engine),
+            clock,
+        ),
+    )

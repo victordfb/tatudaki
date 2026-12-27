@@ -1,7 +1,7 @@
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Connection, Engine, Row, Select, insert, or_, select
+from sqlalchemy import ColumnElement, Connection, Engine, Row, Select, insert, or_, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from cava.core.collection.domain.collection_run import CollectionRunId
@@ -35,14 +35,18 @@ class SqliteListingRepository:
             ).one_or_none()
             return None if row is None else _listing_from(row)
 
-    def open_listings_of(self, source_id: SourceId) -> tuple[Listing, ...]:
+    def get(self, listing_id: ListingId) -> Listing | None:
         with self._engine.connect() as connection:
-            rows = connection.execute(
-                _listings_with_sellers()
-                .where(listings.c.source_id == source_id.value, listings.c.closed_at.is_(None))
-                .order_by(listings.c.id)  # uuid7 ids sort by creation time
-            )
-            return tuple(_listing_from(row) for row in rows)
+            row = connection.execute(
+                _listings_with_sellers().where(listings.c.id == str(listing_id.value))
+            ).one_or_none()
+            return None if row is None else _listing_from(row)
+
+    def open_listings(self) -> tuple[Listing, ...]:
+        return self._open_listings_where()
+
+    def open_listings_of(self, source_id: SourceId) -> tuple[Listing, ...]:
+        return self._open_listings_where(listings.c.source_id == source_id.value)
 
     def record(self, listing: Listing, snapshot: PriceSnapshot) -> None:
         if snapshot.listing_id != listing.listing_id:
@@ -84,6 +88,15 @@ class SqliteListingRepository:
                 .limit(1)
             ).one_or_none()
             return None if row is None else _snapshot_from(row)
+
+    def _open_listings_where(self, *criteria: ColumnElement[bool]) -> tuple[Listing, ...]:
+        with self._engine.connect() as connection:
+            rows = connection.execute(
+                _listings_with_sellers()
+                .where(listings.c.closed_at.is_(None), *criteria)
+                .order_by(listings.c.id)  # uuid7 ids sort by creation time
+            )
+            return tuple(_listing_from(row) for row in rows)
 
 
 def _listings_with_sellers() -> Select[Any]:
