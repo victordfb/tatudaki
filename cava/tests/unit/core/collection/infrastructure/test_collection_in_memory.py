@@ -114,3 +114,24 @@ def test_the_health_of_a_source_is_replaced_and_listed_by_source_id() -> None:
     assert stored.get(KABUM) == changed
     assert stored.get(SourceId("pichau")) is None
     assert stored.list_all() == (changed, terabyte)
+
+
+def test_listings_are_found_by_id_open_or_closed() -> None:
+    listings, one, closed = InMemoryListingRepository(), a_listing("1"), a_listing("2").closed(NOW)
+    listings.save(one)
+    listings.save(closed)
+
+    assert listings.get(one.listing_id) == one
+    assert listings.get(closed.listing_id) == closed
+    assert listings.get(ListingId.new()) is None
+
+
+def test_the_open_listings_of_every_source_come_oldest_first() -> None:
+    listings, first, closed = InMemoryListingRepository(), a_listing("1"), a_listing("2").closed(NOW)
+    second = dataclasses.replace(a_listing("3"), source_id=SourceId("terabyte"), seller=Seller("terabyte", "Terabyte"))
+    third = a_listing("4")
+    for listing in (third, closed, second, first):
+        listings.save(listing)
+
+    assert listings.open_listings() == (first, second, third)
+    assert listings.open_listings_of(KABUM) == (first, third)

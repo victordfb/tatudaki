@@ -230,6 +230,28 @@ def test_open_listings_are_those_of_the_source_oldest_first(listings: SqliteList
     assert listings.open_listings_of(TERABYTE) == (first, second)
 
 
+def test_the_open_listings_of_every_source_come_oldest_first(listings: SqliteListingRepository) -> None:
+    first, second, third = a_listing("1"), a_listing("2", KABUM), a_listing("3")
+    for listing in (third, a_listing("4").closed(NOW), second, a_listing("5", KABUM).closed(NOW), first):
+        listings.save(listing)
+
+    assert listings.open_listings() == (first, second, third)
+
+
+def test_without_listings_none_is_open(listings: SqliteListingRepository) -> None:
+    assert listings.open_listings() == ()
+
+
+def test_a_listing_is_found_by_id_open_or_closed(listings: SqliteListingRepository) -> None:
+    one, closed = a_listing("1", seller=Seller("77", "Peças do Zé", "98% positivas")), a_listing("2").closed(NOW)
+    listings.save(one)
+    listings.save(closed)
+
+    assert listings.get(one.listing_id) == one
+    assert listings.get(closed.listing_id) == closed
+    assert listings.get(ListingId.new()) is None
+
+
 def test_the_latest_public_seller_data_is_shared_by_its_listings(
     listings: SqliteListingRepository, runs: SqliteCollectionRunRepository
 ) -> None:

@@ -90,7 +90,8 @@ def test_downgrading_the_collection_branch_leaves_the_planning_data_intact(engin
     assert not COLLECTION_TABLES & set(inspect(engine).get_table_names())
     assert SqliteShoppingListRepository(engine).get(shopping_list.shopping_list_id) == shopping_list
     with engine.connect() as connection:
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalars().all() == ["planning_0008"]
+        remaining = set(connection.execute(text("SELECT version_num FROM alembic_version")).scalars())
+    assert remaining == {"planning_0008", "identification_0001"}
 
     upgrade_database(engine)
 
@@ -121,7 +122,7 @@ def test_the_health_table_is_added_and_removed_without_touching_the_collected_da
     assert all(before.values())
     assert "source_health" not in tables
 
-    upgrade_database(engine)
+    migrate(engine, "collection_0002")
 
     assert set(inspect(engine).get_table_names()) == tables | {"source_health"}
     assert rows_of(engine) == before

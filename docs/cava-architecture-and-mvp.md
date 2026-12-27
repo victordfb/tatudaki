@@ -100,7 +100,7 @@ A single price off by 10× or more from the last valid one marks only that listi
 ## 5. Module 2: Identify (same product, different listings)
 
 Generic, no category knowledge:
-1. **Exact codes first:** EAN/GTIN, manufacturer part number.
+1. **Exact codes first:** EAN/GTIN, then brand + manufacturer part number. Codes that point to two different products link nothing and go to review.
 2. **Brand + model text match** when codes are missing.
 3. **AI-assisted match** for what's left (a language model compares the title with the few closest known products). Optional, behind its own interface.
 4. **Review queue:** uncertain matches go to a person once; the answer is remembered.
@@ -386,7 +386,9 @@ Cava never buys on its own. A person places each order.
 These tables are conceptual. The Alembic migrations in `cava/` are the real schema.
 
 ```
-products         (id, name, brand, model, ean, mpn)
+products         (id, name, brand, model, mpn)
+product_gtins    (gtin, product_id)                               ← a product may have several EANs
+match_decisions  (listing_id, outcome: linked/unmatched/conflict, basis: EAN/MPN, product_id, both products of a conflict, decided_at)
 sources          (id, name, type, shipping_rule)
 sellers          (id, source_id, external_id)
 listings         (id, source_id, seller_id, product_id, url, condition, max_per_customer)
@@ -483,7 +485,7 @@ class CashbackProvider(Protocol):
     def fetch(self, source_id: str) -> list[CashbackRule]: ...
 
 class ProductMatcher(Protocol):
-    def match(self, offer: Offer, candidates: list[Product]) -> MatchResult: ...  # product + confidence
+    def match(self, identifiers: ProductIdentifiers) -> MatchDecision: ...  # Linked (product + basis), Conflict or Unmatched
 
 class PlanSolver(Protocol):
     def solve(self, problem: PlanProblem, time_limit: timedelta) -> Result[PlanSolution, SolverGaveUp]: ...
@@ -508,7 +510,7 @@ Domain objects are plain dataclasses with no imports from adapters. Money is alw
 |---|---|---|
 | `CollectOffers` | sources, product/watchlist | new price snapshots (suspect ones marked), health status |
 | `ListSourcesHealth` | nothing | per source: health, reason, since when, last run and last healthy run, whether its offers are stale |
-| `IdentifyProduct` | raw offer | linked product or review item |
+| `IdentifyProduct` | listing ids (none: every open listing) | per listing: linked product and basis, unmatched, or conflict with both products (review items come with #22) |
 | `CreateBuyPlan` | shopping list (mode, deadline, refs), options | `BuyPlan` (orders, coupons, payment, shipping, cashback, extras, expected arrivals, deadline met, unfulfillable lines, saving); published if it came from Kafka |
 | `MonitorWatchlists` | schedule tick | collections run, plans refreshed, alerts raised |
 | `RaiseAlert` | alert rule result | alert stored + sent to every enabled channel |

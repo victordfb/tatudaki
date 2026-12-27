@@ -8,6 +8,7 @@ from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.pool import ConnectionPoolEntry
 
 import cava.core.collection.infrastructure.persistence.migrations as collection_migrations
+import cava.core.identification.infrastructure.persistence.migrations as identification_migrations
 import cava.core.planning.infrastructure.persistence.migrations as planning_migrations
 
 # Each bounded context keeps its revisions in its own folder as an independent Alembic branch
@@ -16,6 +17,7 @@ import cava.core.planning.infrastructure.persistence.migrations as planning_migr
 MIGRATION_VERSION_LOCATIONS: tuple[str, ...] = (
     str(Path(planning_migrations.__file__).parent),
     str(Path(collection_migrations.__file__).parent),
+    str(Path(identification_migrations.__file__).parent),
 )
 
 _ALEMBIC_ENVIRONMENT = Path(__file__).parent / "migrations"

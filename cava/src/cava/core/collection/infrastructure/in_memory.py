@@ -58,13 +58,22 @@ class InMemoryListingRepository:
         listing = self._listings.get(key)
         return None if listing is None else self._with_latest_seller(listing)
 
-    def open_listings_of(self, source_id: SourceId) -> tuple[Listing, ...]:
-        open_listings = [
-            self._with_latest_seller(listing)
-            for listing in self._listings.values()
-            if listing.source_id == source_id and listing.is_open
-        ]
+    def get(self, listing_id: ListingId) -> Listing | None:
+        return next(
+            (
+                self._with_latest_seller(listing)
+                for listing in self._listings.values()
+                if listing.listing_id == listing_id
+            ),
+            None,
+        )
+
+    def open_listings(self) -> tuple[Listing, ...]:
+        open_listings = [self._with_latest_seller(listing) for listing in self._listings.values() if listing.is_open]
         return tuple(sorted(open_listings, key=lambda listing: listing.listing_id.value))
+
+    def open_listings_of(self, source_id: SourceId) -> tuple[Listing, ...]:
+        return tuple(listing for listing in self.open_listings() if listing.source_id == source_id)
 
     def record(self, listing: Listing, snapshot: PriceSnapshot) -> None:
         snapshot_key = (snapshot.listing_id, snapshot.run_id)
