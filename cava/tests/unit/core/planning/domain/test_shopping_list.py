@@ -156,9 +156,16 @@ def test_line_accepts_a_new_offer_for_any_accepted_product() -> None:
     assert a_line().accepts(an_offer("ryzen-5-7600x"))
 
 
+@pytest.mark.parametrize("condition", [Condition.USED, Condition.REFURBISHED, Condition.UNKNOWN])
 @pytest.mark.parametrize(("used_allowed", "accepted"), [(False, False), (True, True)])
-def test_line_accepts_a_used_offer_only_when_used_is_allowed(used_allowed: bool, accepted: bool) -> None:
-    assert a_line(used_allowed=used_allowed).accepts(an_offer("ryzen-5-7600", Condition.USED)) is accepted
+def test_line_accepts_an_offer_that_counts_as_used_only_when_used_is_allowed(
+    used_allowed: bool, accepted: bool, condition: Condition
+) -> None:
+    assert a_line(used_allowed=used_allowed).accepts(an_offer("ryzen-5-7600", condition)) is accepted
+
+
+def test_a_line_that_allows_used_offers_still_accepts_new_ones() -> None:
+    assert a_line(used_allowed=True).accepts(an_offer("ryzen-5-7600"))
 
 
 def create_with_extras(
@@ -265,8 +272,9 @@ def test_a_useful_extra_accepts_only_new_offers_of_its_products() -> None:
     useful_extra = UsefulExtra("Pasta térmica", (ProductId("pasta"),))
 
     assert useful_extra.accepts(an_offer("pasta"))
-    assert not useful_extra.accepts(an_offer("pasta", Condition.USED))
     assert not useful_extra.accepts(an_offer("cabo"))
+    for condition in (Condition.USED, Condition.REFURBISHED, Condition.UNKNOWN):
+        assert not useful_extra.accepts(an_offer("pasta", condition))
 
 
 def test_direct_construction_of_invalid_useful_extras_raises() -> None:

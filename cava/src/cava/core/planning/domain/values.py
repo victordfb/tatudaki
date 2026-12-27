@@ -47,6 +47,13 @@ class OrderGroup:
 class Condition(StrEnum):
     NEW = "new"
     USED = "used"
+    REFURBISHED = "refurbished"
+    UNKNOWN = "unknown"
+
+    @property
+    def counts_as_used(self) -> bool:
+        """Everything not known to be new is treated as used (BR-COL-12)."""
+        return self is not Condition.NEW
 
 
 class PaymentMethod(StrEnum):

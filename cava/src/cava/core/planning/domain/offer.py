@@ -1,11 +1,13 @@
 import dataclasses
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, ProductId
 from cava.core.shared_kernel.money import Money
+
+STALE_AFTER = timedelta(hours=24)
 
 
 @dataclass(frozen=True, slots=True, order=True)
@@ -51,6 +53,10 @@ class Offer:
         """Units one customer can buy: the smallest known bound, or None (unlimited) when neither is known."""
         known_bounds = [bound for bound in (self.stock, self.per_customer_limit) if bound is not None]
         return min(known_bounds) if known_bounds else None
+
+    def is_older_than(self, age: timedelta, now: datetime) -> bool:
+        # In UTC, because Python subtracts wall-clock times when both datetimes share one time zone object.
+        return now.astimezone(UTC) - self.seen_at.astimezone(UTC) > age
 
     def unit_price_for(self, payment_method: PaymentMethod) -> Money | None:
         return self.unit_prices.get(payment_method)

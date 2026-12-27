@@ -86,7 +86,7 @@ def shipping(*fees: tuple[OrderGroup, str]) -> tuple[ShippingRule, ...]:
 
 
 def built(lines: list[Line], offers: list[Offer], rules: tuple[ShippingRule, ...]) -> PlanProblem:
-    match PlanProblem.build(lines, offers, rules):
+    match PlanProblem.build(lines, offers, rules, planned_at=NOW):
         case Ok(problem):
             return problem
         case Err(rejected):

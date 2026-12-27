@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 
@@ -81,6 +82,8 @@ def test_lists_summaries_newest_first() -> None:
                 pay_now=Money.of("2108.00"),
                 cashback=Money.zero(),
                 real_total=Money.of("2108.00"),
+                data_as_of=MORNING,
+                uses_stale_data=False,
             ),
             BuyPlanSummary(
                 buy_plan_id=older.buy_plan_id.value,
@@ -91,6 +94,8 @@ def test_lists_summaries_newest_first() -> None:
                 pay_now=Money.of("1059.00"),
                 cashback=Money.zero(),
                 real_total=Money.of("1059.00"),
+                data_as_of=MORNING,
+                uses_stale_data=False,
             ),
         )
     )
@@ -126,3 +131,23 @@ def test_a_plan_whose_list_is_missing_is_a_data_integrity_bug() -> None:
 
     with pytest.raises(LookupError, match="missing shopping list"):
         ListPlansHandler(buy_plans, InMemoryShoppingListRepository()).handle(ListPlans())
+
+
+def test_a_summary_shows_the_stale_flag_and_the_as_of_even_when_unknown() -> None:
+    shopping_lists = InMemoryShoppingListRepository()
+    buy_plans = InMemoryBuyPlanRepository()
+    plan = a_saved_plan(shopping_lists, buy_plans, "Ryzen", 1, MORNING)
+    yesterday = MORNING - timedelta(days=1)
+    flagged = replace(plan, buy_plan_id=BuyPlanId.new(), data_as_of=yesterday, uses_stale_data=True)
+    before_the_migration = replace(plan, buy_plan_id=BuyPlanId.new(), data_as_of=None)
+    buy_plans.add(flagged)
+    buy_plans.add(before_the_migration)
+
+    result = ListPlansHandler(buy_plans, shopping_lists).handle(ListPlans())
+
+    assert isinstance(result, Ok)
+    assert {summary.buy_plan_id: (summary.data_as_of, summary.uses_stale_data) for summary in result.value} == {
+        plan.buy_plan_id.value: (MORNING, False),
+        flagged.buy_plan_id.value: (yesterday, True),
+        before_the_migration.buy_plan_id.value: (None, False),
+    }

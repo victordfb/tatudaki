@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from cava.core.planning.domain.offer import Offer
-from cava.core.planning.domain.values import Condition, PlanningMode, ProductId, Quantity
+from cava.core.planning.domain.values import PlanningMode, ProductId, Quantity
 from cava.core.shared_kernel.result import Err, Ok, Result
 
 DEFAULT_EXTRA_UNITS_CAP = 1
@@ -44,7 +44,7 @@ class Line:
             )
 
     def accepts(self, offer: Offer) -> bool:
-        return offer.product_id in self.accepted_products and (offer.condition is Condition.NEW or self.used_allowed)
+        return offer.product_id in self.accepted_products and (self.used_allowed or not offer.condition.counts_as_used)
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +75,7 @@ class UsefulExtra:
             raise ValueError(f"useful extra {self.label}: a product is listed twice")
 
     def accepts(self, offer: Offer) -> bool:
-        return offer.product_id in self.accepted_products and offer.condition is Condition.NEW
+        return offer.product_id in self.accepted_products and not offer.condition.counts_as_used
 
 
 @dataclass(frozen=True, slots=True)

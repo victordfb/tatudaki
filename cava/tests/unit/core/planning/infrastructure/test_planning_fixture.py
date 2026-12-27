@@ -601,7 +601,7 @@ def test_one_single_use_code_at_several_sellers_is_accepted() -> None:
         (setting(OFFER, "stock", 1.5), "'stock' in offers[0] must be an integer or null"),
         (setting((), "shopping_list", []), "shopping_list must be an object"),
         (setting(("shopping_list",), "mode", "maybe"), "unknown mode 'maybe' in shopping_list"),
-        (setting(OFFER, "condition", "refurbished"), "unknown condition in offers[0]: 'refurbished'"),
+        (setting(OFFER, "condition", "broken"), "unknown condition in offers[0]: 'broken'"),
         (
             setting(OFFER, "unit_prices", {"boleto": "1.00"}),
             "unknown payment method in offers[0].unit_prices: 'boleto'",
@@ -831,6 +831,61 @@ def test_the_business_rules_of_extras_are_left_to_the_handler() -> None:
     ],
 )
 def test_malformed_extras_are_rejected(mutation: Mutation, expected_reason: str) -> None:
+    document = copy.deepcopy(PINNED_EXAMPLE)
+    mutation(document)
+
+    assert expected_reason in rejection_of(document)
+
+
+@pytest.mark.parametrize("condition", list(Condition))
+def test_every_condition_is_read(condition: Condition) -> None:
+    document = copy.deepcopy(PINNED_EXAMPLE)
+    setting(OFFER, "condition", condition.value)(document)
+
+    [offer] = parsed(document).offer_catalog.offers_for(frozenset({RYZEN}))
+
+    assert offer.condition is condition
+
+
+@pytest.mark.parametrize("include_stale", [True, False])
+def test_include_stale_is_read_into_the_command(include_stale: bool) -> None:
+    document = copy.deepcopy(PINNED_EXAMPLE)
+    document["include_stale"] = include_stale
+
+    assert parsed(document).create_buy_plan.include_stale is include_stale
+
+
+def test_failing_sources_are_read_into_the_offer_catalog() -> None:
+    document = copy.deepcopy(PINNED_EXAMPLE)
+    document["failing_sources"] = ["Pichau", "Mercado Livre"]
+
+    catalog = parsed(document).offer_catalog
+
+    assert catalog.failing_sources_for(frozenset({"Kabum", "Pichau"})) == {"Pichau"}
+
+
+def test_a_document_without_the_staleness_keys_still_loads_with_the_defaults() -> None:
+    fixture = parsed(PINNED_EXAMPLE)
+
+    assert fixture.create_buy_plan.include_stale is False
+    assert fixture.offer_catalog.failing_sources_for(frozenset({"Kabum"})) == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected_reason"),
+    [
+        *(
+            (setting((), "include_stale", value), "'include_stale' in the document must be true or false")
+            for value in ("yes", 1, None)
+        ),
+        (setting(SHOPPING_LIST, "include_stale", True), "unknown key 'include_stale' in shopping_list"),
+        (setting((), "failing_sources", "Pichau"), "'failing_sources' in the document must be a list"),
+        (setting((), "failing_sources", [7]), "'failing_sources' in the document must be a list"),
+        (setting((), "failing_sources", ["Pichau", " "]), "'failing_sources' in the document has a blank source"),
+        (setting((), "failing_sources", ["Pichau", "Pichau"]), "duplicate failing source 'Pichau'"),
+    ],
+)
+def test_malformed_staleness_input_is_rejected(mutation: Mutation, expected_reason: str) -> None:
     document = copy.deepcopy(PINNED_EXAMPLE)
     mutation(document)
 

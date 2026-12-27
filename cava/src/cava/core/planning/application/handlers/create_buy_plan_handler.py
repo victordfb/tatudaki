@@ -72,6 +72,7 @@ class CreateBuyPlanHandler:
         sources = frozenset(group.source for group in order_groups)
         shipping_rules = self._offer_catalog.shipping_rules_for(order_groups)
         pix_rules = self._offer_catalog.pix_rules_for(sources)
+        failing_sources = self._offer_catalog.failing_sources_for(sources)
         coupons = self._coupon_catalog.coupons_for(order_groups)
         coupon_price_bases = self._coupon_catalog.coupon_price_bases_for(sources)
         cashback_rules = self._cashback_catalog.cashback_rules_for(sources)
@@ -85,9 +86,11 @@ class CreateBuyPlanHandler:
             cashback_rules=cashback_rules,
             planned_at=now,
             useful_extras=shopping_list.useful_extras,
+            failing_sources=failing_sources,
+            include_stale=request.include_stale,
         ):
-            case Err(LinesWithoutOffers(line_labels)):
-                return Err(NoOffersForLines(line_labels))
+            case Err(LinesWithoutOffers(line_labels, stale_only_labels)):
+                return Err(NoOffersForLines(line_labels, stale_only_labels))
             case Err(MissingShippingRules(groups_without_rules)):
                 return Err(MissingShippingFees(tuple(group.display_name for group in groups_without_rules)))
             case Ok(problem):

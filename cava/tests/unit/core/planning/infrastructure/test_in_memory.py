@@ -82,6 +82,17 @@ def test_offer_catalog_has_no_pix_rules_by_default() -> None:
     assert InMemoryOfferCatalog([], []).pix_rules_for(frozenset({"Kabum"})) == ()
 
 
+def test_offer_catalog_returns_the_failing_ones_among_the_requested_sources() -> None:
+    catalog = InMemoryOfferCatalog([], [], failing_sources=["Pichau", "Terabyte"])
+
+    assert catalog.failing_sources_for(frozenset({"Kabum", "Pichau"})) == {"Pichau"}
+    assert catalog.failing_sources_for(frozenset()) == frozenset()
+
+
+def test_offer_catalog_has_no_failing_sources_by_default() -> None:
+    assert InMemoryOfferCatalog([], []).failing_sources_for(frozenset({"Kabum"})) == frozenset()
+
+
 def a_coupon(code: str, group: OrderGroup) -> Coupon:
     return Coupon(CouponCode(code), group, AmountOff(Money.of("50.00")))
 

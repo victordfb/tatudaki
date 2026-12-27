@@ -49,6 +49,8 @@ class SqliteBuyPlanRepository:
                     id=buy_plan_id,
                     shopping_list_id=str(buy_plan.shopping_list_id.value),
                     created_at=instant_to_text(buy_plan.created_at),
+                    data_as_of=None if buy_plan.data_as_of is None else instant_to_text(buy_plan.data_as_of),
+                    uses_stale_data=buy_plan.uses_stale_data,
                 )
             )
             connection.execute(
@@ -172,6 +174,8 @@ def _load_buy_plan(connection: Connection, plan_row: Row[Any]) -> BuyPlan:
             )
             for order_row in order_rows
         ),
+        data_as_of=None if plan_row.data_as_of is None else text_to_instant(plan_row.data_as_of),
+        uses_stale_data=plan_row.uses_stale_data,
     )
 
 
