@@ -1,7 +1,5 @@
 import re
-from dataclasses import dataclass
 from http import HTTPStatus
-from urllib.parse import urljoin, urlsplit
 
 from cava.core.collection.domain.connector_failure import ConnectorFailure, FailureKind
 from cava.core.collection.domain.listing_details import Condition, Seller
@@ -17,6 +15,11 @@ from cava.core.collection.infrastructure.connectors.embedded_data import (
     value_at,
 )
 from cava.core.collection.infrastructure.connectors.html_document import HtmlDocument
+from cava.core.collection.infrastructure.connectors.numbered_product_address import (
+    ProductAddress,
+    is_another_product,
+    product_address_of,
+)
 from cava.core.collection.infrastructure.connectors.product_page_rules import (
     ShownPrice,
     condition_of,
@@ -33,29 +36,10 @@ KABUM_ID = SourceId("kabum")
 
 _KABUM_SELLER = Seller(KABUM_ID.value, "KaBuM!")
 _GONE_STATUSES = frozenset({HTTPStatus.NOT_FOUND, HTTPStatus.GONE})
-_PRODUCT_PATH = re.compile(r"/produto/(?P<id>[0-9]+)(?:/[^/\s\ud800-\udfff]*)?/?")
 
 _NOT_FOUND = re.compile(r"\W*(?:ops\W+)?produto não encontrado\b", re.IGNORECASE)
 _SOLD_OUT = re.compile(r"(?:produto )?esgotado[.!]?", re.IGNORECASE)
 _MEMBER_PROGRAMME = re.compile(r"\bprime\b", re.IGNORECASE)
-
-
-@dataclass(frozen=True, slots=True)
-class ProductAddress:
-    host: str
-    external_id: str
-    url: str  # without query string and fragment
-
-
-def product_address_of(url: str, base_url: str = "") -> ProductAddress | None:
-    try:
-        parts = urlsplit(urljoin(base_url, url.strip()))
-    except ValueError:  # such as an unclosed "[" in the host
-        return None
-    path = _PRODUCT_PATH.fullmatch(parts.path)
-    if path is None or parts.scheme not in ("http", "https"):
-        return None
-    return ProductAddress(parts.netloc.lower(), path["id"], f"{parts.scheme}://{parts.netloc}{parts.path}")
 
 
 def parse_product_page(page: LoadedPage) -> Result[ObservedListing | ListingGone, ConnectorFailure]:
@@ -74,7 +58,7 @@ def _read_page(page: LoadedPage) -> Result[ObservedListing | ListingGone, str]:
     if (requested.host, requested.external_id) != (address.host, address.external_id):
         return Err("the address led to another product")
     document = HtmlDocument.parse(page.html)
-    own_text = text_of_the_product(document, lambda href: _is_another_product(href, address))
+    own_text = text_of_the_product(document, lambda href: is_another_product(href, address))
     product = value_at(parse_json(document.script_by_id("__NEXT_DATA__")), "props", "pageProps", "product")
     if not isinstance(product, dict):
         if any(_NOT_FOUND.match(block) for block in own_text):
@@ -165,8 +149,3 @@ def _is_out_of_stock(product: object, structured: object, own_text: tuple[str, .
     ):
         return Ok(True)
     return Ok(False) if is_available is True else Err("product.available is missing")
-
-
-def _is_another_product(href: str, address: ProductAddress) -> bool:
-    target = product_address_of(href, address.url)
-    return target is not None and target.external_id != address.external_id

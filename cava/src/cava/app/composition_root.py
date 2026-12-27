@@ -8,6 +8,7 @@ from cava.core.collection.infrastructure.browser.browser_settings import Browser
 from cava.core.collection.infrastructure.browser.playwright_source_connectors import PlaywrightSourceConnectors
 from cava.core.collection.infrastructure.connectors.kabum.kabum_connector import KABUM, KabumConnector
 from cava.core.collection.infrastructure.connectors.pichau.pichau_connector import PICHAU, PichauConnector
+from cava.core.collection.infrastructure.connectors.terabyte.terabyte_connector import TERABYTE, TerabyteConnector
 from cava.core.collection.infrastructure.persistence.sqlite_collection_run_repository import (
     SqliteCollectionRunRepository,
 )
@@ -48,7 +49,8 @@ def build_mediator(
 
 def build_source_connectors(settings: BrowserSettings, clock: Clock) -> SourceConnectors:
     """Build it once and keep it while the app is open: it holds each source's wait between pages."""
-    return PlaywrightSourceConnectors(settings, clock, {KABUM: KabumConnector, PICHAU: PichauConnector})
+    connectors = {KABUM: KabumConnector, PICHAU: PichauConnector, TERABYTE: TerabyteConnector}
+    return PlaywrightSourceConnectors(settings, clock, connectors)
 
 
 def _register_buy_planning(

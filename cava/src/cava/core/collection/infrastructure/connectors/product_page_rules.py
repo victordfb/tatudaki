@@ -20,9 +20,8 @@ _NOT_THE_PRODUCT_TAGS = frozenset({"header", "footer", "nav"})
 _STRUCK_OUT_TAGS = frozenset({"del", "s", "strike"})
 
 _BELOW_THE_CEILING = r"(?:[0-9]{1,3}(?:\.[0-9]{3}){1,2}|[0-9]{1,9})"  # reais, up to 999.999.999
-_SINGLE_PAYMENT = re.compile(
-    rf"(?<![0-9.,])1 ?x (?:de )?(?P<price>R\$ ?{_BELOW_THE_CEILING}(?:,[0-9]{{2}})?)(?![0-9]|[.,][0-9])", re.IGNORECASE
-)
+BRL_AMOUNT = rf"R\$ ?{_BELOW_THE_CEILING}(?:,[0-9]{{2}})?(?![0-9]|[.,][0-9])"
+_SINGLE_PAYMENT = re.compile(rf"(?<![0-9.,])1 ?x (?:de )?(?P<price>{BRL_AMOUNT})", re.IGNORECASE)
 _LIMIT_PER_CUSTOMER = re.compile(
     r"\blimite de (?P<limit>[0-9]{1,6}) ?(?:unidades?|unidade\(s\))? ?por (?:cpf|cliente)\b", re.IGNORECASE
 )
@@ -40,6 +39,9 @@ _DECLARED_CONDITIONS = {
     "refurbishedcondition": Condition.REFURBISHED,
 }
 _OUT_OF_STOCK_AVAILABILITIES = frozenset({"outofstock", "soldout", "discontinued"})
+
+_SOLD_BY = r"\bvendido(?: e \w+)? por\b"
+_ENDS_WITH_SOLD_BY = re.compile(rf".*{_SOLD_BY} ?:?", re.IGNORECASE)
 
 _CODE_LABEL_ALONE = re.compile(r"(?:EAN|GTIN|Part Number|MPN|Modelo) ?:?", re.IGNORECASE)
 _GTIN_LABEL = re.compile(r"\W*(?:EAN|GTIN) ?: ?(?P<code>[0-9]{8,14})\b", re.IGNORECASE)
@@ -123,6 +125,24 @@ def condition_of(
 
 def is_declared_out_of_stock(structured: object) -> bool:
     return schema_term_of(value_at(first_offer_of(structured), "availability")) in _OUT_OF_STOCK_AVAILABILITIES
+
+
+def require_sold_by(
+    store_name: str, structured: object, own_text: tuple[str, ...], *, spelling: str
+) -> Result[None, str]:
+    """For a store that is always its own seller: a price from another seller must not be stored as the store's.
+
+    `spelling` is the regular expression of the store's name, and `store_name` is the name in the messages.
+    """
+    seller = value_at(first_offer_of(structured), "seller")
+    declared = value_at(seller, "name") if isinstance(seller, dict) else seller
+    # A name that cannot be read is not the store's either.
+    if declared is not None and re.match(rf"{spelling}\b", text_of(declared) or "", re.IGNORECASE) is None:
+        return Err(f"offers.seller in the JSON-LD is not {store_name}")
+    sold_by_another = re.compile(rf"{_SOLD_BY}(?! ?:? ?{spelling}\b)", re.IGNORECASE)
+    if any(sold_by_another.search(block) for block in with_labels_joined(own_text, _ENDS_WITH_SOLD_BY)):
+        return Err(f'the "Vendido por" text does not name {store_name}')
+    return Ok(None)
 
 
 def structured_identifiers(structured: object) -> ListingIdentifiers:
