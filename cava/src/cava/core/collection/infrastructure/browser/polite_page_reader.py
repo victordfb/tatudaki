@@ -1,12 +1,13 @@
 from collections.abc import Callable
 from http import HTTPStatus
-from urllib.parse import urldefrag, urlsplit
+from urllib.parse import urldefrag, urlsplit, urlunsplit
 
 from cava.core.collection.domain.connector_failure import ConnectorFailure, FailureKind
 from cava.core.collection.infrastructure.browser.page_loader import PageLoader
 from cava.core.collection.infrastructure.browser.page_pacer import PagePacer
 from cava.core.collection.infrastructure.browser.page_reader import LoadedPage
 from cava.core.collection.infrastructure.browser.robots_policy import RobotsPolicy
+from cava.core.collection.infrastructure.human_check import asks_for_human_check
 from cava.core.shared_kernel.result import Err, Ok, Result
 
 _GONE_STATUSES = frozenset({HTTPStatus.NOT_FOUND, HTTPStatus.GONE})
@@ -34,6 +35,8 @@ class PolitePageReader:
         result = (
             self._require_allowed(address)
             .and_then(lambda _: self._paced(lambda: self._loader.load(address, wait_for)))
+            # First, because a check often comes as an HTTP error or at an address robots.txt forbids.
+            .and_then(_require_no_human_check)
             .and_then(_require_readable_status)
             .and_then(self._require_allowed_destination)
         )
@@ -82,6 +85,13 @@ class PolitePageReader:
     def _load_in_turn[T](self, load: Callable[[], Result[T, ConnectorFailure]]) -> Result[T, ConnectorFailure]:
         with self._pacer.page_load():
             return load()
+
+
+def _require_no_human_check(page: LoadedPage) -> Result[LoadedPage, ConnectorFailure]:
+    if not asks_for_human_check(page):
+        return Ok(page)
+    address = urlunsplit(urlsplit(page.requested_url)._replace(query="", fragment=""))
+    return Err(ConnectorFailure(FailureKind.HUMAN_CHECK, f"{address} asked for a human check"))
 
 
 def _require_readable_status(page: LoadedPage) -> Result[LoadedPage, ConnectorFailure]:

@@ -12,11 +12,13 @@ class SourceRunOutcome:
     run_id: UUID
     source: str
     status: Literal["completed", "failed"]
-    snapshots: int
+    snapshots: int  # suspect ones included
+    suspect_snapshots: int
     closed_listings: int
     failed_reads: int
     failure_kind: str | None  # None: the run completed
     failure_detail: str | None
+    health: str | None  # of the source after this run: "healthy", "failing" or "blocked"; None: never read
 
 
 @dataclass(frozen=True, slots=True)

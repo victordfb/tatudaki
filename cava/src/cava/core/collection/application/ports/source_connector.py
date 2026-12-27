@@ -1,7 +1,6 @@
 from typing import Protocol
 
 from cava.core.collection.domain.connector_failure import ConnectorFailure
-from cava.core.collection.domain.connector_health import ConnectorHealth
 from cava.core.collection.domain.listing import Listing
 from cava.core.collection.domain.observation import ListingGone, ObservedListing
 from cava.core.collection.domain.product_query import ProductQuery
@@ -21,5 +20,3 @@ class SourceConnector(Protocol):
     ) -> Result[ShippingQuote | None, ConnectorFailure]:
         """None: the source does not deliver this basket to the CEP."""
         ...
-
-    def health(self) -> ConnectorHealth: ...

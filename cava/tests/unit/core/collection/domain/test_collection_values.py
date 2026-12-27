@@ -163,3 +163,65 @@ def test_a_failure_detail_is_one_line_of_at_most_500_characters() -> None:
 
     assert failure.detail.startswith("first second x")
     assert len(failure.detail) == 500
+
+
+def is_suspect(new: tuple[str | None, str | None], valid: tuple[str | None, str | None]) -> bool:
+    """Prices are given as card and PIX."""
+    card, pix, valid_card, valid_pix = (None if text is None else Money.of(text) for text in (*new, *valid))
+    last_valid = snapshot(valid_card, valid_pix, None)
+    stock = 0 if card is None and pix is None else None
+    taken = PriceSnapshot.of(observe(card, pix, stock), last_valid.listing_id, CollectionRunId.new(), last_valid)
+    assert (taken.card_price, taken.pix_price) == (card, pix)  # a suspect price is stored as it was seen
+    return taken.suspect
+
+
+@pytest.mark.parametrize(
+    ("price", "suspect"),
+    [
+        ("429.99", True),
+        ("430.00", False),
+        ("0.01", True),
+        ("4299.90", False),
+        ("42998.99", False),
+        ("42999.00", True),
+        ("42999.01", True),
+    ],
+)
+def test_a_price_ten_times_off_the_last_valid_one_is_suspect(price: str, suspect: bool) -> None:
+    assert is_suspect((price, None), ("4299.90", None)) is suspect
+    assert is_suspect((None, price), (None, "4299.90")) is suspect
+
+
+@pytest.mark.parametrize(
+    ("new", "suspect"),
+    [
+        (("100.00", "900.00"), True),
+        (("1000.00", "90.00"), True),
+        (("100.00", "90.00"), True),
+        (("10000.00", "900.00"), True),
+        (("1000.00", "900.00"), False),
+        (("100.00", None), True),
+        ((None, "90.00"), True),
+        (("1000.00", None), False),
+        ((None, "900.00"), False),
+    ],
+)
+def test_one_outlier_among_card_and_pix_is_enough(new: tuple[str | None, str | None], suspect: bool) -> None:
+    assert is_suspect(new, ("1000.00", "900.00")) is suspect
+
+
+def test_each_kind_of_price_is_compared_with_its_own() -> None:
+    # The new PIX price is exactly 10x below the old card price, which says nothing about it.
+    assert not is_suspect(("1000.00", "100.00"), ("1000.00", "500.00"))
+    assert not is_suspect(("1000.00", "100.00"), ("1000.00", None))
+
+
+@pytest.mark.parametrize(("price", "suspect"), [("100.00", True), ("100.01", False), ("10000.00", True)])
+def test_with_no_kind_in_common_the_known_prices_are_compared(price: str, suspect: bool) -> None:
+    assert is_suspect((price, None), (None, "1000.00")) is suspect
+    assert is_suspect((None, price), ("1000.00", None)) is suspect
+
+
+def test_an_observation_without_a_price_or_without_a_base_is_never_suspect() -> None:
+    assert not is_suspect((None, None), ("1000.00", "900.00"))
+    assert not PriceSnapshot.of(observe(Money.of("0.01")), ListingId.new(), CollectionRunId.new(), None).suspect

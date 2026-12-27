@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 
-from cava.core.collection.domain.connector_failure import ConnectorFailure
+from cava.core.collection.domain.connector_failure import ConnectorFailure, FailureKind
 from cava.core.collection.domain.source import SourceId
 from cava.core.shared_kernel.clock import in_business_time_zone
 
@@ -28,7 +28,10 @@ class RunStatus(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class CollectionRun:
-    """One pass over one source. One bad page does not end it; a source that stopped answering does (BR-COL-6)."""
+    """One pass over one source. One bad page does not end it; a source that stopped answering does (BR-COL-6).
+
+    So does the first human check, because reading on would be working around it (BR-COL-8).
+    """
 
     run_id: CollectionRunId
     source_id: SourceId
@@ -59,7 +62,17 @@ class CollectionRun:
 
     @property
     def must_stop(self) -> bool:
-        return self._consecutive_failed_reads >= MAX_CONSECUTIVE_FAILED_READS
+        return self.met_human_check or self._consecutive_failed_reads >= MAX_CONSECUTIVE_FAILED_READS
+
+    @property
+    def met_human_check(self) -> bool:
+        failure = self.failure or self._last_failed_read
+        return failure is not None and failure.kind is FailureKind.HUMAN_CHECK
+
+    @property
+    def read_anything(self) -> bool:
+        """Whether it asked its source for something, with or without an answer."""
+        return self._succeeded_reads > 0 or self.failed_reads > 0
 
     def read_succeeded(self) -> CollectionRun:
         self._require_running()
@@ -75,7 +88,7 @@ class CollectionRun:
         )
 
     def finish(self, at: datetime) -> CollectionRun:
-        """Completed, or failed when the source stopped answering or never answered."""
+        """Completed, or failed when the source stopped answering, never answered or asked for a person."""
         self._require_running()
         if self._last_failed_read is not None and (self.must_stop or self._succeeded_reads == 0):
             return self.fail(self._last_failed_read, at)

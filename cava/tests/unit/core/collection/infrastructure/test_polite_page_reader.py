@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
@@ -9,6 +10,7 @@ from cava.core.collection.infrastructure.browser.page_reader import LoadedPage
 from cava.core.collection.infrastructure.browser.polite_page_reader import PolitePageReader
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
 from cava.core.shared_kernel.result import Err, Ok, Result
+from tests.conftest import mercado_livre_page
 
 SITE = "https://shop.example"
 ROBOTS = f"{SITE}/robots.txt"
@@ -295,3 +297,61 @@ def test_the_wait_between_runs_uses_real_intervals_from_settings() -> None:
     PolitePageReader(loader, pacer).read(f"{SITE}/2")
 
     assert loader.gaps() == [5, 5, 5]
+
+
+class CheckingLoader(ScriptedLoader):
+    """Shows a human check at the given pages, with the status and the address of their scripted answers."""
+
+    def __init__(self, *checked_urls: str, robots: str = "", answers: dict[str, list[Answer]] | None = None) -> None:
+        super().__init__(robots, answers)
+        self.checked_urls = checked_urls
+
+    def load(self, url: str, wait_for: str | None) -> Result[LoadedPage, ConnectorFailure]:
+        page = super().load(url, wait_for)
+        if url not in self.checked_urls:
+            return page
+        return page.map(lambda loaded: replace(loaded, html=mercado_livre_page("verification")))
+
+
+@pytest.mark.parametrize("status", [200, 403, 404, 429, 503])
+def test_a_human_check_is_recognized_with_any_status_and_not_retried(status: int) -> None:
+    loader = CheckingLoader(f"{SITE}/1", answers={f"{SITE}/1": [status]})
+
+    assert failure_of(reader_over(loader).read(f"{SITE}/1")).kind is FailureKind.HUMAN_CHECK
+    assert loader.requests == [ROBOTS, f"{SITE}/1"]
+
+
+@pytest.mark.parametrize("final_url", [f"{SITE}/captcha/v2", "https://check.example/captcha"])
+def test_a_check_at_an_address_robots_forbids_is_still_a_check(final_url: str) -> None:
+    robots = "User-agent: *\nDisallow: /captcha\n"
+    loader = ScriptedLoader(robots, {f"{SITE}/1": [final_url]}, {"https://check.example/robots.txt": robots})
+
+    assert failure_of(reader_over(loader).read(f"{SITE}/1")).kind is FailureKind.HUMAN_CHECK
+    assert loader.requests == [ROBOTS, f"{SITE}/1"]
+
+
+def test_the_detail_of_a_check_names_the_address_without_its_query_or_any_page_text() -> None:
+    url = f"{SITE}/search?q=private&session=42"
+    loader = CheckingLoader(url, answers={url: [f"{SITE}/gz/account-verification?go=secret"]})
+
+    detail = failure_of(reader_over(loader).read(f"{url}#top")).detail
+
+    assert f"{SITE}/search " in detail
+    for text in ("?", "private", "42", "secret", "#", "robô", "Verificação"):
+        assert text not in detail
+
+
+def test_a_check_is_not_remembered_as_the_page() -> None:
+    loader = CheckingLoader(f"{SITE}/1")
+    reader = reader_over(loader)
+    reader.read(f"{SITE}/1")
+    loader.checked_urls = ()
+
+    assert isinstance(reader.read(f"{SITE}/1"), Ok)
+
+
+def test_robots_answered_with_an_error_and_a_check_page_restricts_nothing() -> None:
+    loader = ScriptedLoader()
+    loader.robots = [RobotsAnswer(403, mercado_livre_page("verification"))]
+
+    assert isinstance(reader_over(loader).read(f"{SITE}/1"), Ok)

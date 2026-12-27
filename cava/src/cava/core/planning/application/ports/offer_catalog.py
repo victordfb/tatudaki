@@ -12,5 +12,6 @@ class OfferCatalog(Protocol):
     def pix_rules_for(self, sources: frozenset[str]) -> tuple[PixDiscountRule, ...]: ...
 
     def failing_sources_for(self, sources: frozenset[str]) -> frozenset[str]:
-        """The given sources whose connector health is Failing; Blocked ones are not included (BR-BP-4)."""
+        """The given sources whose offers are all stale (BR-BP-4): the Failing ones, and the Blocked ones
+        that were Failing before and have not given good data since."""
         ...

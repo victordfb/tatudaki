@@ -57,9 +57,7 @@ class MercadoLivreConnector(ProductPagesConnector):
         catalog = catalog_address_of(listing.url)
         if catalog is None:
             return super().refresh(listing)
-        return self._remembering_health(
-            self._sellers_of(catalog).and_then(lambda sellers: _refreshed(listing, catalog, sellers))
-        )
+        return self._sellers_of(catalog).and_then(lambda sellers: _refreshed(listing, catalog, sellers))
 
     def _listings_at(self, url: str) -> Result[tuple[ObservedListing, ...], ConnectorFailure]:
         catalog = catalog_address_of(url)

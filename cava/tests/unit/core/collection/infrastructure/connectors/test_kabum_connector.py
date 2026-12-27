@@ -3,7 +3,6 @@ import logging
 import pytest
 
 from cava.core.collection.domain.connector_failure import ConnectorFailure, FailureKind
-from cava.core.collection.domain.connector_health import ConnectorHealth
 from cava.core.collection.domain.listing import Listing
 from cava.core.collection.domain.listing_details import Condition, Seller
 from cava.core.collection.domain.observation import ListingGone, ObservedListing
@@ -177,24 +176,3 @@ def test_shipping_quotes_are_refused_without_reading_a_page(connector: KabumConn
     assert isinstance(result, Err)
     assert "not available yet" in result.error.detail
     assert pages.reads == []
-    assert connector.health() is ConnectorHealth.HEALTHY
-
-
-def test_health_follows_the_last_answer(connector: KabumConnector, pages: SavedPages) -> None:
-    assert connector.health() is ConnectorHealth.HEALTHY
-
-    pages.fail(RYZEN_URL, TIMEOUT)
-    connector.refresh(LISTING)
-    assert connector.health() is ConnectorHealth.FAILING
-
-    pages.serve(RYZEN_URL, "", status=404)
-    connector.refresh(LISTING)
-    assert connector.health() is ConnectorHealth.HEALTHY
-
-    pages.fail(SEARCH_URL, TIMEOUT)
-    connector.search(QUERY)
-    assert connector.health() is ConnectorHealth.FAILING
-
-    pages.serve(SEARCH_URL, kabum_page("search_no_results"))
-    connector.search(QUERY)
-    assert connector.health() is ConnectorHealth.HEALTHY

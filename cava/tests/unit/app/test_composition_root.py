@@ -12,6 +12,7 @@ from cava.core.collection.application.commands.collect_offers import (
     InvalidCollectionRequest,
     OffersCollected,
 )
+from cava.core.collection.application.queries.list_sources_health import ListSourcesHealth
 from cava.core.collection.domain.source import Source, SourceId
 from cava.core.collection.infrastructure.browser.browser_settings import BrowserSettings
 from cava.core.collection.infrastructure.in_memory import InMemorySourceConnectors
@@ -70,6 +71,10 @@ def test_create_buy_plan_is_registered(mediator: Mediator) -> None:
 def test_collect_offers_is_registered(mediator: Mediator) -> None:
     assert mediator.send(CollectOffers()) == Ok(OffersCollected(()))
     assert mediator.send(CollectOffers(sources=("kabum",))) == Err(InvalidCollectionRequest(("unknown source kabum",)))
+
+
+def test_list_sources_health_is_registered(mediator: Mediator) -> None:
+    assert mediator.send(ListSourcesHealth()) == Ok(())
 
 
 def test_every_source_is_registered_in_order(tmp_path: Path) -> None:

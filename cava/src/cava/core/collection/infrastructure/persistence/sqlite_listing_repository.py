@@ -1,7 +1,7 @@
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Connection, Engine, Row, Select, insert, select
+from sqlalchemy import Connection, Engine, Row, Select, insert, or_, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from cava.core.collection.domain.collection_run import CollectionRunId
@@ -70,6 +70,20 @@ class SqliteListingRepository:
                 .order_by(price_snapshots.c.seen_at, price_snapshots.c.run_id)
             )
             return tuple(_snapshot_from(row) for row in rows)
+
+    def last_valid_snapshot_of(self, listing_id: ListingId) -> PriceSnapshot | None:
+        with self._engine.connect() as connection:
+            row = connection.execute(
+                select(price_snapshots)
+                .where(
+                    price_snapshots.c.listing_id == str(listing_id.value),
+                    price_snapshots.c.suspect.is_(False),
+                    or_(price_snapshots.c.card_price.is_not(None), price_snapshots.c.pix_price.is_not(None)),
+                )
+                .order_by(price_snapshots.c.seen_at.desc(), price_snapshots.c.run_id.desc())
+                .limit(1)
+            ).one_or_none()
+            return None if row is None else _snapshot_from(row)
 
 
 def _listings_with_sellers() -> Select[Any]:

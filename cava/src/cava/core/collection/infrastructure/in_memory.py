@@ -5,7 +5,6 @@ from contextlib import contextmanager
 from cava.core.collection.application.ports.source_connector import SourceConnector
 from cava.core.collection.domain.collection_run import CollectionRun, CollectionRunId
 from cava.core.collection.domain.connector_failure import ConnectorFailure
-from cava.core.collection.domain.connector_health import ConnectorHealth
 from cava.core.collection.domain.listing import Listing, ListingId
 from cava.core.collection.domain.listing_details import ListingKey, Seller
 from cava.core.collection.domain.observation import ListingGone, ObservedListing
@@ -13,6 +12,7 @@ from cava.core.collection.domain.price_snapshot import PriceSnapshot
 from cava.core.collection.domain.product_query import ProductQuery
 from cava.core.collection.domain.shipping import BasketItem, Cep, ShippingQuote
 from cava.core.collection.domain.source import Source, SourceId
+from cava.core.collection.domain.source_health import SourceHealth
 from cava.core.shared_kernel.result import Ok, Result
 
 
@@ -32,6 +32,20 @@ class InMemoryCollectionRunRepository:
 
     def get(self, run_id: CollectionRunId) -> CollectionRun | None:
         return self._runs.get(run_id)
+
+
+class InMemorySourceHealthRepository:
+    def __init__(self) -> None:
+        self._health_by_source: dict[SourceId, SourceHealth] = {}
+
+    def get(self, source_id: SourceId) -> SourceHealth | None:
+        return self._health_by_source.get(source_id)
+
+    def save(self, health: SourceHealth) -> None:
+        self._health_by_source[health.source_id] = health
+
+    def list_all(self) -> tuple[SourceHealth, ...]:
+        return tuple(self._health_by_source[source_id] for source_id in sorted(self._health_by_source))
 
 
 class InMemoryListingRepository:
@@ -70,6 +84,16 @@ class InMemoryListingRepository:
         snapshots = [snapshot for snapshot in self._snapshots.values() if snapshot.listing_id == listing_id]
         return tuple(sorted(snapshots, key=lambda snapshot: (snapshot.seen_at, snapshot.run_id.value)))
 
+    def last_valid_snapshot_of(self, listing_id: ListingId) -> PriceSnapshot | None:
+        return next(
+            (
+                snapshot
+                for snapshot in reversed(self.snapshots_of(listing_id))
+                if not snapshot.suspect and (snapshot.card_price is not None or snapshot.pix_price is not None)
+            ),
+            None,
+        )
+
     def _with_latest_seller(self, listing: Listing) -> Listing:
         seller = self._sellers[(listing.source_id, listing.seller.external_id)]
         return dataclasses.replace(listing, seller=seller)
@@ -89,11 +113,9 @@ class FakeSourceConnector:
         self,
         searches: Mapping[str, SearchAnswer] | None = None,
         refreshes: Mapping[ListingKey, RefreshAnswer] | None = None,
-        health: ConnectorHealth = ConnectorHealth.HEALTHY,
     ) -> None:
         self._searches = dict(searches or {})
         self._refreshes = dict(refreshes or {})
-        self._health = health
         self.calls: list[ProductQuery | ListingKey] = []
 
     def answer_search(self, text: str, answer: SearchAnswer) -> None:
@@ -122,9 +144,6 @@ class FakeSourceConnector:
         self, basket: tuple[BasketItem, ...], cep: Cep
     ) -> Result[ShippingQuote | None, ConnectorFailure]:
         return Ok(None)
-
-    def health(self) -> ConnectorHealth:
-        return self._health
 
 
 class InMemorySourceConnectors:
