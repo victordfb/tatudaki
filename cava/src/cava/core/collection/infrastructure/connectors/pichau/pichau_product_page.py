@@ -9,7 +9,6 @@ from cava.core.collection.domain.observation import ListingGone, ObservedListing
 from cava.core.collection.domain.source import SourceId
 from cava.core.collection.infrastructure.browser.page_reader import LoadedPage
 from cava.core.collection.infrastructure.connectors.embedded_data import (
-    first_offer_of,
     identifier_of,
     parse_json,
     price_of,
@@ -26,9 +25,9 @@ from cava.core.collection.infrastructure.connectors.product_page_rules import (
     labelled_identifiers,
     limit_per_customer,
     prices_of,
+    require_sold_by,
     structured_identifiers,
     text_of_the_product,
-    with_labels_joined,
 )
 from cava.core.shared_kernel.result import Err, Ok, Result
 
@@ -41,11 +40,6 @@ _PRODUCT_PATH = re.compile(r"/(?P<slug>[A-Za-z0-9._-]+)/?")
 _NOT_FOUND = re.compile(r"\W*(?:ops\W+)?produto não encontrado\b", re.IGNORECASE)
 _SOLD_OUT = re.compile(r"(?:produto )?(?:esgotado|indisponível)[.!]?", re.IGNORECASE)
 _MEMBER_PROGRAMME = re.compile(r"\b(?:clube|assinantes?|membros?|vip)\b", re.IGNORECASE)
-
-_SOLD_BY = r"\bvendido(?: e \w+)? por\b"
-_ENDS_WITH_SOLD_BY = re.compile(rf".*{_SOLD_BY} ?:?", re.IGNORECASE)
-_SOLD_BY_ANOTHER = re.compile(rf"{_SOLD_BY}(?! ?:? ?pichau\b)", re.IGNORECASE)
-_PICHAU_NAME = re.compile(r"pichau\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,9 +98,9 @@ def _read_product(
     title = text_of(value_at(product, "name"))
     if title is None:
         return Err("product.name is missing")
-    seller = _seller(structured, own_text)
-    if isinstance(seller, Err):
-        return seller
+    sold_by_pichau = require_sold_by("Pichau", structured, own_text, spelling="pichau")
+    if isinstance(sold_by_pichau, Err):
+        return sold_by_pichau
     is_open_box = _is_open_box(product)
     if isinstance(is_open_box, Err):
         return is_open_box
@@ -123,7 +117,7 @@ def _read_product(
             ObservedListing(
                 source_id=PICHAU_ID,
                 external_id=sku,
-                seller=seller.value,
+                seller=_PICHAU_SELLER,
                 url=address.url,
                 title=title,
                 condition=condition_of(
@@ -139,17 +133,6 @@ def _read_product(
         )
     except ValueError:  # its message can quote the page
         return Err("the product data does not make a valid listing")
-
-
-def _seller(structured: object, own_text: tuple[str, ...]) -> Result[Seller, str]:
-    """Always Pichau: the price of a page that names another seller must not be stored as Pichau's."""
-    seller = value_at(first_offer_of(structured), "seller")
-    declared = value_at(seller, "name") if isinstance(seller, dict) else seller
-    if declared is not None and _PICHAU_NAME.match(text_of(declared) or "") is None:  # unreadable is not Pichau either
-        return Err("offers.seller in the JSON-LD is not Pichau")
-    if any(_SOLD_BY_ANOTHER.search(block) for block in with_labels_joined(own_text, _ENDS_WITH_SOLD_BY)):
-        return Err('the "Vendido por" text does not name Pichau')
-    return Ok(_PICHAU_SELLER)
 
 
 def _is_open_box(product: object) -> Result[bool, str]:

@@ -25,4 +25,5 @@ Tests marked `live` read a real site, at Cava's polite pace. They are skipped un
 ```
 uv run pytest -m live -k kabum
 uv run pytest -m live -k pichau
+uv run pytest -m live -k terabyte
 ```
