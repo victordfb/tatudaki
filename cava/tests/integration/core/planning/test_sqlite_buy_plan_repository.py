@@ -8,6 +8,10 @@ from sqlalchemy import Engine
 from sqlalchemy.exc import IntegrityError
 
 from cava.app.database import create_database_engine, upgrade_database
+from cava.core.planning.application.handlers.get_plan_handler import GetPlanHandler
+from cava.core.planning.application.handlers.list_plans_handler import ListPlansHandler
+from cava.core.planning.application.queries.get_plan import GetPlan
+from cava.core.planning.application.queries.list_plans import ListPlans
 from cava.core.planning.domain.buy_plan import (
     AppliedCoupon,
     BuyPlan,
@@ -433,3 +437,32 @@ def test_an_order_holding_only_extras_is_read_back_unchanged(engine: Engine, sav
     repository.add(buy_plan)
 
     assert repository.get(buy_plan.buy_plan_id) == buy_plan
+
+
+@pytest.mark.parametrize(
+    ("data_as_of", "uses_stale_data"),
+    [
+        (datetime(2026, 12, 19, 9, 0, 30, 123456, tzinfo=BUSINESS_TIME_ZONE), True),
+        (NOW, False),
+        (None, False),
+    ],
+    ids=["stale", "fresh", "unknown age"],
+)
+def test_the_stale_flag_and_the_as_of_are_the_same_after_saving_in_both_queries(
+    engine: Engine, saved_shopping_list: ShoppingList, data_as_of: datetime | None, uses_stale_data: bool
+) -> None:
+    buy_plans, shopping_lists = SqliteBuyPlanRepository(engine), SqliteShoppingListRepository(engine)
+    buy_plan = replace(
+        a_buy_plan(saved_shopping_list.shopping_list_id), data_as_of=data_as_of, uses_stale_data=uses_stale_data
+    )
+
+    buy_plans.add(buy_plan)
+
+    assert buy_plans.get(buy_plan.buy_plan_id) == buy_plan
+    view = GetPlanHandler(buy_plans, shopping_lists).handle(GetPlan(buy_plan.buy_plan_id.value))
+    assert isinstance(view, Ok)
+    assert (view.value.data_as_of, view.value.uses_stale_data) == (data_as_of, uses_stale_data)
+    summaries = ListPlansHandler(buy_plans, shopping_lists).handle(ListPlans())
+    assert isinstance(summaries, Ok)
+    [summary] = summaries.value
+    assert (summary.data_as_of, summary.uses_stale_data) == (data_as_of, uses_stale_data)

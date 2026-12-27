@@ -45,6 +45,8 @@ buy_plans = sa.Table(
     sa.Column("id", sa.Text, primary_key=True),
     sa.Column("shopping_list_id", sa.Text, sa.ForeignKey("shopping_lists.id"), nullable=False),
     sa.Column("created_at", sa.Text, nullable=False),
+    sa.Column("data_as_of", sa.Text, nullable=True),
+    sa.Column("uses_stale_data", sa.Boolean, nullable=False, server_default=sa.text("0")),
     sa.Index("ix_buy_plans_created_at", "created_at"),
 )
 

@@ -28,6 +28,8 @@ def to_buy_plan_view(plan: BuyPlan, shopping_list_name: str) -> BuyPlanView:
         real_total=plan.real_total,
         optimistic_cashback=plan.optimistic_cashback,
         optimistic_real_total=plan.optimistic_real_total,
+        data_as_of=plan.data_as_of,
+        uses_stale_data=plan.uses_stale_data,
     )
 
 
@@ -41,6 +43,8 @@ def to_buy_plan_summary(plan: BuyPlan, shopping_list_name: str) -> BuyPlanSummar
         pay_now=plan.pay_now,
         cashback=plan.cashback,
         real_total=plan.real_total,
+        data_as_of=plan.data_as_of,
+        uses_stale_data=plan.uses_stale_data,
     )
 
 

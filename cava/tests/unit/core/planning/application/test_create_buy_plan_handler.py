@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Literal
@@ -111,6 +112,7 @@ class HandlerFixture:
         coupons: tuple[Coupon, ...] = (),
         coupon_price_bases: tuple[CouponPriceBaseRule, ...] = (),
         cashback_rules: tuple[CashbackRule, ...] = (),
+        failing_sources: tuple[str, ...] = (),
     ) -> None:
         self.shopping_lists = RecordingShoppingListRepository()
         self.buy_plans = InMemoryBuyPlanRepository()
@@ -118,7 +120,7 @@ class HandlerFixture:
         self.handler = CreateBuyPlanHandler(
             self.shopping_lists,
             self.buy_plans,
-            InMemoryOfferCatalog(offers, shipping_rules, pix_rules),
+            InMemoryOfferCatalog(offers, shipping_rules, pix_rules, failing_sources),
             InMemoryCouponCatalog(coupons, coupon_price_bases),
             InMemoryCashbackCatalog(cashback_rules),
             self.solver,
@@ -398,3 +400,75 @@ def test_invalid_caps_and_useful_extras_are_reported_with_every_other_problem() 
         )
     )
     assert fixture.nothing_persisted()
+
+
+STALE_SEEN_AT = NOW - timedelta(hours=24, seconds=1)
+STALE_RYZEN_OFFERS = tuple(replace(offer, seen_at=STALE_SEEN_AT) for offer in RYZEN_OFFERS)
+
+
+def test_stale_offers_are_excluded_by_default() -> None:
+    assert CreateBuyPlan("Ryzen split", (RYZEN_LINE,)).include_stale is False
+
+
+def test_only_stale_offers_reject_the_list_by_name_and_nothing_is_saved() -> None:
+    fixture = HandlerFixture(offers=STALE_RYZEN_OFFERS)
+    lines = (RYZEN_LINE, ShoppingListLine("Placa-mãe B650", 1, ("b650",)))
+
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", lines))
+
+    assert result == Err(NoOffersForLines(("Ryzen 5 7600", "Placa-mãe B650"), stale_only_labels=("Ryzen 5 7600",)))
+    assert isinstance(result, Err)
+    assert result.error.message == ("no offers for: Ryzen 5 7600, Placa-mãe B650 (only stale offers for: Ryzen 5 7600)")
+    assert fixture.nothing_persisted()
+    assert fixture.solver.received == []
+
+
+def test_the_failing_sources_of_the_catalog_make_their_offers_stale() -> None:
+    fixture = HandlerFixture(solver_outcome=Err(NoFeasiblePlan()), failing_sources=("Pichau", "Terabyte"))
+
+    fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,)))
+
+    [(problem, _)] = fixture.solver.received
+    assert [offer.offer_id.value for offer in problem.offers] == ["kabum-ryzen-5-7600"]
+
+
+@pytest.mark.parametrize(
+    ("offers", "failing_sources", "expected_as_of"),
+    [(STALE_RYZEN_OFFERS, (), STALE_SEEN_AT), (RYZEN_OFFERS, ("Pichau",), NOW)],
+    ids=["too old", "failing source"],
+)
+def test_include_stale_reaches_the_problem_and_the_saved_plan_is_flagged(
+    offers: tuple[Offer, ...], failing_sources: tuple[str, ...], expected_as_of: datetime
+) -> None:
+    fixture = HandlerFixture(offers=offers, failing_sources=failing_sources)
+
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,), include_stale=True))
+
+    assert isinstance(result, Ok)
+    buy_plan = fixture.buy_plans.get(BuyPlanId(result.value.buy_plan_id))
+    assert buy_plan is not None
+    assert (buy_plan.data_as_of, buy_plan.uses_stale_data) == (expected_as_of, True)
+
+
+def test_a_plan_of_fresh_offers_has_an_as_of_and_no_flag() -> None:
+    fixture = HandlerFixture()
+
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,), include_stale=True))
+
+    assert isinstance(result, Ok)
+    buy_plan = fixture.buy_plans.get(BuyPlanId(result.value.buy_plan_id))
+    assert buy_plan is not None
+    assert (buy_plan.data_as_of, buy_plan.uses_stale_data) == (NOW, False)
+
+
+def test_too_little_fresh_stock_cannot_meet_the_demand_even_when_stale_offers_exist() -> None:
+    kabum, pichau = RYZEN_OFFERS
+    fixture = HandlerFixture(
+        solver_outcome=Err(NoFeasiblePlan()), offers=(kabum, replace(pichau, seen_at=STALE_SEEN_AT))
+    )
+
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,)))
+
+    assert result == Err(DemandCannotBeMet())
+    [(problem, _)] = fixture.solver.received
+    assert problem.offers == (kabum,)

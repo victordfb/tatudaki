@@ -2,7 +2,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal
 
 from cava.core.planning.domain.cashback import CashbackKind, CashbackRule, EarnedCashback, earned_cashback
@@ -259,10 +259,17 @@ class BuyPlan:
     shopping_list_id: ShoppingListId
     created_at: datetime
     source_orders: tuple[SourceOrder, ...]
+    data_as_of: datetime | None = None  # oldest seen_at among the bought offers; None: saved before it was recorded
+    uses_stale_data: bool = False  # it buys an offer that was stale when planned (BR-BP-4)
 
     def __post_init__(self) -> None:
         if self.created_at.tzinfo is None or self.created_at.utcoffset() is None:
             raise ValueError(f"the buy plan was created at a naive datetime {self.created_at.isoformat()}")
+        if self.data_as_of is None:
+            if self.uses_stale_data:
+                raise ValueError("a buy plan that uses stale data needs its data as-of")
+        elif self.data_as_of.tzinfo is None or self.data_as_of.utcoffset() is None:
+            raise ValueError(f"the buy plan data is as of a naive datetime {self.data_as_of.isoformat()}")
 
     @property
     def pay_now(self) -> Money:
@@ -378,11 +385,17 @@ class BuyPlan:
                     order_extras,
                 )
             )
+        bought_offer_ids = {allocation.offer_id for allocation in solution.allocations}
         return cls(
             buy_plan_id=buy_plan_id,
             shopping_list_id=shopping_list.shopping_list_id,
             created_at=created_at,
             source_orders=tuple(source_orders),
+            data_as_of=min(
+                (offers_by_id[offer_id].seen_at for offer_id in bought_offer_ids),
+                key=lambda seen_at: seen_at.astimezone(UTC),
+            ),
+            uses_stale_data=not bought_offer_ids.isdisjoint(problem.stale_offer_ids),
         )
 
 

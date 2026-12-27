@@ -1,9 +1,10 @@
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pytest
 
-from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
+from cava.core.planning.domain.offer import STALE_AFTER, Offer, OfferId, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, ProductId
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
 from cava.core.shared_kernel.money import Money
@@ -197,3 +198,35 @@ def test_source_rule_leaves_a_listing_card_only_when_the_derived_price_rounds_to
 def test_a_rule_of_another_source_cannot_price_the_offer() -> None:
     with pytest.raises(ValueError, match="Terabyte"):
         an_offer().with_pix_rule(PixDiscountRule("Terabyte", Decimal("10")))
+
+
+@pytest.mark.parametrize(
+    ("elapsed", "is_older"),
+    [
+        (timedelta(hours=24), False),
+        (timedelta(hours=24, seconds=1), True),
+        (timedelta(hours=1), False),
+        (timedelta(hours=-1), False),
+    ],
+    ids=["exactly 24 h", "one second more", "recent", "seen in the future"],
+)
+def test_an_offer_is_older_than_an_age_only_when_strictly_past_it(elapsed: timedelta, is_older: bool) -> None:
+    assert timedelta(hours=24) == STALE_AFTER
+    assert an_offer().is_older_than(STALE_AFTER, SEEN_AT + elapsed) is is_older
+
+
+@pytest.mark.parametrize("now_zone", [UTC, timezone(timedelta(hours=9))])
+def test_the_age_compares_instants_across_utc_offsets(now_zone: timezone) -> None:
+    exactly_24_hours_later = (SEEN_AT + timedelta(hours=24)).astimezone(now_zone)
+
+    assert not an_offer().is_older_than(STALE_AFTER, exactly_24_hours_later)
+    assert an_offer().is_older_than(STALE_AFTER, exactly_24_hours_later + timedelta(seconds=1))
+
+
+def test_the_age_counts_elapsed_time_across_a_clock_change() -> None:
+    # New York skipped an hour on 8 March 2026, so these wall clocks 24 h apart are 23 h apart.
+    new_york = ZoneInfo("America/New_York")
+    offer = an_offer(seen_at=datetime(2026, 3, 7, 12, 0, tzinfo=new_york))
+
+    assert not offer.is_older_than(timedelta(hours=23), datetime(2026, 3, 8, 12, 0, tzinfo=new_york))
+    assert offer.is_older_than(timedelta(hours=23), datetime(2026, 3, 8, 12, 0, 1, tzinfo=new_york))

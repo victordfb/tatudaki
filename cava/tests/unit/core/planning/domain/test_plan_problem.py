@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -20,6 +20,7 @@ from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
 from cava.core.shared_kernel.money import Money
 from cava.core.shared_kernel.result import Err, Ok
 
+PLANNED_AT = datetime(2026, 12, 20, 14, 0, tzinfo=BUSINESS_TIME_ZONE)
 KABUM = OrderGroup("Kabum")
 PICHAU = OrderGroup("Pichau")
 ML_XYZ = OrderGroup("Mercado Livre", "XYZ")
@@ -36,6 +37,7 @@ def an_offer(
     *,
     stock: int | None = None,
     condition: Condition = Condition.NEW,
+    seen_at: datetime = datetime(2026, 12, 20, 10, 0, tzinfo=BUSINESS_TIME_ZONE),
 ) -> Offer:
     return Offer(
         offer_id=OfferId(offer_id),
@@ -45,7 +47,7 @@ def an_offer(
         unit_prices=frozendict({PaymentMethod.CARD: Money.of("100.00")}),
         stock=stock,
         per_customer_limit=None,
-        seen_at=datetime(2026, 12, 20, 10, 0, tzinfo=BUSINESS_TIME_ZONE),
+        seen_at=seen_at,
         expected_arrival=None,
     )
 
@@ -55,7 +57,7 @@ def free_shipping(*groups: OrderGroup) -> tuple[ShippingRule, ...]:
 
 
 def built(lines: list[Line], offers: list[Offer], rules: tuple[ShippingRule, ...]) -> PlanProblem:
-    match PlanProblem.build(lines, offers, rules):
+    match PlanProblem.build(lines, offers, rules, planned_at=PLANNED_AT):
         case Ok(problem):
             return problem
         case Err(rejected):
@@ -66,11 +68,15 @@ def test_lines_without_any_candidate_offer_are_rejected_in_line_order() -> None:
     lines = [a_line(1, "Ryzen", "ryzen"), a_line(2, "SSD", "ssd"), a_line(3, "Cabo", "cabo")]
     offers = [an_offer("kabum-ssd", "ssd", KABUM)]
 
-    assert PlanProblem.build(lines, offers, free_shipping(KABUM)) == Err(LinesWithoutOffers(("Ryzen", "Cabo")))
+    assert PlanProblem.build(lines, offers, free_shipping(KABUM), planned_at=PLANNED_AT) == Err(
+        LinesWithoutOffers(("Ryzen", "Cabo"))
+    )
 
 
 def test_a_line_whose_only_offer_has_zero_stock_has_no_offers() -> None:
-    result = PlanProblem.build([a_line(1, "SSD", "ssd")], [an_offer("kabum-ssd", "ssd", KABUM, stock=0)], ())
+    result = PlanProblem.build(
+        [a_line(1, "SSD", "ssd")], [an_offer("kabum-ssd", "ssd", KABUM, stock=0)], (), planned_at=PLANNED_AT
+    )
 
     assert result == Err(LinesWithoutOffers(("SSD",)))
 
@@ -78,14 +84,17 @@ def test_a_line_whose_only_offer_has_zero_stock_has_no_offers() -> None:
 def test_a_used_offer_is_not_a_candidate_for_a_new_only_line() -> None:
     offers = [an_offer("kabum-ssd", "ssd", KABUM, condition=Condition.USED)]
 
-    assert PlanProblem.build([a_line(1, "SSD", "ssd")], offers, free_shipping(KABUM)) == Err(
+    assert PlanProblem.build([a_line(1, "SSD", "ssd")], offers, free_shipping(KABUM), planned_at=PLANNED_AT) == Err(
         LinesWithoutOffers(("SSD",))
     )
 
 
 def test_lines_without_offers_are_reported_before_missing_shipping_rules() -> None:
     result = PlanProblem.build(
-        [a_line(1, "SSD", "ssd"), a_line(2, "Cabo", "cabo")], [an_offer("kabum-ssd", "ssd", KABUM)], ()
+        [a_line(1, "SSD", "ssd"), a_line(2, "Cabo", "cabo")],
+        [an_offer("kabum-ssd", "ssd", KABUM)],
+        (),
+        planned_at=PLANNED_AT,
     )
 
     assert result == Err(LinesWithoutOffers(("Cabo",)))
@@ -99,7 +108,7 @@ def test_missing_shipping_rules_are_reported_only_for_groups_of_candidate_offers
         an_offer("other-cabo", "cabo", OrderGroup("Terabyte")),
     ]
 
-    result = PlanProblem.build([a_line(1, "SSD", "ssd")], offers, free_shipping(KABUM))
+    result = PlanProblem.build([a_line(1, "SSD", "ssd")], offers, free_shipping(KABUM), planned_at=PLANNED_AT)
 
     assert result == Err(MissingShippingRules((ML_XYZ, PICHAU)))
     assert isinstance(result, Err)
@@ -160,7 +169,11 @@ def test_pix_rules_price_only_the_offers_of_their_source() -> None:
     offers = [an_offer("kabum-ssd", "ssd", KABUM), an_offer("terabyte-ssd", "ssd", terabyte)]
 
     result = PlanProblem.build(
-        [a_line(1, "SSD", "ssd")], offers, free_shipping(KABUM, terabyte), [PixDiscountRule("Kabum", Decimal("10"))]
+        [a_line(1, "SSD", "ssd")],
+        offers,
+        free_shipping(KABUM, terabyte),
+        [PixDiscountRule("Kabum", Decimal("10"))],
+        planned_at=PLANNED_AT,
     )
 
     assert isinstance(result, Ok)
@@ -175,6 +188,7 @@ def test_a_marketplace_source_rule_prices_its_sellers_offers() -> None:
         [an_offer("xyz-ssd", "ssd", ML_XYZ)],
         free_shipping(ML_XYZ),
         [PixDiscountRule("Mercado Livre", Decimal("5"))],
+        planned_at=PLANNED_AT,
     )
 
     assert isinstance(result, Ok)
@@ -185,7 +199,13 @@ def test_two_pix_rules_for_one_source_are_a_programming_error() -> None:
     rules = [PixDiscountRule("Kabum", Decimal("10")), PixDiscountRule("Kabum", Decimal("5"))]
 
     with pytest.raises(ValueError, match="two PIX rules for Kabum"):
-        PlanProblem.build([a_line(1, "SSD", "ssd")], [an_offer("kabum-ssd", "ssd", KABUM)], free_shipping(KABUM), rules)
+        PlanProblem.build(
+            [a_line(1, "SSD", "ssd")],
+            [an_offer("kabum-ssd", "ssd", KABUM)],
+            free_shipping(KABUM),
+            rules,
+            planned_at=PLANNED_AT,
+        )
 
 
 def test_without_pix_rules_offers_keep_their_listed_prices() -> None:
@@ -196,7 +216,6 @@ def test_without_pix_rules_offers_keep_their_listed_prices() -> None:
     assert problem.offers == (offer,)
 
 
-PLANNED_AT = datetime(2026, 12, 20, 14, 0, tzinfo=BUSINESS_TIME_ZONE)
 CARD = PaymentMethod.CARD
 PIX = PaymentMethod.PIX
 
@@ -346,16 +365,6 @@ def test_inconsistent_coupon_input_is_a_programming_error(
             coupons=coupons,
             coupon_price_bases=price_bases,
             planned_at=PLANNED_AT,
-        )
-
-
-def test_coupons_need_the_planning_instant() -> None:
-    with pytest.raises(ValueError, match="planning with coupons needs the planning instant"):
-        PlanProblem.build(
-            [a_line(1, "SSD", "ssd")],
-            [an_offer("kabum-ssd", "ssd", KABUM)],
-            free_shipping(KABUM),
-            coupons=[a_coupon("TATU10")],
         )
 
 
@@ -562,16 +571,6 @@ def test_inconsistent_cashback_input_is_a_programming_error(cashback_rules: list
         )
 
 
-def test_cashback_rules_need_the_planning_instant() -> None:
-    with pytest.raises(ValueError, match="planning with cashback rules needs the planning instant"):
-        PlanProblem.build(
-            [a_line(1, "SSD", "ssd")],
-            [an_offer("kabum-ssd", "ssd", KABUM)],
-            free_shipping(KABUM),
-            cashback_rules=[a_cashback_rule()],
-        )
-
-
 PASTA = UsefulExtra("Pasta térmica", (ProductId("pasta"),))
 
 
@@ -650,6 +649,7 @@ def test_a_useful_extra_offer_never_covers_a_line_without_offers() -> None:
         [an_offer("kabum-pasta", "pasta", KABUM)],
         free_shipping(KABUM),
         useful_extras=(PASTA,),
+        planned_at=PLANNED_AT,
     )
 
     assert result == Err(LinesWithoutOffers(("SSD",)))
@@ -664,3 +664,224 @@ def test_a_coupon_eligible_only_for_a_useful_extra_is_usable() -> None:
 
     assert with_extra.coupons == (pasta_coupon,)
     assert without_extra.coupons == ()
+
+
+STALE_SEEN_AT = PLANNED_AT - timedelta(hours=25)
+RECENT_SEEN_AT = PLANNED_AT - timedelta(hours=1)
+SSD_LINE = a_line(1, "SSD", "ssd")
+USED_SSD_LINE = Line(1, "SSD", Quantity(1), (ProductId("ssd"),), True, ())
+FRESH_KABUM_SSD = an_offer("kabum-ssd", "ssd", KABUM)
+STALE_PICHAU_SSD = an_offer("pichau-ssd", "ssd", PICHAU, seen_at=STALE_SEEN_AT)
+RECENT_PICHAU_SSD = an_offer("pichau-ssd", "ssd", PICHAU, seen_at=RECENT_SEEN_AT)
+
+
+def built_with_staleness(
+    offers: list[Offer],
+    *,
+    lines: tuple[Line, ...] = (SSD_LINE,),
+    rules: tuple[ShippingRule, ...] = free_shipping(KABUM, PICHAU),
+    failing: tuple[str, ...] = (),
+    include_stale: bool = False,
+    coupons: tuple[Coupon, ...] = (),
+    cashback_rules: tuple[CashbackRule, ...] = (),
+    useful_extras: tuple[UsefulExtra, ...] = (),
+) -> PlanProblem:
+    match PlanProblem.build(
+        lines,
+        offers,
+        rules,
+        planned_at=PLANNED_AT,
+        coupons=coupons,
+        cashback_rules=cashback_rules,
+        useful_extras=useful_extras,
+        failing_sources=frozenset(failing),
+        include_stale=include_stale,
+    ):
+        case Ok(problem):
+            return problem
+        case Err(rejected):
+            pytest.fail(f"unexpected rejection: {rejected.message}")
+
+
+def test_stale_offers_are_left_out_unless_included() -> None:
+    offers = [FRESH_KABUM_SSD, STALE_PICHAU_SSD]
+
+    by_default = built_with_staleness(offers)
+    on_request = built_with_staleness(offers, include_stale=True)
+
+    assert (by_default.offers, by_default.stale_offer_ids) == ((FRESH_KABUM_SSD,), frozenset())
+    assert by_default.order_groups() == (KABUM,)
+    assert on_request.offers == (FRESH_KABUM_SSD, STALE_PICHAU_SSD)
+    assert on_request.stale_offer_ids == {STALE_PICHAU_SSD.offer_id}
+
+
+@pytest.mark.parametrize(
+    ("seen_at", "is_candidate"),
+    [
+        (PLANNED_AT - timedelta(hours=24), True),
+        (PLANNED_AT - timedelta(hours=24, seconds=1), False),
+        (PLANNED_AT + timedelta(minutes=5), True),
+    ],
+    ids=["exactly 24 h ago", "one second older", "in the future"],
+)
+def test_an_offer_is_stale_only_when_strictly_older_than_24_hours(seen_at: datetime, is_candidate: bool) -> None:
+    pichau_ssd = an_offer("pichau-ssd", "ssd", PICHAU, seen_at=seen_at)
+
+    problem = built_with_staleness([FRESH_KABUM_SSD, pichau_ssd])
+
+    assert (pichau_ssd in problem.offers) is is_candidate
+
+
+def test_a_recent_offer_of_a_failing_source_is_stale() -> None:
+    offers = [FRESH_KABUM_SSD, RECENT_PICHAU_SSD]
+
+    by_default = built_with_staleness(offers, failing=("Pichau",))
+    on_request = built_with_staleness(offers, failing=("Pichau",), include_stale=True)
+
+    assert by_default.offers == (FRESH_KABUM_SSD,)
+    assert on_request.offers == (FRESH_KABUM_SSD, RECENT_PICHAU_SSD)
+    assert on_request.stale_offer_ids == {RECENT_PICHAU_SSD.offer_id}
+
+
+def test_every_seller_of_a_failing_marketplace_is_stale() -> None:
+    ml_abc = OrderGroup("Mercado Livre", "ABC")
+    offers = [FRESH_KABUM_SSD, an_offer("xyz-ssd", "ssd", ML_XYZ), an_offer("abc-ssd", "ssd", ml_abc)]
+
+    problem = built_with_staleness(offers, rules=free_shipping(KABUM, ML_XYZ, ml_abc), failing=("Mercado Livre",))
+
+    assert problem.offers == (FRESH_KABUM_SSD,)
+
+
+def test_a_failing_source_without_offers_changes_nothing() -> None:
+    assert built_with_staleness([FRESH_KABUM_SSD], failing=("Terabyte",)) == built_with_staleness([FRESH_KABUM_SSD])
+
+
+@pytest.mark.parametrize(
+    ("pichau_ssd", "failing"),
+    [(STALE_PICHAU_SSD, frozenset[str]()), (RECENT_PICHAU_SSD, frozenset({"Pichau"}))],
+    ids=["too old", "failing source"],
+)
+def test_a_line_with_only_stale_offers_is_rejected_and_named_as_such(
+    pichau_ssd: Offer, failing: frozenset[str]
+) -> None:
+    lines = [SSD_LINE, a_line(2, "Cabo", "cabo"), a_line(3, "Fan", "fan")]
+    offers = [pichau_ssd, an_offer("kabum-fan", "fan", KABUM)]
+
+    result = PlanProblem.build(
+        lines, offers, free_shipping(KABUM, PICHAU), planned_at=PLANNED_AT, failing_sources=failing
+    )
+
+    assert result == Err(LinesWithoutOffers(("SSD", "Cabo"), stale_only_labels=("SSD",)))
+    assert isinstance(result, Err)
+    assert result.error.message == "no offers for: SSD, Cabo (only stale offers for: SSD)"
+
+
+def test_the_rejection_does_not_mention_stale_offers_when_there_are_none() -> None:
+    assert LinesWithoutOffers(("SSD", "Cabo")).message == "no offers for: SSD, Cabo"
+
+
+@pytest.mark.parametrize(
+    "useless_offer",
+    [
+        *(
+            an_offer("pichau-ssd", "ssd", PICHAU, seen_at=STALE_SEEN_AT, condition=condition)
+            for condition in (Condition.USED, Condition.REFURBISHED, Condition.UNKNOWN)
+        ),
+        an_offer("pichau-ssd", "ssd", PICHAU, seen_at=STALE_SEEN_AT, stock=0),
+    ],
+    ids=["used", "refurbished", "unknown", "out of stock"],
+)
+@pytest.mark.parametrize("include_stale", [False, True])
+def test_including_stale_offers_relaxes_neither_condition_nor_stock(useless_offer: Offer, include_stale: bool) -> None:
+    result = PlanProblem.build(
+        [SSD_LINE], [useless_offer], free_shipping(PICHAU), planned_at=PLANNED_AT, include_stale=include_stale
+    )
+
+    assert result == Err(LinesWithoutOffers(("SSD",), stale_only_labels=()))
+
+
+def test_a_stale_used_offer_is_named_when_the_line_allows_used() -> None:
+    used_ssd = an_offer("pichau-ssd", "ssd", PICHAU, seen_at=STALE_SEEN_AT, condition=Condition.USED)
+
+    result = PlanProblem.build([USED_SSD_LINE], [used_ssd], free_shipping(PICHAU), planned_at=PLANNED_AT)
+
+    assert result == Err(LinesWithoutOffers(("SSD",), stale_only_labels=("SSD",)))
+
+
+def test_a_source_with_only_stale_offers_needs_a_shipping_fee_only_when_they_are_included() -> None:
+    offers = [FRESH_KABUM_SSD, STALE_PICHAU_SSD]
+
+    assert built_with_staleness(offers, rules=free_shipping(KABUM)).offers == (FRESH_KABUM_SSD,)
+    assert PlanProblem.build(
+        [SSD_LINE], offers, free_shipping(KABUM), planned_at=PLANNED_AT, include_stale=True
+    ) == Err(MissingShippingRules((PICHAU,)))
+
+
+def test_a_stale_useful_extra_is_left_out_without_rejecting_the_plan() -> None:
+    stale_pasta = an_offer("kabum-pasta", "pasta", KABUM, seen_at=STALE_SEEN_AT)
+    offers = [FRESH_KABUM_SSD, stale_pasta]
+
+    by_default = built_with_staleness(offers, useful_extras=(PASTA,))
+    on_request = built_with_staleness(offers, useful_extras=(PASTA,), include_stale=True)
+
+    assert by_default.offers == (FRESH_KABUM_SSD,)
+    assert by_default.candidate_offers_for_extra(PASTA) == ()
+    assert on_request.candidate_offers_for_extra(PASTA) == (stale_pasta,)
+    assert on_request.stale_offer_ids == {stale_pasta.offer_id}
+
+
+@pytest.mark.parametrize("condition", [Condition.USED, Condition.REFURBISHED, Condition.UNKNOWN])
+def test_including_stale_offers_keeps_useful_extras_new_only(condition: Condition) -> None:
+    pasta = an_offer("kabum-pasta", "pasta", KABUM, seen_at=STALE_SEEN_AT, condition=condition)
+
+    problem = built_with_staleness([FRESH_KABUM_SSD, pasta], useful_extras=(PASTA,), include_stale=True)
+
+    assert problem.offers == (FRESH_KABUM_SSD,)
+    assert problem.stale_offer_ids == frozenset()
+
+
+def test_coupons_and_cashback_of_a_source_with_only_stale_offers_are_dropped() -> None:
+    offers = [FRESH_KABUM_SSD, STALE_PICHAU_SSD]
+    coupon, cashback_rule = a_coupon("PICHAU50", PICHAU), a_cashback_rule("Pichau")
+
+    by_default = built_with_staleness(offers, coupons=(coupon,), cashback_rules=(cashback_rule,))
+    on_request = built_with_staleness(offers, coupons=(coupon,), cashback_rules=(cashback_rule,), include_stale=True)
+
+    assert (by_default.coupons, by_default.cashback_rules) == ((), ())
+    assert (on_request.coupons, on_request.cashback_rules) == ((coupon,), (cashback_rule,))
+
+
+def test_including_stale_offers_keeps_expired_coupons_and_cashback_out() -> None:
+    a_second_ago = PLANNED_AT - timedelta(seconds=1)
+
+    problem = built_with_staleness(
+        [STALE_PICHAU_SSD],
+        coupons=(a_coupon("PICHAU50", PICHAU, expires_at=a_second_ago),),
+        cashback_rules=(a_cashback_rule("Pichau", valid_until=a_second_ago),),
+        include_stale=True,
+    )
+
+    assert (problem.coupons, problem.cashback_rules) == ((), ())
+
+
+def test_a_stale_offer_priced_by_a_pix_rule_is_still_stale() -> None:
+    result = PlanProblem.build(
+        [SSD_LINE],
+        [STALE_PICHAU_SSD],
+        free_shipping(PICHAU),
+        [PixDiscountRule("Pichau", Decimal("10"))],
+        planned_at=PLANNED_AT,
+        include_stale=True,
+    )
+
+    assert isinstance(result, Ok)
+    assert result.value.offer(STALE_PICHAU_SSD.offer_id).unit_price_for(PIX) == Money.of("90.00")
+    assert result.value.stale_offer_ids == {STALE_PICHAU_SSD.offer_id}
+
+
+@pytest.mark.parametrize("condition", [Condition.USED, Condition.REFURBISHED, Condition.UNKNOWN])
+def test_an_offer_that_counts_as_used_is_a_candidate_only_where_used_is_allowed(condition: Condition) -> None:
+    offer = an_offer("pichau-ssd", "ssd", PICHAU, condition=condition)
+
+    assert built_with_staleness([FRESH_KABUM_SSD, offer]).offers == (FRESH_KABUM_SSD,)
+    assert built_with_staleness([FRESH_KABUM_SSD, offer], lines=(USED_SSD_LINE,)).offers == (FRESH_KABUM_SSD, offer)

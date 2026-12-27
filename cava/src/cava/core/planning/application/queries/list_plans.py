@@ -17,6 +17,8 @@ class BuyPlanSummary:
     pay_now: Money
     cashback: Money
     real_total: Money
+    data_as_of: datetime | None  # oldest price the plan buys at; None: unknown, saved before it was recorded
+    uses_stale_data: bool
 
 
 @dataclass(frozen=True, slots=True)

@@ -30,12 +30,14 @@ scenarios(
     "free_shipping_coupons.feature",
     "cashback.feature",
     "extras.feature",
+    "condition_and_staleness.feature",
 )
 
 type FixtureDocument = dict[str, Any]
 
 CODE = r"(?P<code>[A-Z0-9]+)"
 AMOUNT = r"[\d,.]+"
+MOMENT = r"\d{2}/\d{2}/\d{4} \d{2}:\d{2}"
 
 DEFAULT_PORTAL = "Méliuz"
 
@@ -53,6 +55,11 @@ class PlannedFixture:
 @pytest.fixture
 def fixture_document() -> FixtureDocument:
     return {"shopping_list": {"name": "Lista de aceitação", "lines": []}, "order_groups": [], "offers": []}
+
+
+@pytest.fixture
+def planning_instant() -> datetime:
+    return PLANNING_INSTANT
 
 
 @given(parsers.re(r'line "(?P<label>[^"]+)" qty (?P<quantity>\d+)'), converters={"quantity": int})
@@ -494,31 +501,79 @@ def fixed_coupon_with_verification_and_minimum(
     )
 
 
+@given(parsers.re(rf"now is (?P<moment>{MOMENT})"), target_fixture="planning_instant")
+def now_is(moment: str) -> datetime:
+    return _moment(moment)
+
+
+@given(parsers.re(r'line "(?P<label>[^"]+)" allows used offers'))
+def line_allows_used_offers(fixture_document: FixtureDocument, label: str) -> None:
+    _line_labelled(fixture_document, label)["used_allowed"] = True
+
+
+@given(parsers.re(r"(?P<source>\w+) is a Failing source"))
+def failing_source(fixture_document: FixtureDocument, source: str) -> None:
+    fixture_document.setdefault("failing_sources", []).append(source)
+
+
+@given(
+    parsers.re(
+        r'(?P<source>\w+) offers "(?P<label>[^"]+)" (?P<condition>new|used|refurbished|unknown) '
+        rf"at R\$ (?P<price>{AMOUNT}), shipping R\$ (?P<fee>{AMOUNT})"
+    )
+)
+def offer_with_condition(
+    fixture_document: FixtureDocument, source: str, label: str, condition: str, price: str, fee: str
+) -> None:
+    _add_order_group(fixture_document, source, fee)
+    _add_offer(fixture_document, source, _product_of(label), price, condition=condition)
+
+
+@given(
+    parsers.re(
+        rf'(?P<source>\w+) offers "(?P<label>[^"]+)" at R\$ (?P<price>{AMOUNT}) with free shipping, '
+        rf"seen (?P<moment>{MOMENT})"
+    )
+)
+def offer_seen_at(fixture_document: FixtureDocument, source: str, label: str, price: str, moment: str) -> None:
+    _add_order_group(fixture_document, source, "0.00")
+    _add_offer(fixture_document, source, _product_of(label), price, seen_at=_moment(moment).isoformat())
+
+
 @when("fixture.json is planned with CreateBuyPlan", target_fixture="planned")
-def plan_the_fixture(fixture_document: FixtureDocument, tmp_path: Path) -> PlannedFixture:
-    return _plan(fixture_document, tmp_path)
+def plan_the_fixture(fixture_document: FixtureDocument, tmp_path: Path, planning_instant: datetime) -> PlannedFixture:
+    return _plan(fixture_document, tmp_path, planning_instant)
 
 
 @when("I create a buy plan", target_fixture="planned")
-def create_a_buy_plan(fixture_document: FixtureDocument, tmp_path: Path) -> PlannedFixture:
-    return _plan(fixture_document, tmp_path)
+def create_a_buy_plan(fixture_document: FixtureDocument, tmp_path: Path, planning_instant: datetime) -> PlannedFixture:
+    return _plan(fixture_document, tmp_path, planning_instant)
+
+
+@when("I include stale offers", target_fixture="planned")
+def include_stale_offers(
+    fixture_document: FixtureDocument, tmp_path: Path, planning_instant: datetime
+) -> PlannedFixture:
+    return _plan(fixture_document | {"include_stale": True}, tmp_path, planning_instant)
 
 
 @when(
     parsers.re(r"fixture.json is planned with CreateBuyPlan on (?P<day>\d{1,2}) Dec (?P<year>\d{4})"),
     target_fixture="planned",
 )
-def plan_the_fixture_on(fixture_document: FixtureDocument, tmp_path: Path, day: str, year: str) -> PlannedFixture:
-    assert PLANNING_INSTANT.date() == date(int(year), 12, int(day))
-    return _plan(fixture_document, tmp_path)
+def plan_the_fixture_on(
+    fixture_document: FixtureDocument, tmp_path: Path, planning_instant: datetime, day: str, year: str
+) -> PlannedFixture:
+    assert planning_instant.date() == date(int(year), 12, int(day))
+    return _plan(fixture_document, tmp_path, planning_instant)
 
 
 @when("a plan is created", target_fixture="planned")
-def create_a_plan(fixture_document: FixtureDocument, tmp_path: Path) -> PlannedFixture:
+def create_a_plan(fixture_document: FixtureDocument, tmp_path: Path, planning_instant: datetime) -> PlannedFixture:
     line_with_quantity(fixture_document, "Ryzen 5 7600", 3)
     offer_with_per_customer_limit(fixture_document, "Kabum", "1,049.00", 2, "0.00")
     offer_with_stock(fixture_document, "Pichau", "1,079.00", 10, "0.00")
-    return _plan(fixture_document, tmp_path)
+    return _plan(fixture_document, tmp_path, planning_instant)
 
 
 @then(
@@ -537,8 +592,10 @@ def units_split_between_sources(
 
 
 @then(parsers.parse("the plan has one {source} order with shipping R$ {shipping}"))
-def one_order_with_shipping_once(fixture_document: FixtureDocument, tmp_path: Path, source: str, shipping: str) -> None:
-    view = _plan(fixture_document, tmp_path).view
+def one_order_with_shipping_once(
+    fixture_document: FixtureDocument, tmp_path: Path, planning_instant: datetime, source: str, shipping: str
+) -> None:
+    view = _plan(fixture_document, tmp_path, planning_instant).view
 
     assert [order.display_name for order in view.source_orders] == [source]
     order = view.source_orders[0]
@@ -760,6 +817,24 @@ def needed_units_keep_their_refs(planned: PlannedFixture, label: str, refs: str)
     assert [item.refs for item in items] == [tuple(refs.split(", "))]
 
 
+@then(
+    parsers.re(
+        rf'the plan buys "(?P<label>[^"]+)" from (?P<source>\w+) at R\$ (?P<price>{AMOUNT}) '
+        rf"for a real total of R\$ (?P<real_total>{AMOUNT})"
+    )
+)
+def plan_buys_one_item(planned: PlannedFixture, label: str, source: str, price: str, real_total: str) -> None:
+    [order] = planned.view.source_orders
+    [item] = order.items
+    assert (order.source, item.line_label, item.quantity, item.unit_price) == (source, label, 1, _money(price))
+    assert planned.view.real_total == _money(real_total)
+
+
+@then(parsers.re(rf"the plan (?P<usage>uses|does not use) stale data and is as of (?P<moment>{MOMENT})"))
+def plan_data_freshness(planned: PlannedFixture, usage: str, moment: str) -> None:
+    assert (planned.view.uses_stale_data, planned.view.data_as_of) == (usage == "uses", _moment(moment))
+
+
 @then("the ListPlans query returns it with its total and creation time")
 def list_plans_returns_the_plan(planned: PlannedFixture) -> None:
     # A fresh engine and mediator prove the plan was read back from the database file, not from memory.
@@ -783,7 +858,7 @@ def list_plans_returns_the_plan(planned: PlannedFixture) -> None:
     assert summary.created_at == PLANNING_INSTANT
 
 
-def _plan(fixture_document: FixtureDocument, tmp_path: Path) -> PlannedFixture:
+def _plan(fixture_document: FixtureDocument, tmp_path: Path, planning_instant: datetime) -> PlannedFixture:
     fixture_file = tmp_path / "fixture.json"
     fixture_file.write_text(json.dumps(fixture_document), encoding="utf-8")
     fixture = _value_of(load_planning_fixture(fixture_file))
@@ -793,7 +868,7 @@ def _plan(fixture_document: FixtureDocument, tmp_path: Path) -> PlannedFixture:
         upgrade_database(engine)
         mediator = build_mediator(
             engine=engine,
-            clock=FakeClock(PLANNING_INSTANT),
+            clock=FakeClock(planning_instant),
             offer_catalog=fixture.offer_catalog,
             coupon_catalog=fixture.coupon_catalog,
             cashback_catalog=fixture.cashback_catalog,
@@ -873,6 +948,8 @@ def _add_offer(
     per_customer_limit: int | None = None,
     unit_prices: dict[str, str] | None = None,
     seller: str | None = None,
+    condition: str | None = None,
+    seen_at: str = OFFERS_SEEN_AT,
 ) -> None:
     """unit_prices, keyed by payment method, replaces the default card-only price."""
     offer: FixtureDocument = {
@@ -886,8 +963,10 @@ def _add_offer(
         },
         "stock": stock,
         "per_customer_limit": per_customer_limit,
-        "seen_at": OFFERS_SEEN_AT,
+        "seen_at": seen_at,
     }
+    if condition is not None:
+        offer["condition"] = condition
     if seller is not None:
         offer["seller"] = seller
     fixture_document["offers"].append(offer)
@@ -958,6 +1037,11 @@ def _units_from(view: BuyPlanView, source: str) -> int:
 def _money(us_formatted_amount: str) -> Money:
     """The Gherkin writes amounts in US format ("1,049.00")."""
     return Money.of(us_formatted_amount.replace(",", ""))
+
+
+def _moment(day_first_text: str) -> datetime:
+    """The Gherkin writes business-time moments as "20/12/2026 10:00"."""
+    return datetime.strptime(day_first_text, "%d/%m/%Y %H:%M").replace(tzinfo=BUSINESS_TIME_ZONE)
 
 
 def _fixture_money(us_formatted_amount: str) -> str:

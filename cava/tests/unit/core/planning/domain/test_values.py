@@ -2,7 +2,7 @@ from typing import Any
 
 import pytest
 
-from cava.core.planning.domain.values import OrderGroup, ProductId, Quantity
+from cava.core.planning.domain.values import Condition, OrderGroup, ProductId, Quantity
 
 
 @pytest.mark.parametrize("blank", ["", "   "])
@@ -49,3 +49,11 @@ def test_order_group_sort_key_puts_the_source_itself_before_its_sellers() -> Non
 def test_order_group_rejects_blank_source_or_seller(source: str, seller: str | None) -> None:
     with pytest.raises(ValueError, match="blank"):
         OrderGroup(source, seller)
+
+
+@pytest.mark.parametrize(
+    ("condition", "counts_as_used"),
+    [(Condition.NEW, False), (Condition.USED, True), (Condition.REFURBISHED, True), (Condition.UNKNOWN, True)],
+)
+def test_every_condition_but_new_counts_as_used(condition: Condition, counts_as_used: bool) -> None:
+    assert condition.counts_as_used is counts_as_used

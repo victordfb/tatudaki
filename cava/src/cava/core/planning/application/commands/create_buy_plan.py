@@ -50,10 +50,14 @@ class InvalidShoppingList:
 @dataclass(frozen=True, slots=True)
 class NoOffersForLines:
     line_labels: tuple[str, ...]
+    stale_only_labels: tuple[str, ...] = ()  # the lines above that include_stale would give offers to
 
     @property
     def message(self) -> str:
-        return "no offers for: " + ", ".join(self.line_labels)
+        message = "no offers for: " + ", ".join(self.line_labels)
+        if self.stale_only_labels:
+            message += f" (only stale offers for: {', '.join(self.stale_only_labels)})"
+        return message
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,3 +96,4 @@ class CreateBuyPlan(Command[BuyPlanCreated, CreateBuyPlanError]):
     lines: tuple[ShoppingListLine, ...]
     mode: Literal["purchase", "quote"] = "purchase"
     useful_extras: tuple[UsefulExtraItem, ...] = ()
+    include_stale: bool = False  # only a person sets it, for this request; monitoring and Kafka requests must not

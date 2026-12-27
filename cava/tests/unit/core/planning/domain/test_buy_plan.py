@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -49,6 +49,7 @@ def an_offer(
     *,
     stock: int | None = None,
     per_customer_limit: int | None = None,
+    seen_at: datetime = NOW,
 ) -> Offer:
     return Offer(
         offer_id=OfferId(offer_id),
@@ -58,7 +59,7 @@ def an_offer(
         unit_prices=frozendict({method: Money.of(price) for method, price in prices.items()}),
         stock=stock,
         per_customer_limit=per_customer_limit,
-        seen_at=NOW,
+        seen_at=seen_at,
         expected_arrival=None,
     )
 
@@ -70,7 +71,7 @@ def a_shopping_list(*drafts: LineDraft) -> ShoppingList:
 
 
 def a_problem(shopping_list: ShoppingList, offers: list[Offer], rules: list[ShippingRule]) -> PlanProblem:
-    result = PlanProblem.build(shopping_list.lines, offers, rules)
+    result = PlanProblem.build(shopping_list.lines, offers, rules, planned_at=NOW)
     assert isinstance(result, Ok)
     return result.value
 
@@ -1370,3 +1371,116 @@ def test_extras_never_stand_in_for_missing_demand(ssd_and_pasta: tuple[ShoppingL
 
     with pytest.raises(ValueError, match="BR-BP-1\\)"):
         plan_of(shopping_list, problem, allocate_extra("kabum-pasta"))
+
+
+EIGHT, NINE = NOW.replace(hour=8), NOW.replace(hour=9)
+YESTERDAY_AT_NINE = NINE - timedelta(days=1)
+FREE_AT_BOTH = [ShippingRule(KABUM, Money.zero()), ShippingRule(PICHAU, Money.zero())]
+
+
+def a_stale_problem(shopping_list: ShoppingList, offers: list[Offer], failing: tuple[str, ...] = ()) -> PlanProblem:
+    result = PlanProblem.build(
+        shopping_list.lines,
+        offers,
+        FREE_AT_BOTH,
+        planned_at=NOW,
+        useful_extras=shopping_list.useful_extras,
+        failing_sources=frozenset(failing),
+        include_stale=True,
+    )
+    assert isinstance(result, Ok)
+    return result.value
+
+
+def test_the_data_as_of_is_the_oldest_seen_at_among_the_bought_offers() -> None:
+    shopping_list = a_shopping_list(SSD_DRAFT, LineDraft("Fan", 1, ("fan",), False, ()))
+    offers = [
+        an_offer("kabum-ssd", "ssd-1tb", KABUM, {CARD: "480.00"}, seen_at=NINE),
+        an_offer("pichau-fan", "fan", PICHAU, {CARD: "20.00"}, seen_at=EIGHT),
+        an_offer("kabum-fan", "fan", KABUM, {CARD: "30.00"}, seen_at=EIGHT - timedelta(hours=1)),
+    ]
+    problem = a_problem(shopping_list, offers, FREE_AT_BOTH)
+
+    plan = plan_of(shopping_list, problem, allocate(1, "kabum-ssd", 1), allocate(2, "pichau-fan", 1))
+
+    assert (plan.data_as_of, plan.uses_stale_data) == (EIGHT, False)
+
+
+def test_the_data_as_of_compares_instants_not_wall_clocks() -> None:
+    shopping_list = a_shopping_list(SSD_DRAFT, LineDraft("Fan", 1, ("fan",), False, ()))
+    ten_in_utc_plus_9 = datetime(2026, 12, 20, 10, 0, tzinfo=timezone(timedelta(hours=9)))
+    offers = [
+        an_offer("kabum-ssd", "ssd-1tb", KABUM, {CARD: "480.00"}, seen_at=EIGHT),
+        an_offer("kabum-fan", "fan", KABUM, {CARD: "20.00"}, seen_at=ten_in_utc_plus_9),
+    ]
+    problem = a_problem(shopping_list, offers, FREE_AT_BOTH)
+
+    plan = plan_of(shopping_list, problem, allocate(1, "kabum-ssd", 1), allocate(2, "kabum-fan", 1))
+
+    assert plan.data_as_of == ten_in_utc_plus_9
+
+
+@pytest.mark.parametrize(
+    ("bought", "expected_as_of", "uses_stale_data"),
+    [("pichau-ssd", YESTERDAY_AT_NINE, True), ("kabum-ssd", NINE, False)],
+    ids=["buys the stale offer", "buys the fresh offer"],
+)
+def test_the_plan_is_flagged_only_when_it_buys_a_stale_offer(
+    bought: str, expected_as_of: datetime, uses_stale_data: bool
+) -> None:
+    shopping_list = a_shopping_list(SSD_DRAFT)
+    offers = [
+        an_offer("kabum-ssd", "ssd-1tb", KABUM, {CARD: "480.00"}, seen_at=NINE),
+        an_offer("pichau-ssd", "ssd-1tb", PICHAU, {CARD: "300.00"}, seen_at=YESTERDAY_AT_NINE),
+    ]
+
+    plan = plan_of(shopping_list, a_stale_problem(shopping_list, offers), allocate(1, bought, 1))
+
+    assert (plan.data_as_of, plan.uses_stale_data) == (expected_as_of, uses_stale_data)
+
+
+def test_buying_a_recent_offer_of_a_failing_source_flags_the_plan() -> None:
+    shopping_list = a_shopping_list(SSD_DRAFT)
+    offers = [an_offer("pichau-ssd", "ssd-1tb", PICHAU, {CARD: "300.00"}, seen_at=NINE)]
+    problem = a_stale_problem(shopping_list, offers, failing=("Pichau",))
+
+    plan = plan_of(shopping_list, problem, allocate(1, "pichau-ssd", 1))
+
+    assert (plan.data_as_of, plan.uses_stale_data) == (NINE, True)
+
+
+def test_a_stale_offer_bought_only_as_an_extra_flags_the_plan_and_sets_its_as_of() -> None:
+    shopping_list = a_list_with_extras(PASTA_DRAFT, lines=(SSD_DRAFT,))
+    offers = [
+        an_offer("kabum-ssd", "ssd-1tb", KABUM, {CARD: "480.00"}, seen_at=NINE),
+        an_offer("kabum-pasta", "pasta", KABUM, {CARD: "25.00"}, seen_at=YESTERDAY_AT_NINE),
+    ]
+    problem = a_stale_problem(shopping_list, offers)
+
+    with_extra = plan_of(shopping_list, problem, allocate(1, "kabum-ssd", 1), allocate_extra("kabum-pasta"))
+    without_extra = plan_of(shopping_list, problem, allocate(1, "kabum-ssd", 1))
+
+    assert (with_extra.data_as_of, with_extra.uses_stale_data) == (YESTERDAY_AT_NINE, True)
+    assert (without_extra.data_as_of, without_extra.uses_stale_data) == (NINE, False)
+
+
+def a_bare_plan(data_as_of: datetime | None, uses_stale_data: bool) -> BuyPlan:
+    order = SourceOrder(KABUM, (a_planned_item("kabum-ssd", CARD),), Money.zero())
+    return BuyPlan(BuyPlanId.new(), ShoppingListId.new(), NOW, (order,), data_as_of, uses_stale_data)
+
+
+def test_a_plan_that_uses_stale_data_needs_its_as_of() -> None:
+    with pytest.raises(ValueError, match="needs its data as-of"):
+        a_bare_plan(None, uses_stale_data=True)
+
+
+@pytest.mark.parametrize("uses_stale_data", [False, True])
+def test_the_data_as_of_cannot_be_naive(uses_stale_data: bool) -> None:
+    with pytest.raises(ValueError, match="as of a naive datetime"):
+        a_bare_plan(datetime(2026, 12, 20, 9, 0), uses_stale_data)
+
+
+def test_a_plan_without_an_as_of_is_valid_when_it_is_not_flagged() -> None:
+    plan = a_bare_plan(None, uses_stale_data=False)
+
+    assert (plan.data_as_of, plan.uses_stale_data) == (None, False)

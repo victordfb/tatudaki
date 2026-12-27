@@ -87,7 +87,15 @@ def _planning_fixture_from(document: Any) -> PlanningFixture:
         document,
         where,
         required={"shopping_list", "order_groups", "offers"},
-        optional={"pix_rules", "coupons", "coupon_price_bases", "cashback_rules", "cashback_providers"},
+        optional={
+            "pix_rules",
+            "coupons",
+            "coupon_price_bases",
+            "cashback_rules",
+            "cashback_providers",
+            "include_stale",
+            "failing_sources",
+        },
     )
     shipping_rules = [
         _shipping_rule_from(group, f"order_groups[{index}]")
@@ -126,14 +134,28 @@ def _planning_fixture_from(document: Any) -> PlanningFixture:
     ]
     _reject_duplicates([f"{rule.provider} at {rule.source}" for rule in cashback_rules], "cashback rule")
     return PlanningFixture(
-        create_buy_plan=_create_buy_plan_from(fixture["shopping_list"], "shopping_list"),
-        offer_catalog=InMemoryOfferCatalog(offers, shipping_rules, pix_rules),
+        create_buy_plan=_create_buy_plan_from(
+            fixture["shopping_list"],
+            "shopping_list",
+            include_stale=_optional_bool(fixture, "include_stale", where, default=False),
+        ),
+        offer_catalog=InMemoryOfferCatalog(
+            offers, shipping_rules, pix_rules, failing_sources=_failing_sources_from(fixture, where)
+        ),
         coupon_catalog=InMemoryCouponCatalog(coupons, coupon_price_bases),
         cashback_catalog=InMemoryCashbackCatalog(cashback_rules),
     )
 
 
-def _create_buy_plan_from(value: Any, where: str) -> CreateBuyPlan:
+def _failing_sources_from(fixture: _JsonObject, where: str) -> tuple[str, ...]:
+    failing_sources = _str_tuple(fixture, "failing_sources", where) if "failing_sources" in fixture else ()
+    if any(not source.strip() for source in failing_sources):
+        raise _FixtureProblem(f"'failing_sources' in {where} has a blank source")
+    _reject_duplicates(list(failing_sources), "failing source")
+    return failing_sources
+
+
+def _create_buy_plan_from(value: Any, where: str, *, include_stale: bool) -> CreateBuyPlan:
     shopping_list = _object(value, where, required={"name", "lines"}, optional={"mode", "useful_extras"})
     mode_text = _optional_str(shopping_list, "mode", where) or "purchase"
     if mode_text not in _PLANNING_MODES:
@@ -149,6 +171,7 @@ def _create_buy_plan_from(value: Any, where: str) -> CreateBuyPlan:
             _useful_extra_from(extra, f"{where}.useful_extras[{index}]")
             for index, extra in enumerate(_optional_list(shopping_list, "useful_extras", where))
         ),
+        include_stale=include_stale,
     )
 
 

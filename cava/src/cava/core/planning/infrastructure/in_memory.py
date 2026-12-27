@@ -16,10 +16,12 @@ class InMemoryOfferCatalog:
         offers: Iterable[Offer],
         shipping_rules: Iterable[ShippingRule],
         pix_rules: Iterable[PixDiscountRule] = (),
+        failing_sources: Iterable[str] = (),
     ) -> None:
         self._offers = tuple(offers)
         self._shipping_rules = tuple(shipping_rules)
         self._pix_rules = tuple(pix_rules)
+        self._failing_sources = frozenset(failing_sources)
 
     def offers_for(self, product_ids: frozenset[ProductId]) -> tuple[Offer, ...]:
         return tuple(offer for offer in self._offers if offer.product_id in product_ids)
@@ -29,6 +31,9 @@ class InMemoryOfferCatalog:
 
     def pix_rules_for(self, sources: frozenset[str]) -> tuple[PixDiscountRule, ...]:
         return tuple(rule for rule in self._pix_rules if rule.source in sources)
+
+    def failing_sources_for(self, sources: frozenset[str]) -> frozenset[str]:
+        return self._failing_sources & sources
 
 
 class InMemoryCouponCatalog:

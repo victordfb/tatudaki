@@ -1,5 +1,6 @@
 import uuid
-from datetime import datetime
+from dataclasses import replace
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -301,7 +302,11 @@ def test_the_view_lists_the_extras_of_each_order_apart_from_its_items() -> None:
         an_offer("kabum-pasta", "pasta", KABUM, PaymentMethod.PIX, "25.00"),
     ]
     built = PlanProblem.build(
-        shopping_list.lines, offers, [ShippingRule(KABUM, Money.zero())], useful_extras=shopping_list.useful_extras
+        shopping_list.lines,
+        offers,
+        [ShippingRule(KABUM, Money.zero())],
+        planned_at=NOW,
+        useful_extras=shopping_list.useful_extras,
     )
     assert isinstance(built, Ok)
     allocations = (
@@ -333,3 +338,24 @@ def test_an_order_without_extras_shows_none(saved_plan: tuple[GetPlanHandler, Bu
 
     assert isinstance(result, Ok)
     assert [order.extras for order in result.value.source_orders] == [(), ()]
+
+
+@pytest.mark.parametrize(
+    ("data_as_of", "uses_stale_data"),
+    [(NOW, False), (NOW - timedelta(days=2), True), (None, False)],
+    ids=["fresh", "stale", "saved before it was recorded"],
+)
+def test_the_view_shows_the_stale_flag_and_the_as_of(data_as_of: datetime | None, uses_stale_data: bool) -> None:
+    _, plan = a_saved_plan()
+    shopping_lists, buy_plans = InMemoryShoppingListRepository(), InMemoryBuyPlanRepository()
+    created = ShoppingList.create(
+        plan.shopping_list_id, "Upgrade", PlanningMode.PURCHASE, [LineDraft("SSD 1TB", 2, ("ssd-1tb",), False, ())], NOW
+    )
+    assert isinstance(created, Ok)
+    shopping_lists.add(created.value)
+    buy_plans.add(replace(plan, data_as_of=data_as_of, uses_stale_data=uses_stale_data))
+
+    result = GetPlanHandler(buy_plans, shopping_lists).handle(GetPlan(plan.buy_plan_id.value))
+
+    assert isinstance(result, Ok)
+    assert (result.value.data_as_of, result.value.uses_stale_data) == (data_as_of, uses_stale_data)
