@@ -20,14 +20,6 @@ from cava.core.planning.domain.offer import OfferId
 from cava.core.planning.domain.plan_problem import UnfulfillableLine, UnfulfillableReason
 from cava.core.planning.domain.shopping_list import ShoppingListId
 from cava.core.planning.domain.values import OrderGroup, PaymentMethod, ProductId, Quantity
-from cava.core.planning.infrastructure.persistence.sqlite_values import (
-    instant_to_text,
-    money_to_text,
-    optional_date_to_text,
-    text_to_instant,
-    text_to_money,
-    text_to_optional_date,
-)
 from cava.core.planning.infrastructure.persistence.tables import (
     buy_plans,
     optimistic_order_cashback,
@@ -38,6 +30,14 @@ from cava.core.planning.infrastructure.persistence.tables import (
     planned_items,
     source_orders,
     unfulfillable_lines,
+)
+from cava.core.shared_kernel.stored_values import (
+    instant_to_text,
+    money_to_text,
+    optional_date_to_text,
+    text_to_instant,
+    text_to_money,
+    text_to_optional_date,
 )
 
 

@@ -1,0 +1,85 @@
+import dataclasses
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from cava.core.collection.domain.collection_run import CollectionRun, CollectionRunId
+from cava.core.collection.domain.connector_health import ConnectorHealth
+from cava.core.collection.domain.listing import Listing, ListingId
+from cava.core.collection.domain.listing_details import Condition, Seller
+from cava.core.collection.domain.price_snapshot import PriceSnapshot
+from cava.core.collection.domain.product_query import ProductQuery
+from cava.core.collection.domain.shipping import Cep
+from cava.core.collection.domain.source import SourceId
+from cava.core.collection.infrastructure.in_memory import (
+    FakeSourceConnector,
+    InMemoryCollectionRunRepository,
+    InMemoryListingRepository,
+)
+from cava.core.shared_kernel.money import Money
+from cava.core.shared_kernel.result import Ok
+
+KABUM = SourceId("kabum")
+NOW = datetime(2026, 12, 27, 11, 0, tzinfo=UTC)
+
+
+def a_listing(external_id: str = "1") -> Listing:
+    seller = Seller("kabum", "Kabum")
+    return Listing(ListingId.new(), KABUM, external_id, seller, "https://kabum.example/1", "Fan", Condition.NEW)
+
+
+def a_snapshot(listing: Listing, run_id: CollectionRunId, seen_at: datetime = NOW) -> PriceSnapshot:
+    return PriceSnapshot(listing.listing_id, run_id, Money.of("10.00"), None, None, seen_at)
+
+
+def test_runs_must_be_added_once_before_they_are_saved() -> None:
+    runs, run = InMemoryCollectionRunRepository(), CollectionRun.start(KABUM, NOW)
+
+    with pytest.raises(ValueError, match="never added"):
+        runs.save(run)
+    runs.add(run)
+    with pytest.raises(ValueError, match="already added"):
+        runs.add(run)
+    runs.save(run.finish(NOW))
+
+    assert runs.get(run.run_id) == run.finish(NOW)
+
+
+def test_listings_behave_like_the_database_ones() -> None:
+    listings, listing, run_id = InMemoryListingRepository(), a_listing(), CollectionRunId.new()
+    later = a_snapshot(listing, CollectionRunId.new(), NOW + timedelta(hours=1))
+    listings.record(listing, later)
+    listings.record(listing, a_snapshot(listing, run_id))
+
+    with pytest.raises(ValueError, match="already has a snapshot"):
+        listings.record(listing, a_snapshot(listing, run_id))
+    with pytest.raises(ValueError, match="belongs to"):
+        listings.record(listing, a_snapshot(a_listing("2"), CollectionRunId.new()))
+
+    assert listings.snapshots_of(listing.listing_id) == (a_snapshot(listing, run_id), later)
+    listings.save(listing.closed(NOW))
+    assert listings.open_listings_of(KABUM) == ()
+    assert len(listings.snapshots_of(listing.listing_id)) == 2
+
+
+def test_the_latest_seller_data_is_shared_by_its_listings() -> None:
+    listings, one, two = InMemoryListingRepository(), a_listing("1"), a_listing("2")
+    listings.save(one)
+    listings.save(two)
+    renamed = Seller("kabum", "KaBuM!", "4.9")
+
+    listings.record(dataclasses.replace(one, seller=renamed), a_snapshot(one, CollectionRunId.new()))
+
+    assert [listing.seller for listing in listings.open_listings_of(KABUM)] == [renamed, renamed]
+
+
+def test_the_fake_connector_answers_its_script_and_records_its_calls() -> None:
+    connector, listing = FakeSourceConnector(health=ConnectorHealth.BLOCKED), a_listing()
+
+    assert connector.search(ProductQuery("fan")) == Ok(())
+    with pytest.raises(LookupError, match="no scripted answer"):
+        connector.refresh(listing)
+
+    assert connector.calls == [ProductQuery("fan"), listing.key]
+    assert connector.health() is ConnectorHealth.BLOCKED
+    assert connector.shipping_quote((), Cep("01310100")) == Ok(None)

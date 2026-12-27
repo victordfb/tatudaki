@@ -26,7 +26,7 @@ class SaoPauloClock:
 
 class FakeClock:
     def __init__(self, now: datetime) -> None:
-        self._now = _in_business_time_zone(now)
+        self._now = in_business_time_zone(now)
 
     def now(self) -> datetime:
         return self._now
@@ -35,13 +35,13 @@ class FakeClock:
         return self._now.date()
 
     def set(self, now: datetime) -> None:
-        self._now = _in_business_time_zone(now)
+        self._now = in_business_time_zone(now)
 
     def advance(self, delta: timedelta) -> None:
         self._now = (self._now + delta).astimezone(BUSINESS_TIME_ZONE)
 
 
-def _in_business_time_zone(instant: datetime) -> datetime:
+def in_business_time_zone(instant: datetime) -> datetime:
     if instant.tzinfo is None or instant.utcoffset() is None:
         raise ValueError(f"{instant.isoformat()} is a naive datetime; a timezone-aware instant is required")
     return instant.astimezone(BUSINESS_TIME_ZONE)

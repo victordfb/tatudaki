@@ -2,6 +2,12 @@
 
 Cava is TatuDaki's private buying engine: a native Windows desktop app (Python 3.15, PySide6) that collects prices, plans purchases and talks to the store through Kafka. It has no command-line interface.
 
+Prices are collected with Playwright. Install its Chromium once, and again after a Playwright upgrade (run in `cava/`):
+
+```
+uv run playwright install chromium
+```
+
 Verification commands (run in `cava/`):
 
 ```
@@ -11,3 +17,5 @@ uv run ruff format --check
 uv run mypy
 uv run lint-imports
 ```
+
+Tests marked `browser` drive that Chromium against a local server, never a real site. Leave them out with `uv run pytest -m "not browser"`.
