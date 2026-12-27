@@ -72,7 +72,10 @@ def test_collect_offers_is_registered(mediator: Mediator) -> None:
     assert mediator.send(CollectOffers(sources=("kabum",))) == Err(InvalidCollectionRequest(("unknown source kabum",)))
 
 
-def test_kabum_is_a_registered_source(tmp_path: Path) -> None:
+def test_every_source_is_registered_in_order(tmp_path: Path) -> None:
     connectors = build_source_connectors(BrowserSettings(tmp_path / "profiles"), SaoPauloClock())
 
-    assert connectors.sources() == (Source(SourceId("kabum"), "Kabum"),)
+    assert connectors.sources() == (
+        Source(SourceId("kabum"), "Kabum"),
+        Source(SourceId("pichau"), "Pichau"),
+    )

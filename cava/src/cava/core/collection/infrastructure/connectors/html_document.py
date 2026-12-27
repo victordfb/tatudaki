@@ -22,12 +22,19 @@ class HtmlElement:
         """This element and every one below it, in document order."""
         return self._elements(lambda _: False)
 
-    def links(self, excluding: Callable[[HtmlElement], bool] = lambda _: False) -> tuple[str, ...]:
-        """The `href` of every link in the content, in document order."""
+    def links(
+        self,
+        excluding: Callable[[HtmlElement], bool] = lambda _: False,
+        only: Callable[[HtmlElement], bool] = lambda _: True,
+    ) -> tuple[str, ...]:
+        """The `href` of every link in the content that passes `only`, in document order.
+
+        `excluding` also leaves out everything below the element; `only` looks at the link alone.
+        """
         return tuple(
             element.attributes["href"]
             for element in self._elements(lambda element: element.tag in _NOT_CONTENT_TAGS or excluding(element))
-            if element.tag == "a" and "href" in element.attributes
+            if element.tag == "a" and "href" in element.attributes and only(element)
         )
 
     def text_blocks(self, excluding: Callable[[HtmlElement], bool] = lambda _: False) -> tuple[str, ...]:

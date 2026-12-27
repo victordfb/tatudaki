@@ -62,6 +62,22 @@ def test_links_come_in_order_with_their_repeats() -> None:
     assert HtmlDocument.parse(html).main.links() == ("/b", "/a?x=1&y=2", "/b")
 
 
+def test_links_can_be_chosen_by_the_element() -> None:
+    html = (
+        '<a class="x" href="/1">1</a><p class="x"><a href="/2">2</a><a class="x" href="/3">3</a></p><a class="x">4</a>'
+    )
+    main = HtmlDocument.parse(html).main
+
+    assert main.links(only=lambda link: link.attributes.get("class") == "x") == ("/1", "/3")
+    assert main.links(only=lambda _: False) == ()
+
+
+def test_an_excluded_part_wins_over_the_choice_of_links() -> None:
+    main = HtmlDocument.parse('<nav><a href="/menu">x</a></nav><a href="/kept">y</a><a href="/other">z</a>').main
+
+    assert main.links(excluding=is_nav, only=lambda link: link.attributes["href"] != "/other") == ("/kept",)
+
+
 def test_an_unclosed_link_does_not_swallow_the_next_one() -> None:
     main = HtmlDocument.parse('<a href="/1">one<a href="/2">two</a><p>text</p>').main
 
