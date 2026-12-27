@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -18,7 +18,7 @@ from cava.core.planning.domain.shopping_list import Line, UsefulExtra
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, ProductId, Quantity
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
 from cava.core.shared_kernel.money import Money
-from cava.core.shared_kernel.result import Err, Ok
+from cava.core.shared_kernel.result import Err, Ok, Result
 
 PLANNED_AT = datetime(2026, 12, 20, 14, 0, tzinfo=BUSINESS_TIME_ZONE)
 KABUM = OrderGroup("Kabum")
@@ -38,6 +38,7 @@ def an_offer(
     stock: int | None = None,
     condition: Condition = Condition.NEW,
     seen_at: datetime = datetime(2026, 12, 20, 10, 0, tzinfo=BUSINESS_TIME_ZONE),
+    expected_arrival: date | None = None,
 ) -> Offer:
     return Offer(
         offer_id=OfferId(offer_id),
@@ -48,7 +49,7 @@ def an_offer(
         stock=stock,
         per_customer_limit=None,
         seen_at=seen_at,
-        expected_arrival=None,
+        expected_arrival=expected_arrival,
     )
 
 
@@ -885,3 +886,152 @@ def test_an_offer_that_counts_as_used_is_a_candidate_only_where_used_is_allowed(
 
     assert built_with_staleness([FRESH_KABUM_SSD, offer]).offers == (FRESH_KABUM_SSD,)
     assert built_with_staleness([FRESH_KABUM_SSD, offer], lines=(USED_SSD_LINE,)).offers == (FRESH_KABUM_SSD, offer)
+
+
+DEADLINE = date(2027, 1, 15)
+ON_TIME_SSD = an_offer("kabum-ssd", "ssd", KABUM, expected_arrival=DEADLINE)
+LATE_SSD = an_offer("pichau-ssd", "ssd", PICHAU, expected_arrival=date(2027, 1, 18))
+UNDATED_SSD = an_offer("pichau-ssd", "ssd", PICHAU)
+
+
+def build_for_deadline(
+    offers: list[Offer],
+    *,
+    deadline: date | None = DEADLINE,
+    lines: tuple[Line, ...] = (SSD_LINE,),
+    rules: tuple[ShippingRule, ...] = free_shipping(KABUM, PICHAU),
+    include_stale: bool = False,
+    useful_extras: tuple[UsefulExtra, ...] = (),
+) -> Result[PlanProblem, LinesWithoutOffers | MissingShippingRules]:
+    return PlanProblem.build(
+        lines,
+        offers,
+        rules,
+        planned_at=PLANNED_AT,
+        useful_extras=useful_extras,
+        include_stale=include_stale,
+        deadline=deadline,
+    )
+
+
+def test_late_offers_stay_candidates_for_lines_and_the_problem_knows_their_lateness() -> None:
+    result = build_for_deadline([ON_TIME_SSD, LATE_SSD])
+
+    assert isinstance(result, Ok)
+    problem = result.value
+    assert problem.deadline == DEADLINE
+    assert problem.candidate_offers_for(SSD_LINE) == (ON_TIME_SSD, LATE_SSD)
+    assert [problem.days_late(offer) for offer in problem.offers] == [0, 3]
+
+
+def test_without_a_deadline_undated_and_late_offers_are_candidates_and_nothing_is_late() -> None:
+    undated = an_offer("kabum-ssd", "ssd", KABUM)
+
+    result = build_for_deadline([undated, LATE_SSD], deadline=None)
+
+    assert isinstance(result, Ok)
+    assert result.value.offers == (undated, LATE_SSD)
+    assert result.value.deadline is None
+    assert [result.value.days_late(offer) for offer in result.value.offers] == [0, 0]
+
+
+def test_with_a_deadline_offers_without_an_arrival_are_left_out() -> None:
+    result = build_for_deadline([ON_TIME_SSD, UNDATED_SSD])
+
+    assert isinstance(result, Ok)
+    assert result.value.offers == (ON_TIME_SSD,)
+    assert result.value.order_groups() == (KABUM,)
+
+
+def test_a_line_with_only_undated_offers_is_rejected_and_named_as_such() -> None:
+    lines = (SSD_LINE, a_line(2, "Cabo", "cabo"), a_line(3, "Fan", "fan"))
+    fan = an_offer("kabum-fan", "fan", KABUM, expected_arrival=DEADLINE)
+
+    result = build_for_deadline([UNDATED_SSD, fan], lines=lines)
+
+    assert result == Err(LinesWithoutOffers(("SSD", "Cabo"), undated_only_labels=("SSD",)))
+    assert isinstance(result, Err)
+    assert result.error.message == "no offers for: SSD, Cabo (only offers without an arrival date for: SSD)"
+
+
+def test_the_rejection_names_stale_lines_before_undated_ones() -> None:
+    stale_ssd = an_offer("kabum-ssd", "ssd", KABUM, seen_at=STALE_SEEN_AT, expected_arrival=DEADLINE)
+    undated_fan = an_offer("kabum-fan", "fan", KABUM)
+
+    result = build_for_deadline([stale_ssd, undated_fan], lines=(SSD_LINE, a_line(2, "Fan", "fan")))
+
+    assert result == Err(LinesWithoutOffers(("SSD", "Fan"), ("SSD",), ("Fan",)))
+    assert isinstance(result, Err)
+    assert result.error.message == (
+        "no offers for: SSD, Fan (only stale offers for: SSD) (only offers without an arrival date for: Fan)"
+    )
+
+
+def test_a_line_whose_only_offer_is_stale_and_undated_is_reported_as_plainly_without_offers() -> None:
+    stale_and_undated = an_offer("kabum-ssd", "ssd", KABUM, seen_at=STALE_SEEN_AT)
+
+    assert build_for_deadline([stale_and_undated]) == Err(LinesWithoutOffers(("SSD",)))
+    assert build_for_deadline([stale_and_undated], include_stale=True) == Err(
+        LinesWithoutOffers(("SSD",), undated_only_labels=("SSD",))
+    )
+    assert build_for_deadline([stale_and_undated], deadline=None) == Err(
+        LinesWithoutOffers(("SSD",), stale_only_labels=("SSD",))
+    )
+
+
+@pytest.mark.parametrize(
+    "useless_offer",
+    [
+        an_offer("pichau-ssd", "ssd", PICHAU, condition=Condition.USED),
+        an_offer("pichau-ssd", "ssd", PICHAU, stock=0),
+    ],
+    ids=["used", "out of stock"],
+)
+def test_an_undated_offer_the_line_could_not_buy_anyway_is_not_named(useless_offer: Offer) -> None:
+    assert build_for_deadline([useless_offer]) == Err(LinesWithoutOffers(("SSD",)))
+
+
+def test_included_stale_offers_follow_the_deadline_rules() -> None:
+    stale_late = an_offer(
+        "pichau-ssd", "ssd", PICHAU, seen_at=STALE_SEEN_AT, expected_arrival=LATE_SSD.expected_arrival
+    )
+    stale_undated = an_offer("pichau-ssd-2", "ssd", PICHAU, seen_at=STALE_SEEN_AT)
+
+    result = build_for_deadline([ON_TIME_SSD, stale_late, stale_undated], include_stale=True)
+
+    assert isinstance(result, Ok)
+    assert result.value.offers == (ON_TIME_SSD, stale_late)
+    assert result.value.stale_offer_ids == {stale_late.offer_id}
+    assert result.value.days_late(stale_late) == 3
+
+
+def test_a_source_that_only_delivers_late_needs_a_shipping_fee() -> None:
+    offers = [ON_TIME_SSD, LATE_SSD]
+
+    assert build_for_deadline(offers, rules=free_shipping(KABUM)) == Err(MissingShippingRules((PICHAU,)))
+
+
+def test_a_source_with_only_undated_offers_needs_no_shipping_fee() -> None:
+    assert isinstance(build_for_deadline([ON_TIME_SSD, UNDATED_SSD], rules=free_shipping(KABUM)), Ok)
+
+
+@pytest.mark.parametrize(
+    ("deadline", "expected_arrival", "is_candidate"),
+    [
+        (DEADLINE, DEADLINE, True),
+        (DEADLINE, date(2027, 1, 16), False),
+        (DEADLINE, None, False),
+        (None, date(2027, 1, 16), True),
+        (None, None, True),
+    ],
+    ids=["on time", "late", "undated", "late without a deadline", "undated without a deadline"],
+)
+def test_a_useful_extra_must_arrive_on_time(
+    deadline: date | None, expected_arrival: date | None, is_candidate: bool
+) -> None:
+    pasta = an_offer("kabum-pasta", "pasta", KABUM, expected_arrival=expected_arrival)
+
+    result = build_for_deadline([ON_TIME_SSD, pasta], deadline=deadline, useful_extras=(PASTA,))
+
+    assert isinstance(result, Ok)
+    assert result.value.candidate_offers_for_extra(PASTA) == ((pasta,) if is_candidate else ())

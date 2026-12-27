@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -9,6 +9,7 @@ from cava.core.planning.domain.buy_plan import (
     BuyPlanId,
     CouponOutcome,
     ExtraItem,
+    LateItem,
     PlannedItem,
     SourceOrder,
 )
@@ -50,6 +51,7 @@ def an_offer(
     stock: int | None = None,
     per_customer_limit: int | None = None,
     seen_at: datetime = NOW,
+    expected_arrival: date | None = None,
 ) -> Offer:
     return Offer(
         offer_id=OfferId(offer_id),
@@ -60,7 +62,7 @@ def an_offer(
         stock=stock,
         per_customer_limit=per_customer_limit,
         seen_at=seen_at,
-        expected_arrival=None,
+        expected_arrival=expected_arrival,
     )
 
 
@@ -1484,3 +1486,141 @@ def test_a_plan_without_an_as_of_is_valid_when_it_is_not_flagged() -> None:
     plan = a_bare_plan(None, uses_stale_data=False)
 
     assert (plan.data_as_of, plan.uses_stale_data) == (None, False)
+
+
+DEADLINE = date(2027, 1, 15)
+MONDAY_AFTER = date(2027, 1, 18)
+
+
+def a_deadline_problem(shopping_list: ShoppingList, offers: list[Offer], deadline: date | None) -> PlanProblem:
+    result = PlanProblem.build(
+        shopping_list.lines,
+        offers,
+        FREE_AT_BOTH,
+        planned_at=NOW,
+        useful_extras=shopping_list.useful_extras,
+        deadline=deadline,
+    )
+    assert isinstance(result, Ok)
+    return result.value
+
+
+@pytest.mark.parametrize(
+    ("deadline", "expected_arrival", "deadline_met", "expected_days_late"),
+    [
+        (DEADLINE, date(2027, 1, 13), True, []),
+        (DEADLINE, DEADLINE, True, []),
+        (DEADLINE, MONDAY_AFTER, False, [3]),
+        (date(2026, 12, 30), date(2027, 1, 2), False, [3]),
+        (None, MONDAY_AFTER, None, []),
+        (None, None, None, []),
+    ],
+    ids=["early", "on the day", "late", "late over the year end", "no deadline", "no deadline and undated"],
+)
+def test_the_deadline_is_met_missed_or_absent(
+    deadline: date | None, expected_arrival: date | None, deadline_met: bool | None, expected_days_late: list[int]
+) -> None:
+    shopping_list = a_shopping_list(SSD_DRAFT)
+    offers = [an_offer("kabum-ssd", "ssd-1tb", KABUM, {CARD: "480.00"}, expected_arrival=expected_arrival)]
+    problem = a_deadline_problem(shopping_list, offers, deadline)
+
+    plan = plan_of(shopping_list, problem, allocate(1, "kabum-ssd", 1))
+
+    assert plan.deadline == deadline
+    assert plan.source_orders[0].items[0].expected_arrival == expected_arrival
+    assert plan.deadline_met is deadline_met
+    assert [late.days_late for late in plan.late_items] == expected_days_late
+
+
+def test_a_line_split_over_two_late_offers_gives_two_late_items() -> None:
+    shopping_list = a_shopping_list(LineDraft("Fan", 3, ("fan",), False, ()))
+    offers = [
+        an_offer("kabum-fan", "fan", KABUM, {CARD: "20.00"}, expected_arrival=date(2027, 1, 16)),
+        an_offer("pichau-fan", "fan", PICHAU, {CARD: "20.00"}, expected_arrival=MONDAY_AFTER),
+    ]
+    problem = a_deadline_problem(shopping_list, offers, DEADLINE)
+
+    plan = plan_of(shopping_list, problem, allocate(1, "kabum-fan", 1), allocate(1, "pichau-fan", 2))
+
+    assert plan.late_items == (
+        LateItem(1, "Fan", OfferId("pichau-fan"), Quantity(2), MONDAY_AFTER, 3),
+        LateItem(1, "Fan", OfferId("kabum-fan"), Quantity(1), date(2027, 1, 16), 1),
+    )
+
+
+def test_a_late_extra_unit_of_a_line_is_a_late_item_and_an_on_time_useful_extra_is_not() -> None:
+    shopping_list = a_list_with_extras(PASTA_DRAFT, lines=(LineDraft("Fan", 1, ("fan",), False, ()),))
+    offers = [
+        an_offer("kabum-fan", "fan", KABUM, {CARD: "20.00"}, expected_arrival=DEADLINE),
+        an_offer("pichau-fan", "fan", PICHAU, {CARD: "30.00"}, expected_arrival=MONDAY_AFTER),
+        an_offer("kabum-pasta", "pasta", KABUM, {CARD: "25.00"}, expected_arrival=DEADLINE),
+    ]
+    problem = a_deadline_problem(shopping_list, offers, DEADLINE)
+
+    plan = plan_of(
+        shopping_list,
+        problem,
+        allocate(1, "kabum-fan", 1),
+        allocate(1, "pichau-fan", 1),
+        allocate_extra("kabum-pasta"),
+    )
+
+    kabum, pichau = plan.source_orders
+    assert [extra.expected_arrival for extra in (*kabum.extras, *pichau.extras)] == [DEADLINE, MONDAY_AFTER]
+    assert plan.late_items == (LateItem(1, "Fan", OfferId("pichau-fan"), Quantity(1), MONDAY_AFTER, 3),)
+    assert plan.deadline_met is False
+
+
+def a_dated_item(line_number: int, offer_id: str, expected_arrival: date | None) -> PlannedItem:
+    price = Money.of("10.00")
+    return PlannedItem(
+        line_number, "SSD", ProductId("ssd"), OfferId(offer_id), CARD, Quantity(1), price, (), expected_arrival
+    )
+
+
+def a_dated_extra(offer_id: str, expected_arrival: date | None) -> ExtraItem:
+    price = Money.of("5.00")
+    return ExtraItem(None, "Pasta", ProductId("pasta"), OfferId(offer_id), CARD, Quantity(1), price, expected_arrival)
+
+
+def test_late_items_are_ordered_by_days_late_then_line_then_offer() -> None:
+    kabum = SourceOrder(
+        KABUM,
+        (a_dated_item(1, "z-1", MONDAY_AFTER), a_dated_item(2, "b-2", MONDAY_AFTER), a_dated_item(3, "k-3", DEADLINE)),
+        Money.zero(),
+        extras=(a_dated_extra("a-pasta", MONDAY_AFTER),),
+    )
+    pichau = SourceOrder(
+        PICHAU, (a_dated_item(2, "a-2", MONDAY_AFTER), a_dated_item(4, "p-4", date(2027, 1, 20))), Money.zero()
+    )
+
+    plan = BuyPlan(BuyPlanId.new(), ShoppingListId.new(), NOW, (kabum, pichau), NOW, deadline=DEADLINE)
+
+    assert [(late.days_late, late.line_number, late.offer_id.value) for late in plan.late_items] == [
+        (5, 4, "p-4"),
+        (3, 1, "z-1"),
+        (3, 2, "a-2"),
+        (3, 2, "b-2"),
+        (3, None, "a-pasta"),
+    ]
+    assert plan.late_items[-1].label == "Pasta"
+
+
+@pytest.mark.parametrize(
+    ("item_arrival", "extra_arrival", "offer_without_arrival"),
+    [(None, DEADLINE, "kabum-ssd"), (DEADLINE, None, "kabum-pasta")],
+    ids=["item", "extra"],
+)
+def test_a_plan_with_a_deadline_cannot_hold_an_undated_item(
+    item_arrival: date | None, extra_arrival: date | None, offer_without_arrival: str
+) -> None:
+    order = SourceOrder(
+        KABUM,
+        (a_dated_item(1, "kabum-ssd", item_arrival),),
+        Money.zero(),
+        extras=(a_dated_extra("kabum-pasta", extra_arrival),),
+    )
+
+    with pytest.raises(ValueError, match=f"{offer_without_arrival}, which has no expected arrival"):
+        BuyPlan(BuyPlanId.new(), ShoppingListId.new(), NOW, (order,), NOW, deadline=DEADLINE)
+    assert BuyPlan(BuyPlanId.new(), ShoppingListId.new(), NOW, (order,), NOW).deadline_met is None

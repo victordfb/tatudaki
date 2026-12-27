@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 
 from cava.core.shared_kernel.messaging import Query
@@ -17,6 +17,7 @@ class PlannedItemView:
     unit_price: Money
     subtotal: Money
     refs: tuple[str, ...]
+    expected_arrival: date | None = None  # None: unknown, or saved before it was recorded
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +32,19 @@ class ExtraItemView:
     quantity: int
     unit_price: Money
     subtotal: Money
+    expected_arrival: date | None = None  # None: unknown, or saved before it was recorded
+
+
+@dataclass(frozen=True, slots=True)
+class LateItemView:
+    """A bought item that arrives after the plan's deadline."""
+
+    line_number: int | None  # None: a useful extra
+    label: str
+    offer_id: str
+    quantity: int
+    expected_arrival: date
+    days_late: int  # calendar days
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +109,9 @@ class BuyPlanView:
     optimistic_real_total: Money
     data_as_of: datetime | None  # oldest price the plan buys at; None: unknown, saved before it was recorded
     uses_stale_data: bool
+    deadline: date | None
+    deadline_met: bool | None  # None: the plan has no deadline
+    late_items: tuple[LateItemView, ...]  # the latest first
 
 
 @dataclass(frozen=True, slots=True)

@@ -890,3 +890,38 @@ def test_malformed_staleness_input_is_rejected(mutation: Mutation, expected_reas
     mutation(document)
 
     assert expected_reason in rejection_of(document)
+
+
+@pytest.mark.parametrize("mode", ["purchase", "quote"])
+def test_a_deadline_is_read_into_the_command(mode: str) -> None:
+    document = copy.deepcopy(PINNED_EXAMPLE)
+    document["shopping_list"] |= {"mode": mode, "deadline": "2027-01-15"}
+
+    assert parsed(document).create_buy_plan.deadline == date(2027, 1, 15)
+
+
+def test_an_absent_or_null_deadline_means_no_deadline() -> None:
+    document = copy.deepcopy(PINNED_EXAMPLE)
+    document["shopping_list"]["deadline"] = None
+
+    assert parsed(PINNED_EXAMPLE).create_buy_plan.deadline is None
+    assert parsed(document).create_buy_plan.deadline is None
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected_reason"),
+    [
+        (setting(SHOPPING_LIST, "deadline", "15/01/2027"), "15/01/2027"),
+        (setting(SHOPPING_LIST, "deadline", "2027-02-30"), "day"),
+        (setting(SHOPPING_LIST, "deadline", ""), "''"),
+        (setting(SHOPPING_LIST, "deadline", "2027-01-15T10:00:00-03:00"), "2027-01-15T10:00:00-03:00"),
+        (setting(SHOPPING_LIST, "deadline", 20270115), "'deadline' in shopping_list"),
+        (setting(SHOPPING_LIST, "deadline", ["2027-01-15"]), "'deadline' in shopping_list"),
+        (setting((), "deadline", "2027-01-15"), "unknown key 'deadline' in the document"),
+    ],
+)
+def test_a_malformed_deadline_is_rejected(mutation: Mutation, expected_reason: str) -> None:
+    document = copy.deepcopy(PINNED_EXAMPLE)
+    mutation(document)
+
+    assert expected_reason in rejection_of(document)

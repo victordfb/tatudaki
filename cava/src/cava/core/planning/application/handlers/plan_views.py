@@ -4,12 +4,13 @@ from cava.core.planning.application.queries.get_plan import (
     BuyPlanView,
     EarnedCashbackView,
     ExtraItemView,
+    LateItemView,
     OptimisticOrderView,
     PlannedItemView,
     SourceOrderView,
 )
 from cava.core.planning.application.queries.list_plans import BuyPlanSummary
-from cava.core.planning.domain.buy_plan import AppliedCoupon, BuyPlan, ExtraItem, PlannedItem, SourceOrder
+from cava.core.planning.domain.buy_plan import AppliedCoupon, BuyPlan, ExtraItem, LateItem, PlannedItem, SourceOrder
 from cava.core.planning.domain.cashback import EarnedCashback
 from cava.core.planning.domain.coupon import CouponCode
 from cava.core.planning.domain.shopping_list import ShoppingList
@@ -30,6 +31,9 @@ def to_buy_plan_view(plan: BuyPlan, shopping_list_name: str) -> BuyPlanView:
         optimistic_real_total=plan.optimistic_real_total,
         data_as_of=plan.data_as_of,
         uses_stale_data=plan.uses_stale_data,
+        deadline=plan.deadline,
+        deadline_met=plan.deadline_met,
+        late_items=tuple(_to_late_item_view(late) for late in plan.late_items),
     )
 
 
@@ -45,6 +49,8 @@ def to_buy_plan_summary(plan: BuyPlan, shopping_list_name: str) -> BuyPlanSummar
         real_total=plan.real_total,
         data_as_of=plan.data_as_of,
         uses_stale_data=plan.uses_stale_data,
+        deadline=plan.deadline,
+        deadline_met=plan.deadline_met,
     )
 
 
@@ -111,6 +117,7 @@ def _to_planned_item_view(item: PlannedItem) -> PlannedItemView:
         unit_price=item.unit_price,
         subtotal=item.subtotal,
         refs=item.refs,
+        expected_arrival=item.expected_arrival,
     )
 
 
@@ -124,4 +131,16 @@ def _to_extra_item_view(extra: ExtraItem) -> ExtraItemView:
         quantity=extra.quantity.units,
         unit_price=extra.unit_price,
         subtotal=extra.subtotal,
+        expected_arrival=extra.expected_arrival,
+    )
+
+
+def _to_late_item_view(late: LateItem) -> LateItemView:
+    return LateItemView(
+        line_number=late.line_number,
+        label=late.label,
+        offer_id=late.offer_id.value,
+        quantity=late.quantity.units,
+        expected_arrival=late.expected_arrival,
+        days_late=late.days_late,
     )

@@ -58,6 +58,12 @@ class Offer:
         # In UTC, because Python subtracts wall-clock times when both datetimes share one time zone object.
         return now.astimezone(UTC) - self.seen_at.astimezone(UTC) > age
 
+    def days_late(self, deadline: date) -> int:
+        """Calendar days between the deadline and the arrival, 0 when it arrives by the deadline day (BR-BP-22)."""
+        if self.expected_arrival is None:
+            raise ValueError(f"offer {self.offer_id.value} has no expected arrival to compare with a deadline")
+        return max(0, (self.expected_arrival - deadline).days)
+
     def unit_price_for(self, payment_method: PaymentMethod) -> Money | None:
         return self.unit_prices.get(payment_method)
 

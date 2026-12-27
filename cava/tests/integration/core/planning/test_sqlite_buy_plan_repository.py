@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -466,3 +466,55 @@ def test_the_stale_flag_and_the_as_of_are_the_same_after_saving_in_both_queries(
     assert isinstance(summaries, Ok)
     [summary] = summaries.value
     assert (summary.data_as_of, summary.uses_stale_data) == (data_as_of, uses_stale_data)
+
+
+@pytest.mark.parametrize(
+    ("deadline", "deadline_met", "expected_late"),
+    [
+        (date(2026, 12, 30), False, [("ml-xyz-ryzen-5-7600", 1, 3), ("kabum-pasta", 1, 1)]),
+        (date(2027, 1, 2), True, []),
+        (None, None, []),
+    ],
+    ids=["missed", "met", "no deadline"],
+)
+def test_the_deadline_the_late_items_and_the_arrivals_are_the_same_after_saving(
+    engine: Engine,
+    saved_shopping_list: ShoppingList,
+    deadline: date | None,
+    deadline_met: bool | None,
+    expected_late: list[tuple[str, int, int]],
+) -> None:
+    buy_plans, shopping_lists = SqliteBuyPlanRepository(engine), SqliteShoppingListRepository(engine)
+    undated = a_buy_plan(saved_shopping_list.shopping_list_id)
+    kabum_order, mercado_livre_order = undated.source_orders
+    on_time, one_day_later, in_january = date(2026, 12, 29), date(2026, 12, 31), date(2027, 1, 2)
+    pasta = replace(
+        an_extra(None, "Pasta térmica", "kabum-pasta", PaymentMethod.CARD, "25.00"), expected_arrival=one_day_later
+    )
+    kabum_items = tuple(replace(item, expected_arrival=on_time) for item in kabum_order.items)
+    mercado_livre_items = tuple(replace(item, expected_arrival=in_january) for item in mercado_livre_order.items)
+    buy_plan = replace(
+        undated,
+        source_orders=(
+            replace(kabum_order, items=kabum_items, extras=(pasta,)),
+            replace(mercado_livre_order, items=mercado_livre_items),
+        ),
+        deadline=deadline,
+    )
+
+    buy_plans.add(buy_plan)
+
+    assert buy_plans.get(buy_plan.buy_plan_id) == buy_plan
+    result = GetPlanHandler(buy_plans, shopping_lists).handle(GetPlan(buy_plan.buy_plan_id.value))
+    assert isinstance(result, Ok)
+    view = result.value
+    assert (view.deadline, view.deadline_met) == (deadline, deadline_met)
+    assert [(late.offer_id, late.quantity, late.days_late) for late in view.late_items] == expected_late
+    kabum, mercado_livre = view.source_orders
+    assert [item.expected_arrival for item in kabum.items] == [on_time, on_time]
+    assert [extra.expected_arrival for extra in kabum.extras] == [one_day_later]
+    assert [item.expected_arrival for item in mercado_livre.items] == [in_january]
+    summaries = ListPlansHandler(buy_plans, shopping_lists).handle(ListPlans())
+    assert isinstance(summaries, Ok)
+    [summary] = summaries.value
+    assert (summary.deadline, summary.deadline_met) == (deadline, deadline_met)

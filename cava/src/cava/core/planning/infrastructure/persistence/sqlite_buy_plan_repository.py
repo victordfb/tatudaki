@@ -21,8 +21,10 @@ from cava.core.planning.domain.values import OrderGroup, PaymentMethod, ProductI
 from cava.core.planning.infrastructure.persistence.sqlite_values import (
     instant_to_text,
     money_to_text,
+    optional_date_to_text,
     text_to_instant,
     text_to_money,
+    text_to_optional_date,
 )
 from cava.core.planning.infrastructure.persistence.tables import (
     buy_plans,
@@ -51,6 +53,7 @@ class SqliteBuyPlanRepository:
                     created_at=instant_to_text(buy_plan.created_at),
                     data_as_of=None if buy_plan.data_as_of is None else instant_to_text(buy_plan.data_as_of),
                     uses_stale_data=buy_plan.uses_stale_data,
+                    deadline=optional_date_to_text(buy_plan.deadline),
                 )
             )
             connection.execute(
@@ -176,6 +179,7 @@ def _load_buy_plan(connection: Connection, plan_row: Row[Any]) -> BuyPlan:
         ),
         data_as_of=None if plan_row.data_as_of is None else text_to_instant(plan_row.data_as_of),
         uses_stale_data=plan_row.uses_stale_data,
+        deadline=text_to_optional_date(plan_row.deadline),
     )
 
 
@@ -193,6 +197,7 @@ def _insert_items(connection: Connection, buy_plan_id: str, numbered_orders: lis
             "quantity": item.quantity.units,
             "unit_price": money_to_text(item.unit_price),
             "refs": list(item.refs),
+            "expected_arrival": optional_date_to_text(item.expected_arrival),
         }
         for order_number, source_order in numbered_orders
         for item_number, item in enumerate(source_order.items, start=1)
@@ -214,6 +219,7 @@ def _insert_extras(connection: Connection, buy_plan_id: str, numbered_orders: li
             "payment_method": extra.payment_method.value,
             "quantity": extra.quantity.units,
             "unit_price": money_to_text(extra.unit_price),
+            "expected_arrival": optional_date_to_text(extra.expected_arrival),
         }
         for order_number, source_order in numbered_orders
         for extra_number, extra in enumerate(source_order.extras, start=1)
@@ -315,6 +321,7 @@ def _planned_item_from(item_row: Row[Any]) -> PlannedItem:
         quantity=Quantity(item_row.quantity),
         unit_price=text_to_money(item_row.unit_price),
         refs=tuple(item_row.refs),
+        expected_arrival=text_to_optional_date(item_row.expected_arrival),
     )
 
 
@@ -327,4 +334,5 @@ def _extra_item_from(extra_row: Row[Any]) -> ExtraItem:
         payment_method=PaymentMethod(extra_row.payment_method),
         quantity=Quantity(extra_row.quantity),
         unit_price=text_to_money(extra_row.unit_price),
+        expected_arrival=text_to_optional_date(extra_row.expected_arrival),
     )

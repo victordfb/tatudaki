@@ -18,6 +18,7 @@ def an_offer(
     stock: int | None = None,
     per_customer_limit: int | None = None,
     seen_at: datetime = SEEN_AT,
+    expected_arrival: date | None = date(2026, 12, 24),
 ) -> Offer:
     return Offer(
         offer_id=OfferId("kabum-ryzen-5-7600"),
@@ -28,7 +29,7 @@ def an_offer(
         stock=stock,
         per_customer_limit=per_customer_limit,
         seen_at=seen_at,
-        expected_arrival=date(2026, 12, 24),
+        expected_arrival=expected_arrival,
     )
 
 
@@ -230,3 +231,27 @@ def test_the_age_counts_elapsed_time_across_a_clock_change() -> None:
 
     assert not offer.is_older_than(timedelta(hours=23), datetime(2026, 3, 8, 12, 0, tzinfo=new_york))
     assert offer.is_older_than(timedelta(hours=23), datetime(2026, 3, 8, 12, 0, 1, tzinfo=new_york))
+
+
+@pytest.mark.parametrize(
+    ("deadline", "expected_arrival", "expected_days"),
+    [
+        (date(2027, 1, 15), date(2027, 1, 13), 0),
+        (date(2027, 1, 15), date(2027, 1, 15), 0),
+        (date(2027, 1, 15), date(2027, 1, 16), 1),
+        (date(2027, 1, 15), date(2027, 1, 18), 3),
+        (date(2026, 12, 30), date(2027, 1, 2), 3),
+        (date(2027, 1, 30), date(2027, 2, 2), 3),
+        (date(2028, 2, 28), date(2028, 3, 1), 2),
+    ],
+    ids=["before", "on the day", "one day after", "over a weekend", "over a year end", "over a month end", "leap day"],
+)
+def test_days_late_counts_calendar_days_after_the_deadline(
+    deadline: date, expected_arrival: date, expected_days: int
+) -> None:
+    assert an_offer(expected_arrival=expected_arrival).days_late(deadline) == expected_days
+
+
+def test_an_offer_without_an_expected_arrival_has_no_lateness() -> None:
+    with pytest.raises(ValueError, match="kabum-ryzen-5-7600 has no expected arrival"):
+        an_offer(expected_arrival=None).days_late(date(2027, 1, 15))
