@@ -1,7 +1,17 @@
+import re
 from collections.abc import Iterator
+from datetime import datetime
+from pathlib import Path
 
 import mediatr
 import pytest
+
+from cava.core.collection.domain.connector_failure import ConnectorFailure
+from cava.core.collection.infrastructure.browser.page_reader import LoadedPage
+from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
+from cava.core.shared_kernel.result import Err, Ok, Result
+
+_KABUM_PAGES = Path(__file__).parent / "fixtures" / "kabum"
 
 
 @pytest.fixture(autouse=True)
@@ -11,3 +21,53 @@ def isolated_mediatr_registry() -> Iterator[None]:
     yield
     mediatr.__handlers__.clear()
     mediatr.__handlers__.update(saved_handlers)
+
+
+def names_live_tests(mark_expression: str) -> bool:
+    return re.search(r"\blive\b", mark_expression) is not None
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Live tests read a real site, so they run only when asked for by name.
+
+    A default `-m "not live"` in the settings would not do: `-m "not browser"` replaces it.
+    """
+    if names_live_tests(config.option.markexpr):
+        return
+    for item in items:
+        if item.get_closest_marker("live") is not None:
+            item.add_marker(pytest.mark.skip(reason="reads a real site; ask for it with `-m live`"))
+
+
+def kabum_page(name: str) -> str:
+    return (_KABUM_PAGES / f"{name}.html").read_text(encoding="utf-8")
+
+
+def changed(html: str, old: str, new: str) -> str:
+    """A variant of a saved page; the text to change must be there exactly once."""
+    assert html.count(old) == 1, f"{old!r} is {html.count(old)} times in the page"
+    return html.replace(old, new)
+
+
+class SavedPages:
+    """A `PageReader` over pages given by the test; it records what was read, and an unknown address is an error."""
+
+    def __init__(self, loaded_at: datetime = datetime(2026, 12, 27, 8, 0, tzinfo=BUSINESS_TIME_ZONE)) -> None:
+        self.loaded_at = loaded_at
+        self.reads: list[str] = []
+        self._answers: dict[str, tuple[str, int, str] | ConnectorFailure] = {}
+
+    def serve(self, url: str, html: str, *, status: int = 200, final_url: str | None = None) -> None:
+        self._answers[url] = (html, status, final_url or url)
+
+    def fail(self, url: str, failure: ConnectorFailure) -> None:
+        self._answers[url] = failure
+
+    def read(self, url: str, wait_for: str | None = None) -> Result[LoadedPage, ConnectorFailure]:
+        assert wait_for is None, "the embedded data comes with the page, so there is nothing to wait for"
+        self.reads.append(url)
+        answer = self._answers[url]
+        if isinstance(answer, ConnectorFailure):
+            return Err(answer)
+        html, status, final_url = answer
+        return Ok(LoadedPage(url, final_url, status, html, self.loaded_at))

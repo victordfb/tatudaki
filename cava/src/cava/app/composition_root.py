@@ -4,6 +4,9 @@ from cava.app.mediation import MediatrMediator
 from cava.core.collection.application.commands.collect_offers import CollectOffers
 from cava.core.collection.application.handlers.collect_offers_handler import CollectOffersHandler
 from cava.core.collection.application.ports.source_connectors import SourceConnectors
+from cava.core.collection.infrastructure.browser.browser_settings import BrowserSettings
+from cava.core.collection.infrastructure.browser.playwright_source_connectors import PlaywrightSourceConnectors
+from cava.core.collection.infrastructure.connectors.kabum.kabum_connector import KABUM, KabumConnector
 from cava.core.collection.infrastructure.persistence.sqlite_collection_run_repository import (
     SqliteCollectionRunRepository,
 )
@@ -40,6 +43,11 @@ def build_mediator(
     _register_buy_planning(mediator, engine, clock, offer_catalog, coupon_catalog, cashback_catalog)
     _register_offer_collection(mediator, engine, clock, source_connectors)
     return mediator
+
+
+def build_source_connectors(settings: BrowserSettings, clock: Clock) -> SourceConnectors:
+    """Build it once and keep it while the app is open: it holds each source's wait between pages."""
+    return PlaywrightSourceConnectors(settings, clock, {KABUM: KabumConnector})
 
 
 def _register_buy_planning(

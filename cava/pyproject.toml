@@ -44,7 +44,10 @@ disallow_untyped_defs = false
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config"]
-markers = ["browser: needs the Chromium that `playwright install chromium` downloads"]
+markers = [
+    "browser: needs the Chromium that `playwright install chromium` downloads",
+    "live: reads a real site; runs only when the -m expression names it",
+]
 bdd_features_base_dir = "tests/acceptance/features"
 
 [tool.importlinter]
