@@ -20,6 +20,20 @@ class PlannedItemView:
 
 
 @dataclass(frozen=True, slots=True)
+class ExtraItemView:
+    """Units bought beyond need because they lower the real total; nobody ordered them, so there are no refs."""
+
+    line_number: int | None  # None: a useful extra, not an extra unit of a line
+    label: str
+    product_id: str
+    offer_id: str
+    payment_method: str  # "pix" | "card"
+    quantity: int
+    unit_price: Money
+    subtotal: Money
+
+
+@dataclass(frozen=True, slots=True)
 class AppliedCouponView:
     code: str
     discount: Money
@@ -53,7 +67,8 @@ class SourceOrderView:
     display_name: str
     payment_method: str  # "pix" | "card"
     items: tuple[PlannedItemView, ...]
-    subtotal: Money
+    extras: tuple[ExtraItemView, ...]
+    subtotal: Money  # items + extras
     shipping: Money
     coupons: tuple[AppliedCouponView, ...]
     free_shipping_coupon: str | None

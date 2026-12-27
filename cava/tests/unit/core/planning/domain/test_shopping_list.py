@@ -4,11 +4,14 @@ import pytest
 
 from cava.core.planning.domain.offer import Offer, OfferId
 from cava.core.planning.domain.shopping_list import (
+    DEFAULT_EXTRA_UNITS_CAP,
     Line,
     LineDraft,
     ShoppingList,
     ShoppingListId,
     ShoppingListRejected,
+    UsefulExtra,
+    UsefulExtraDraft,
 )
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
@@ -156,3 +159,123 @@ def test_line_accepts_a_new_offer_for_any_accepted_product() -> None:
 @pytest.mark.parametrize(("used_allowed", "accepted"), [(False, False), (True, True)])
 def test_line_accepts_a_used_offer_only_when_used_is_allowed(used_allowed: bool, accepted: bool) -> None:
     assert a_line(used_allowed=used_allowed).accepts(an_offer("ryzen-5-7600", Condition.USED)) is accepted
+
+
+def create_with_extras(
+    *useful_extras: UsefulExtraDraft, lines: tuple[LineDraft, ...] = (a_draft(),)
+) -> ShoppingList | ShoppingListRejected:
+    match ShoppingList.create(
+        ShoppingListId.new(), "Upgrade", PlanningMode.PURCHASE, lines, CREATED_AT, useful_extras=useful_extras
+    ):
+        case Ok(shopping_list):
+            return shopping_list
+        case Err(rejected):
+            return rejected
+
+
+def a_capped_draft(cap: int) -> LineDraft:
+    return LineDraft("Fan", 2, ("fan",), False, (), cap)
+
+
+def test_a_line_allows_one_extra_unit_by_default() -> None:
+    shopping_list = create("Upgrade", a_draft())
+
+    assert isinstance(shopping_list, ShoppingList)
+    assert DEFAULT_EXTRA_UNITS_CAP == 1
+    assert shopping_list.lines[0].extra_units_cap == 1
+    assert a_line().extra_units_cap == 1
+    assert shopping_list.useful_extras == ()
+
+
+@pytest.mark.parametrize("cap", [0, 5])
+def test_a_line_keeps_the_cap_it_sets(cap: int) -> None:
+    shopping_list = create("Upgrade", a_capped_draft(cap))
+
+    assert isinstance(shopping_list, ShoppingList)
+    assert shopping_list.lines[0].extra_units_cap == cap
+
+
+def test_a_negative_extra_units_cap_is_rejected() -> None:
+    assert create("Upgrade", a_draft(), a_capped_draft(-1)) == ShoppingListRejected(
+        ("line 2: the extra units cap must be at least 0, got -1",)
+    )
+    with pytest.raises(ValueError, match="extra units cap must be at least 0, got -1"):
+        Line(1, "Fan", Quantity(1), (ProductId("fan"),), False, (), -1)
+
+
+def test_useful_extras_are_kept_in_order_and_their_products_are_fetched() -> None:
+    shopping_list = create_with_extras(
+        UsefulExtraDraft("Pasta térmica", ("pasta", "pasta-pro")), UsefulExtraDraft("Cabo", ("cabo",))
+    )
+
+    assert isinstance(shopping_list, ShoppingList)
+    assert shopping_list.useful_extras == (
+        UsefulExtra("Pasta térmica", (ProductId("pasta"), ProductId("pasta-pro"))),
+        UsefulExtra("Cabo", (ProductId("cabo"),)),
+    )
+    assert shopping_list.product_ids() == {
+        ProductId("ryzen-5-7600"),
+        ProductId("pasta"),
+        ProductId("pasta-pro"),
+        ProductId("cabo"),
+    }
+
+
+@pytest.mark.parametrize(
+    ("useful_extras", "expected_problem"),
+    [
+        ((UsefulExtraDraft(" ", ("pasta",)),), "useful extra 1: the label is blank"),
+        ((UsefulExtraDraft("Pasta", ()),), "useful extra 1: no accepted products"),
+        ((UsefulExtraDraft("Pasta", ("pasta", " ")),), "useful extra 1: blank product id"),
+        ((UsefulExtraDraft("Pasta", ("pasta", "pasta")),), "useful extra 1: product pasta is listed twice"),
+        (
+            (UsefulExtraDraft("Pasta", ("pasta",)), UsefulExtraDraft("Outra", ("pasta",))),
+            "useful extra 2: product pasta is already in useful extra 1",
+        ),
+    ],
+)
+def test_each_invalid_useful_extra_is_rejected_with_its_problem(
+    useful_extras: tuple[UsefulExtraDraft, ...], expected_problem: str
+) -> None:
+    assert create_with_extras(*useful_extras) == ShoppingListRejected((expected_problem,))
+
+
+def test_useful_extra_problems_come_after_every_line_problem() -> None:
+    rejected = create_with_extras(
+        UsefulExtraDraft("", ("pasta",)),
+        UsefulExtraDraft("Outra", ("pasta",)),
+        lines=(a_capped_draft(-1), a_draft(label="")),
+    )
+
+    assert rejected == ShoppingListRejected(
+        (
+            "line 1: the extra units cap must be at least 0, got -1",
+            "line 2: the label is blank",
+            "useful extra 1: the label is blank",
+            "useful extra 2: product pasta is already in useful extra 1",
+        )
+    )
+
+
+def test_a_useful_extra_sharing_a_product_with_a_line_is_not_an_error() -> None:
+    assert isinstance(create_with_extras(UsefulExtraDraft("CPU", ("ryzen-5-7600",))), ShoppingList)
+
+
+def test_a_useful_extra_accepts_only_new_offers_of_its_products() -> None:
+    useful_extra = UsefulExtra("Pasta térmica", (ProductId("pasta"),))
+
+    assert useful_extra.accepts(an_offer("pasta"))
+    assert not useful_extra.accepts(an_offer("pasta", Condition.USED))
+    assert not useful_extra.accepts(an_offer("cabo"))
+
+
+def test_direct_construction_of_invalid_useful_extras_raises() -> None:
+    with pytest.raises(ValueError, match="blank label"):
+        UsefulExtra(" ", (ProductId("pasta"),))
+    with pytest.raises(ValueError, match="no accepted products"):
+        UsefulExtra("Pasta", ())
+    with pytest.raises(ValueError, match="listed twice"):
+        UsefulExtra("Pasta", (ProductId("pasta"), ProductId("pasta")))
+    pasta = UsefulExtra("Pasta", (ProductId("pasta"),))
+    with pytest.raises(ValueError, match="two useful extras"):
+        ShoppingList(ShoppingListId.new(), "Upgrade", PlanningMode.QUOTE, (a_line(),), CREATED_AT, (pasta, pasta))

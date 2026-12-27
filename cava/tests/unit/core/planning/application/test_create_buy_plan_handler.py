@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 from decimal import Decimal
+from typing import Literal
 
 import pytest
 
@@ -13,10 +14,11 @@ from cava.core.planning.application.commands.create_buy_plan import (
     NoOffersForLines,
     PlanningFailed,
     ShoppingListLine,
+    UsefulExtraItem,
 )
 from cava.core.planning.application.handlers.create_buy_plan_handler import CreateBuyPlanHandler
 from cava.core.planning.application.ports.plan_solver import NoFeasiblePlan, SolverFailure, SolverGaveUp
-from cava.core.planning.domain.buy_plan import AppliedCoupon, BuyPlanId
+from cava.core.planning.domain.buy_plan import AppliedCoupon, BuyPlanId, ExtraItem
 from cava.core.planning.domain.cashback import CashbackKind, CashbackRule, EarnedCashback
 from cava.core.planning.domain.coupon import (
     AmountOff,
@@ -28,7 +30,7 @@ from cava.core.planning.domain.coupon import (
 )
 from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.plan_problem import Allocation, CouponUse, PlanProblem, PlanSolution
-from cava.core.planning.domain.shopping_list import ShoppingList, ShoppingListId
+from cava.core.planning.domain.shopping_list import DEFAULT_EXTRA_UNITS_CAP, ShoppingList, ShoppingListId, UsefulExtra
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
 from cava.core.planning.infrastructure.in_memory import (
     InMemoryBuyPlanRepository,
@@ -326,3 +328,73 @@ def test_the_created_plan_carries_its_cashback_and_real_total() -> None:
     kabum_order, pichau_order = buy_plan.source_orders
     assert kabum_order.earned_cashback == (EarnedCashback("Méliuz", CashbackKind.PORTAL, Money.of("62.94")),)
     assert pichau_order.earned_cashback == ()
+
+
+PASTA_ITEM = UsefulExtraItem("Pasta térmica", ("pasta",))
+PASTA_OFFER = an_offer("kabum-pasta", "pasta", KABUM, "25.00")
+
+
+def test_the_command_defaults_match_the_domain() -> None:
+    assert RYZEN_LINE.extra_units_cap == DEFAULT_EXTRA_UNITS_CAP == 1
+    assert CreateBuyPlan("Ryzen split", (RYZEN_LINE,)).useful_extras == ()
+
+
+def test_caps_and_useful_extras_reach_the_saved_list_and_the_solver() -> None:
+    fixture = HandlerFixture(offers=(*RYZEN_OFFERS, PASTA_OFFER))
+    line = ShoppingListLine("Ryzen 5 7600", 3, ("ryzen-5-7600",), extra_units_cap=0)
+
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (line,), useful_extras=(PASTA_ITEM,)))
+
+    assert isinstance(result, Ok)
+    pasta = UsefulExtra("Pasta térmica", (ProductId("pasta"),))
+    [shopping_list] = fixture.shopping_lists.added
+    assert shopping_list.lines[0].extra_units_cap == 0
+    assert shopping_list.useful_extras == (pasta,)
+    [(problem, _)] = fixture.solver.received
+    assert problem.lines[0].extra_units_cap == 0
+    assert problem.candidate_offers_for_extra(pasta) == (PASTA_OFFER,)
+
+
+@pytest.mark.parametrize("mode", ["purchase", "quote"])
+def test_the_created_totals_include_the_extras_in_both_modes(mode: Literal["purchase", "quote"]) -> None:
+    extra_allocation = Allocation(None, OfferId("kabum-pasta"), PaymentMethod.CARD, Quantity(1))
+    solution = PlanSolution((*RYZEN_SPLIT.allocations, extra_allocation), proven_optimal=True)
+    fixture = HandlerFixture(solver_outcome=Ok(solution), offers=(*RYZEN_OFFERS, PASTA_OFFER))
+
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,), mode, (PASTA_ITEM,)))
+
+    assert isinstance(result, Ok)
+    assert result.value.pay_now == result.value.real_total == Money.of("3202.00")
+    buy_plan = fixture.buy_plans.get(BuyPlanId(result.value.buy_plan_id))
+    assert buy_plan is not None
+    assert buy_plan.source_orders[0].extras == (
+        ExtraItem(
+            None,
+            "Pasta térmica",
+            ProductId("pasta"),
+            OfferId("kabum-pasta"),
+            PaymentMethod.CARD,
+            Quantity(1),
+            Money.of("25.00"),
+        ),
+    )
+
+
+def test_invalid_caps_and_useful_extras_are_reported_with_every_other_problem() -> None:
+    fixture = HandlerFixture()
+    lines = (ShoppingListLine("Ryzen", 0, ("ryzen-5-7600",), extra_units_cap=-1),)
+
+    result = fixture.handler.handle(CreateBuyPlan(" ", lines, useful_extras=(UsefulExtraItem("", ()),)))
+
+    assert result == Err(
+        InvalidShoppingList(
+            (
+                "the shopping list name is blank",
+                "line 1: quantity must be at least 1, got 0",
+                "line 1: the extra units cap must be at least 0, got -1",
+                "useful extra 1: the label is blank",
+                "useful extra 1: no accepted products",
+            )
+        )
+    )
+    assert fixture.nothing_persisted()

@@ -27,6 +27,16 @@ shopping_list_lines = sa.Table(
     sa.Column("accepted_product_ids", sa.JSON, nullable=False),
     sa.Column("used_allowed", sa.Boolean, nullable=False),
     sa.Column("refs", sa.JSON, nullable=False),
+    sa.Column("extra_units_cap", sa.Integer, nullable=False, server_default=sa.text("1")),
+)
+
+shopping_list_useful_extras = sa.Table(
+    "shopping_list_useful_extras",
+    planning_metadata,
+    sa.Column("shopping_list_id", sa.Text, sa.ForeignKey("shopping_lists.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("extra_number", sa.Integer, primary_key=True, autoincrement=False),
+    sa.Column("label", sa.Text, nullable=False),
+    sa.Column("accepted_product_ids", sa.JSON, nullable=False),
 )
 
 buy_plans = sa.Table(
@@ -65,6 +75,26 @@ planned_items = sa.Table(
     sa.Column("quantity", sa.Integer, nullable=False),
     sa.Column("unit_price", sa.Text, nullable=False),
     sa.Column("refs", sa.JSON, nullable=False),
+    sa.ForeignKeyConstraint(
+        ["buy_plan_id", "order_number"],
+        ["source_orders.buy_plan_id", "source_orders.order_number"],
+        ondelete="CASCADE",
+    ),
+)
+
+order_extras = sa.Table(
+    "order_extras",
+    planning_metadata,
+    sa.Column("buy_plan_id", sa.Text, primary_key=True),
+    sa.Column("order_number", sa.Integer, primary_key=True, autoincrement=False),
+    sa.Column("extra_number", sa.Integer, primary_key=True, autoincrement=False),
+    sa.Column("line_number", sa.Integer, nullable=True),
+    sa.Column("label", sa.Text, nullable=False),
+    sa.Column("product_id", sa.Text, nullable=False),
+    sa.Column("offer_id", sa.Text, nullable=False),
+    sa.Column("payment_method", sa.Text, nullable=False),
+    sa.Column("quantity", sa.Integer, nullable=False),
+    sa.Column("unit_price", sa.Text, nullable=False),
     sa.ForeignKeyConstraint(
         ["buy_plan_id", "order_number"],
         ["source_orders.buy_plan_id", "source_orders.order_number"],

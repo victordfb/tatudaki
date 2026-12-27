@@ -13,6 +13,7 @@ from cava.core.planning.domain.buy_plan import (
     BuyPlan,
     BuyPlanId,
     CouponOutcome,
+    ExtraItem,
     PlannedItem,
     SourceOrder,
 )
@@ -389,3 +390,46 @@ def test_a_plan_of_an_unsaved_shopping_list_is_rejected_by_the_database(engine: 
         repository.add(a_buy_plan(ShoppingListId.new()))
 
     assert repository.list_all() == ()
+
+
+def an_extra(line_number: int | None, label: str, offer_id: str, method: PaymentMethod, price: str) -> ExtraItem:
+    return ExtraItem(line_number, label, ProductId(offer_id), OfferId(offer_id), method, Quantity(1), Money.of(price))
+
+
+def test_both_kinds_of_extra_are_read_back_in_order_on_their_own_source_order(
+    engine: Engine, saved_shopping_list: ShoppingList
+) -> None:
+    repository = SqliteBuyPlanRepository(engine)
+    buy_plan = a_buy_plan(saved_shopping_list.shopping_list_id)
+    kabum_order, mercado_livre_order = buy_plan.source_orders
+    kabum_extras = (
+        an_extra(2, "line 2", "kabum-asus-b650", PaymentMethod.CARD, "899.90"),
+        an_extra(None, "Pasta térmica", "kabum-pasta", PaymentMethod.CARD, "25.05"),
+    )
+    mercado_livre_extras = (an_extra(None, "Cabo", "ml-cabo", PaymentMethod.PIX, "9.99"),)
+    buy_plan = replace(
+        buy_plan,
+        source_orders=(
+            replace(kabum_order, extras=kabum_extras),
+            replace(mercado_livre_order, extras=mercado_livre_extras),
+        ),
+    )
+
+    repository.add(buy_plan)
+    loaded = repository.get(buy_plan.buy_plan_id)
+
+    assert loaded == buy_plan
+    assert loaded is not None
+    assert [order.extras for order in loaded.source_orders] == [kabum_extras, mercado_livre_extras]
+    assert loaded.pay_now == a_buy_plan(saved_shopping_list.shopping_list_id).pay_now + Money.of("934.94")
+
+
+def test_an_order_holding_only_extras_is_read_back_unchanged(engine: Engine, saved_shopping_list: ShoppingList) -> None:
+    repository = SqliteBuyPlanRepository(engine)
+    extra = an_extra(None, "Pasta térmica", "kabum-pasta", PaymentMethod.CARD, "25.00")
+    order = SourceOrder(KABUM, (), Money.zero(), extras=(extra,))
+    buy_plan = BuyPlan(BuyPlanId.new(), saved_shopping_list.shopping_list_id, NOW, (order,))
+
+    repository.add(buy_plan)
+
+    assert repository.get(buy_plan.buy_plan_id) == buy_plan

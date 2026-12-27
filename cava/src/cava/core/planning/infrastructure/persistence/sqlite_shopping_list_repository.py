@@ -3,10 +3,14 @@ from uuid import UUID
 
 from sqlalchemy import Connection, Engine, Row, insert, select
 
-from cava.core.planning.domain.shopping_list import Line, ShoppingList, ShoppingListId
+from cava.core.planning.domain.shopping_list import Line, ShoppingList, ShoppingListId, UsefulExtra
 from cava.core.planning.domain.values import PlanningMode, ProductId, Quantity
 from cava.core.planning.infrastructure.persistence.sqlite_values import instant_to_text, text_to_instant
-from cava.core.planning.infrastructure.persistence.tables import shopping_list_lines, shopping_lists
+from cava.core.planning.infrastructure.persistence.tables import (
+    shopping_list_lines,
+    shopping_list_useful_extras,
+    shopping_lists,
+)
 
 
 class SqliteShoppingListRepository:
@@ -35,10 +39,22 @@ class SqliteShoppingListRepository:
                         "accepted_product_ids": [product_id.value for product_id in line.accepted_products],
                         "used_allowed": line.used_allowed,
                         "refs": list(line.refs),
+                        "extra_units_cap": line.extra_units_cap,
                     }
                     for line in shopping_list.lines
                 ],
             )
+            useful_extra_rows = [
+                {
+                    "shopping_list_id": shopping_list_id,
+                    "extra_number": extra_number,
+                    "label": useful_extra.label,
+                    "accepted_product_ids": [product_id.value for product_id in useful_extra.accepted_products],
+                }
+                for extra_number, useful_extra in enumerate(shopping_list.useful_extras, start=1)
+            ]
+            if useful_extra_rows:  # SQLAlchemy rejects an executemany without parameters
+                connection.execute(insert(shopping_list_useful_extras), useful_extra_rows)
 
     def get(self, shopping_list_id: ShoppingListId) -> ShoppingList | None:
         with self._engine.connect() as connection:
@@ -53,6 +69,7 @@ class SqliteShoppingListRepository:
                 mode=PlanningMode(list_row.mode),
                 lines=_load_lines(connection, list_row.id),
                 created_at=text_to_instant(list_row.created_at),
+                useful_extras=_load_useful_extras(connection, list_row.id),
             )
 
 
@@ -65,6 +82,21 @@ def _load_lines(connection: Connection, shopping_list_id: str) -> tuple[Line, ..
     return tuple(_line_from(line_row) for line_row in line_rows)
 
 
+def _load_useful_extras(connection: Connection, shopping_list_id: str) -> tuple[UsefulExtra, ...]:
+    extra_rows = connection.execute(
+        select(shopping_list_useful_extras)
+        .where(shopping_list_useful_extras.c.shopping_list_id == shopping_list_id)
+        .order_by(shopping_list_useful_extras.c.extra_number)
+    )
+    return tuple(
+        UsefulExtra(
+            label=extra_row.label,
+            accepted_products=tuple(ProductId(product_id) for product_id in extra_row.accepted_product_ids),
+        )
+        for extra_row in extra_rows
+    )
+
+
 def _line_from(line_row: Row[Any]) -> Line:
     return Line(
         line_number=line_row.line_number,
@@ -73,4 +105,5 @@ def _line_from(line_row: Row[Any]) -> Line:
         accepted_products=tuple(ProductId(product_id) for product_id in line_row.accepted_product_ids),
         used_allowed=line_row.used_allowed,
         refs=tuple(line_row.refs),
+        extra_units_cap=line_row.extra_units_cap,
     )

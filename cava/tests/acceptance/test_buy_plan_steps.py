@@ -10,7 +10,7 @@ from pytest_bdd import given, parsers, scenarios, then, when
 from cava.app.composition_root import build_mediator
 from cava.app.database import create_database_engine, upgrade_database
 from cava.core.planning.application.commands.create_buy_plan import BuyPlanCreated
-from cava.core.planning.application.queries.get_plan import AppliedCouponView, BuyPlanView, GetPlan
+from cava.core.planning.application.queries.get_plan import AppliedCouponView, BuyPlanView, ExtraItemView, GetPlan
 from cava.core.planning.application.queries.list_plans import ListPlans
 from cava.core.planning.infrastructure.fixture.planning_fixture import load_planning_fixture
 from cava.core.planning.infrastructure.in_memory import (
@@ -29,6 +29,7 @@ scenarios(
     "free_shipping.feature",
     "free_shipping_coupons.feature",
     "cashback.feature",
+    "extras.feature",
 )
 
 type FixtureDocument = dict[str, Any]
@@ -429,6 +430,70 @@ def portal_rule_voided_by_outside_coupons(fixture_document: FixtureDocument) -> 
     rule["void_with_outside_coupons"] = True
 
 
+@given(
+    parsers.re(
+        rf'line "(?P<label>[^"]+)" qty (?P<quantity>\d+) at (?P<source>\w+) R\$ (?P<price>{AMOUNT}), '
+        rf"shipping R\$ (?P<fee>{AMOUNT}), free from R\$ (?P<threshold>{AMOUNT})"
+    )
+)
+def line_sold_at_a_source_with_a_threshold(
+    fixture_document: FixtureDocument, label: str, quantity: str, source: str, price: str, fee: str, threshold: str
+) -> None:
+    product = _add_line(fixture_document, label, int(quantity))
+    _add_order_group(fixture_document, source, fee, free_shipping_threshold=threshold)
+    _add_offer(fixture_document, source, product, price)
+
+
+@given(
+    parsers.re(
+        rf'line "(?P<label>[^"]+)" qty (?P<quantity>\d+) at (?P<source>\w+) R\$ (?P<price>{AMOUNT}), free shipping'
+    )
+)
+def line_sold_at_a_source_with_free_shipping(
+    fixture_document: FixtureDocument, label: str, quantity: str, source: str, price: str
+) -> None:
+    product = _add_line(fixture_document, label, int(quantity))
+    _add_order_group(fixture_document, source, "0.00")
+    _add_offer(fixture_document, source, product, price)
+
+
+@given(parsers.re(rf'useful extra "(?P<label>[^"]+)" at (?P<source>\w+) R\$ (?P<price>{AMOUNT})'))
+def useful_extra_at_a_source(fixture_document: FixtureDocument, label: str, source: str, price: str) -> None:
+    product = _product_of(label)
+    fixture_document["shopping_list"].setdefault("useful_extras", []).append(
+        {"label": label, "accepted_products": [product]}
+    )
+    _add_offer(fixture_document, source, product, price)
+
+
+@given(parsers.re(r'line "(?P<label>[^"]+)" has an extra-units cap of (?P<cap>\d+)'))
+def line_with_an_extra_units_cap(fixture_document: FixtureDocument, label: str, cap: str) -> None:
+    _line_labelled(fixture_document, label)["extra_units_cap"] = int(cap)
+
+
+@given(parsers.re(r'line "(?P<label>[^"]+)" has refs "(?P<refs>[^"]+)"'))
+def line_with_refs(fixture_document: FixtureDocument, label: str, refs: str) -> None:
+    _line_labelled(fixture_document, label)["refs"] = refs.split(", ")
+
+
+@given(
+    parsers.re(
+        rf"(?P<verification>verified|unverified) {CODE} worth R\$ (?P<amount>{AMOUNT}), "
+        rf"min R\$ (?P<minimum>{AMOUNT})"
+    )
+)
+def fixed_coupon_with_verification_and_minimum(
+    fixture_document: FixtureDocument, verification: str, code: str, amount: str, minimum: str
+) -> None:
+    _add_coupon(
+        fixture_document,
+        code,
+        {"amount": _fixture_money(amount)},
+        minimum={"amount": _fixture_money(minimum), "base": "whole_order"},
+        verification=verification,
+    )
+
+
 @when("fixture.json is planned with CreateBuyPlan", target_fixture="planned")
 def plan_the_fixture(fixture_document: FixtureDocument, tmp_path: Path) -> PlannedFixture:
     return _plan(fixture_document, tmp_path)
@@ -664,6 +729,37 @@ def order_earns_cashback_from_two_providers(
     ]
 
 
+@then(
+    parsers.re(
+        r'"(?P<label>[^"]+)" x(?P<quantity>\d+) appears under Extras without refs '
+        rf"and the real total is R\$ (?P<real_total>{AMOUNT})"
+    )
+)
+def extra_appears_without_refs(planned: PlannedFixture, label: str, quantity: str, real_total: str) -> None:
+    [extra] = _extras(planned.view)
+    assert (extra.label, extra.quantity) == (label, int(quantity))
+    assert not hasattr(extra, "refs")
+    assert planned.view.real_total == _money(real_total)
+
+
+@then(parsers.re(rf"no extras are added and the real total is R\$ (?P<real_total>{AMOUNT})"))
+def no_extras_are_added(planned: PlannedFixture, real_total: str) -> None:
+    assert _extras(planned.view) == []
+    assert planned.view.real_total == _money(real_total)
+
+
+@then(parsers.re(r'the plan buys exactly (?P<quantity>\d+) needed units of "(?P<label>[^"]+)"'))
+def needed_units_of_a_line(planned: PlannedFixture, quantity: str, label: str) -> None:
+    items = [item for order in planned.view.source_orders for item in order.items if item.line_label == label]
+    assert sum(item.quantity for item in items) == int(quantity)
+
+
+@then(parsers.re(r'the needed units of "(?P<label>[^"]+)" keep the refs "(?P<refs>[^"]+)"'))
+def needed_units_keep_their_refs(planned: PlannedFixture, label: str, refs: str) -> None:
+    items = [item for order in planned.view.source_orders for item in order.items if item.line_label == label]
+    assert [item.refs for item in items] == [tuple(refs.split(", "))]
+
+
 @then("the ListPlans query returns it with its total and creation time")
 def list_plans_returns_the_plan(planned: PlannedFixture) -> None:
     # A fresh engine and mediator prove the plan was read back from the database file, not from memory.
@@ -715,6 +811,12 @@ def _add_line(fixture_document: FixtureDocument, label: str, quantity: int) -> s
         {"label": label, "quantity": quantity, "accepted_products": [product]}
     )
     return product
+
+
+def _line_labelled(fixture_document: FixtureDocument, label: str) -> dict[str, Any]:
+    [line] = [line for line in fixture_document["shopping_list"]["lines"] if line["label"] == label]
+    found: dict[str, Any] = line
+    return found
 
 
 def _product_of(label: str) -> str:
@@ -843,6 +945,10 @@ def _add_cashback_rule(
 
 def _applied_coupons(view: BuyPlanView) -> list[AppliedCouponView]:
     return [coupon for order in view.source_orders for coupon in order.coupons]
+
+
+def _extras(view: BuyPlanView) -> list[ExtraItemView]:
+    return [extra for order in view.source_orders for extra in order.extras]
 
 
 def _units_from(view: BuyPlanView, source: str) -> int:

@@ -7,7 +7,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
-from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan, ShoppingListLine
+from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan, ShoppingListLine, UsefulExtraItem
 from cava.core.planning.domain.cashback import CashbackKind, CashbackRule
 from cava.core.planning.domain.coupon import (
     AmountOff,
@@ -23,6 +23,7 @@ from cava.core.planning.domain.coupon import (
     PercentOff,
 )
 from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
+from cava.core.planning.domain.shopping_list import DEFAULT_EXTRA_UNITS_CAP
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, ProductId
 from cava.core.planning.infrastructure.in_memory import (
     InMemoryCashbackCatalog,
@@ -133,7 +134,7 @@ def _planning_fixture_from(document: Any) -> PlanningFixture:
 
 
 def _create_buy_plan_from(value: Any, where: str) -> CreateBuyPlan:
-    shopping_list = _object(value, where, required={"name", "lines"}, optional={"mode"})
+    shopping_list = _object(value, where, required={"name", "lines"}, optional={"mode", "useful_extras"})
     mode_text = _optional_str(shopping_list, "mode", where) or "purchase"
     if mode_text not in _PLANNING_MODES:
         raise _FixtureProblem(f"unknown mode '{mode_text}' in {where}")
@@ -144,17 +145,37 @@ def _create_buy_plan_from(value: Any, where: str) -> CreateBuyPlan:
             for index, line in enumerate(_require_list(shopping_list, "lines", where))
         ),
         mode=_PLANNING_MODES[mode_text],
+        useful_extras=tuple(
+            _useful_extra_from(extra, f"{where}.useful_extras[{index}]")
+            for index, extra in enumerate(_optional_list(shopping_list, "useful_extras", where))
+        ),
     )
 
 
 def _shopping_list_line_from(value: Any, where: str) -> ShoppingListLine:
-    line = _object(value, where, required={"label", "quantity", "accepted_products"}, optional={"used_allowed", "refs"})
+    line = _object(
+        value,
+        where,
+        required={"label", "quantity", "accepted_products"},
+        optional={"used_allowed", "refs", "extra_units_cap"},
+    )
     return ShoppingListLine(
         label=_require_str(line, "label", where),
         quantity=_require_int(line, "quantity", where),
         accepted_products=_str_tuple(line, "accepted_products", where),
         used_allowed=_optional_bool(line, "used_allowed", where, default=False),
         refs=_str_tuple(line, "refs", where) if "refs" in line else (),
+        extra_units_cap=_require_int(line, "extra_units_cap", where)
+        if "extra_units_cap" in line
+        else DEFAULT_EXTRA_UNITS_CAP,
+    )
+
+
+def _useful_extra_from(value: Any, where: str) -> UsefulExtraItem:
+    extra = _object(value, where, required={"label", "accepted_products"})
+    return UsefulExtraItem(
+        label=_require_str(extra, "label", where),
+        accepted_products=_str_tuple(extra, "accepted_products", where),
     )
 
 
