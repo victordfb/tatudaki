@@ -17,7 +17,7 @@ from cava.core.planning.application.ports.plan_solver import NoFeasiblePlan, Pla
 from cava.core.planning.application.ports.shopping_list_repository import ShoppingListRepository
 from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId
 from cava.core.planning.domain.plan_problem import LinesWithoutOffers, MissingShippingRules, PlanProblem
-from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId
+from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId, UsefulExtraDraft
 from cava.core.planning.domain.values import PlanningMode
 from cava.core.shared_kernel.clock import Clock
 from cava.core.shared_kernel.result import Err, Ok, Result
@@ -49,10 +49,18 @@ class CreateBuyPlanHandler:
             request.list_name,
             PlanningMode(request.mode),
             [
-                LineDraft(line.label, line.quantity, line.accepted_products, line.used_allowed, line.refs)
+                LineDraft(
+                    line.label,
+                    line.quantity,
+                    line.accepted_products,
+                    line.used_allowed,
+                    line.refs,
+                    line.extra_units_cap,
+                )
                 for line in request.lines
             ],
             now,
+            useful_extras=[UsefulExtraDraft(extra.label, extra.accepted_products) for extra in request.useful_extras],
         ):
             case Err(rejected):
                 return Err(InvalidShoppingList(rejected.problems))
@@ -76,6 +84,7 @@ class CreateBuyPlanHandler:
             coupon_price_bases=coupon_price_bases,
             cashback_rules=cashback_rules,
             planned_at=now,
+            useful_extras=shopping_list.useful_extras,
         ):
             case Err(LinesWithoutOffers(line_labels)):
                 return Err(NoOffersForLines(line_labels))

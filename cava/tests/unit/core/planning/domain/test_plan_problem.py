@@ -14,7 +14,7 @@ from cava.core.planning.domain.coupon import (
 )
 from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.plan_problem import LinesWithoutOffers, MissingShippingRules, PlanProblem
-from cava.core.planning.domain.shopping_list import Line
+from cava.core.planning.domain.shopping_list import Line, UsefulExtra
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, ProductId, Quantity
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
 from cava.core.shared_kernel.money import Money
@@ -570,3 +570,97 @@ def test_cashback_rules_need_the_planning_instant() -> None:
             free_shipping(KABUM),
             cashback_rules=[a_cashback_rule()],
         )
+
+
+PASTA = UsefulExtra("Pasta térmica", (ProductId("pasta"),))
+
+
+def built_with_extras(
+    lines: list[Line],
+    offers: list[Offer],
+    *useful_extras: UsefulExtra,
+    rules: tuple[ShippingRule, ...] = free_shipping(KABUM),
+    coupons: tuple[Coupon, ...] = (),
+) -> PlanProblem:
+    match PlanProblem.build(lines, offers, rules, coupons=coupons, planned_at=PLANNED_AT, useful_extras=useful_extras):
+        case Ok(problem):
+            return problem
+        case Err(rejected):
+            pytest.fail(f"unexpected rejection: {rejected.message}")
+
+
+def test_useful_extra_offers_join_the_problem_apart_from_the_line_candidates() -> None:
+    ssd_line = a_line(1, "SSD", "ssd")
+    ssd, pasta = an_offer("kabum-ssd", "ssd", KABUM), an_offer("kabum-pasta", "pasta", KABUM)
+
+    problem = built_with_extras([ssd_line], [ssd, pasta], PASTA)
+
+    assert problem.useful_extras == (PASTA,)
+    assert problem.offers == (ssd, pasta)
+    assert problem.candidate_offers_for(ssd_line) == (ssd,)
+    assert problem.candidate_offers_for_extra(PASTA) == (pasta,)
+
+
+def test_without_useful_extras_the_problem_has_none() -> None:
+    problem = built([a_line(1, "SSD", "ssd")], [an_offer("kabum-ssd", "ssd", KABUM)], free_shipping(KABUM))
+
+    assert problem.useful_extras == ()
+
+
+def test_an_offer_of_a_line_product_is_never_a_useful_extra() -> None:
+    fan_line = Line(1, "Fan", Quantity(1), (ProductId("fan"),), False, (), 0)
+    fan_extra = UsefulExtra("Fan extra", (ProductId("fan"),))
+    fan = an_offer("kabum-fan", "fan", KABUM)
+
+    problem = built_with_extras([fan_line], [fan], fan_extra)
+
+    assert problem.offers == (fan,)
+    assert problem.candidate_offers_for_extra(fan_extra) == ()
+
+
+def test_a_useful_extra_sold_only_where_no_line_is_sold_is_left_out_without_rejecting_the_plan() -> None:
+    offers = [an_offer("kabum-ssd", "ssd", KABUM), an_offer("pichau-pasta", "pasta", PICHAU)]
+
+    problem = built_with_extras([a_line(1, "SSD", "ssd")], offers, PASTA)
+
+    assert [offer.offer_id.value for offer in problem.offers] == ["kabum-ssd"]
+    assert problem.candidate_offers_for_extra(PASTA) == ()
+    assert problem.order_groups() == (KABUM,)
+
+
+@pytest.mark.parametrize(
+    "pasta_offers",
+    [
+        [],
+        [an_offer("kabum-pasta", "pasta", KABUM, stock=0)],
+        [an_offer("kabum-pasta", "pasta", KABUM, condition=Condition.USED)],
+    ],
+    ids=["no offer", "out of stock", "used"],
+)
+def test_a_useful_extra_that_cannot_be_bought_is_left_out(pasta_offers: list[Offer]) -> None:
+    problem = built_with_extras([a_line(1, "SSD", "ssd")], [an_offer("kabum-ssd", "ssd", KABUM), *pasta_offers], PASTA)
+
+    assert [offer.offer_id.value for offer in problem.offers] == ["kabum-ssd"]
+    assert problem.candidate_offers_for_extra(PASTA) == ()
+
+
+def test_a_useful_extra_offer_never_covers_a_line_without_offers() -> None:
+    result = PlanProblem.build(
+        [a_line(1, "SSD", "ssd")],
+        [an_offer("kabum-pasta", "pasta", KABUM)],
+        free_shipping(KABUM),
+        useful_extras=(PASTA,),
+    )
+
+    assert result == Err(LinesWithoutOffers(("SSD",)))
+
+
+def test_a_coupon_eligible_only_for_a_useful_extra_is_usable() -> None:
+    pasta_coupon = a_coupon("PASTA50", eligible=("pasta",))
+    offers = [an_offer("kabum-ssd", "ssd", KABUM), an_offer("kabum-pasta", "pasta", KABUM)]
+
+    with_extra = built_with_extras([a_line(1, "SSD", "ssd")], offers, PASTA, coupons=(pasta_coupon,))
+    without_extra = built_with_extras([a_line(1, "SSD", "ssd")], offers, coupons=(pasta_coupon,))
+
+    assert with_extra.coupons == (pasta_coupon,)
+    assert without_extra.coupons == ()

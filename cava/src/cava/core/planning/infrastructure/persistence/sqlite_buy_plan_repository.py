@@ -9,6 +9,7 @@ from cava.core.planning.domain.buy_plan import (
     BuyPlan,
     BuyPlanId,
     CouponOutcome,
+    ExtraItem,
     PlannedItem,
     SourceOrder,
 )
@@ -29,6 +30,7 @@ from cava.core.planning.infrastructure.persistence.tables import (
     optimistic_order_coupons,
     order_cashback,
     order_coupons,
+    order_extras,
     planned_items,
     source_orders,
 )
@@ -69,26 +71,8 @@ class SqliteBuyPlanRepository:
                     for order_number, source_order in numbered_orders
                 ],
             )
-            connection.execute(
-                insert(planned_items),
-                [
-                    {
-                        "buy_plan_id": buy_plan_id,
-                        "order_number": order_number,
-                        "item_number": item_number,
-                        "line_number": item.line_number,
-                        "line_label": item.line_label,
-                        "product_id": item.product_id.value,
-                        "offer_id": item.offer_id.value,
-                        "payment_method": item.payment_method.value,
-                        "quantity": item.quantity.units,
-                        "unit_price": money_to_text(item.unit_price),
-                        "refs": list(item.refs),
-                    }
-                    for order_number, source_order in numbered_orders
-                    for item_number, item in enumerate(source_order.items, start=1)
-                ],
-            )
+            _insert_items(connection, buy_plan_id, numbered_orders)
+            _insert_extras(connection, buy_plan_id, numbered_orders)
             _insert_coupons(
                 connection,
                 order_coupons,
@@ -147,6 +131,15 @@ def _load_buy_plan(connection: Connection, plan_row: Row[Any]) -> BuyPlan:
     for item_row in item_rows:
         items_by_order_number[item_row.order_number].append(_planned_item_from(item_row))
 
+    extra_rows = connection.execute(
+        select(order_extras)
+        .where(order_extras.c.buy_plan_id == plan_row.id)
+        .order_by(order_extras.c.order_number, order_extras.c.extra_number)
+    )
+    extras_by_order_number: defaultdict[int, list[ExtraItem]] = defaultdict(list)
+    for extra_row in extra_rows:
+        extras_by_order_number[extra_row.order_number].append(_extra_item_from(extra_row))
+
     coupons_by_order_number = _coupons_by_order_number(connection, order_coupons, plan_row.id)
     optimistic_coupons_by_order_number = _coupons_by_order_number(connection, optimistic_order_coupons, plan_row.id)
     cashback_by_order_number = _cashback_by_order_number(connection, order_cashback, plan_row.id)
@@ -175,10 +168,54 @@ def _load_buy_plan(connection: Connection, plan_row: Row[Any]) -> BuyPlan:
                     earned_cashback=tuple(optimistic_cashback_by_order_number[order_row.order_number]),
                 ),
                 earned_cashback=tuple(cashback_by_order_number[order_row.order_number]),
+                extras=tuple(extras_by_order_number[order_row.order_number]),
             )
             for order_row in order_rows
         ),
     )
+
+
+def _insert_items(connection: Connection, buy_plan_id: str, numbered_orders: list[tuple[int, SourceOrder]]) -> None:
+    item_rows = [
+        {
+            "buy_plan_id": buy_plan_id,
+            "order_number": order_number,
+            "item_number": item_number,
+            "line_number": item.line_number,
+            "line_label": item.line_label,
+            "product_id": item.product_id.value,
+            "offer_id": item.offer_id.value,
+            "payment_method": item.payment_method.value,
+            "quantity": item.quantity.units,
+            "unit_price": money_to_text(item.unit_price),
+            "refs": list(item.refs),
+        }
+        for order_number, source_order in numbered_orders
+        for item_number, item in enumerate(source_order.items, start=1)
+    ]
+    if item_rows:  # SQLAlchemy rejects an executemany without parameters
+        connection.execute(insert(planned_items), item_rows)
+
+
+def _insert_extras(connection: Connection, buy_plan_id: str, numbered_orders: list[tuple[int, SourceOrder]]) -> None:
+    extra_rows = [
+        {
+            "buy_plan_id": buy_plan_id,
+            "order_number": order_number,
+            "extra_number": extra_number,
+            "line_number": extra.line_number,
+            "label": extra.label,
+            "product_id": extra.product_id.value,
+            "offer_id": extra.offer_id.value,
+            "payment_method": extra.payment_method.value,
+            "quantity": extra.quantity.units,
+            "unit_price": money_to_text(extra.unit_price),
+        }
+        for order_number, source_order in numbered_orders
+        for extra_number, extra in enumerate(source_order.extras, start=1)
+    ]
+    if extra_rows:  # SQLAlchemy rejects an executemany without parameters
+        connection.execute(insert(order_extras), extra_rows)
 
 
 def _insert_coupons(
@@ -274,4 +311,16 @@ def _planned_item_from(item_row: Row[Any]) -> PlannedItem:
         quantity=Quantity(item_row.quantity),
         unit_price=text_to_money(item_row.unit_price),
         refs=tuple(item_row.refs),
+    )
+
+
+def _extra_item_from(extra_row: Row[Any]) -> ExtraItem:
+    return ExtraItem(
+        line_number=extra_row.line_number,
+        label=extra_row.label,
+        product_id=ProductId(extra_row.product_id),
+        offer_id=OfferId(extra_row.offer_id),
+        payment_method=PaymentMethod(extra_row.payment_method),
+        quantity=Quantity(extra_row.quantity),
+        unit_price=text_to_money(extra_row.unit_price),
     )

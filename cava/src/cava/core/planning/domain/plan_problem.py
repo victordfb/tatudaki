@@ -6,8 +6,8 @@ from datetime import datetime
 from cava.core.planning.domain.cashback import CashbackKind, CashbackRule
 from cava.core.planning.domain.coupon import Coupon, CouponCode, CouponPriceBase, CouponPriceBaseRule
 from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
-from cava.core.planning.domain.shopping_list import Line
-from cava.core.planning.domain.values import OrderGroup, PaymentMethod, Quantity
+from cava.core.planning.domain.shopping_list import Line, UsefulExtra
+from cava.core.planning.domain.values import OrderGroup, PaymentMethod, ProductId, Quantity
 from cava.core.shared_kernel.money import Money
 from cava.core.shared_kernel.result import Err, Ok, Result
 
@@ -42,6 +42,9 @@ class PlanProblem:
     only: not failed, not expired at the planning instant and with an eligible candidate offer in their group; verified
     and unverified ones are both kept. Shipping rules carry their free-shipping thresholds. Cashback rules are the
     usable ones only: provider enabled, not expired at the planning instant and at a source with a candidate offer.
+
+    Offers also include the ones of useful extras, limited to groups where a line can be bought: an extra never pays
+    off alone, so it never rejects a plan. A product accepted by any line follows that line's rules only (BR-BP-19).
     """
 
     lines: tuple[Line, ...]
@@ -50,6 +53,7 @@ class PlanProblem:
     coupons: tuple[Coupon, ...] = ()
     coupon_price_bases: tuple[CouponPriceBaseRule, ...] = ()
     cashback_rules: tuple[CashbackRule, ...] = ()
+    useful_extras: tuple[UsefulExtra, ...] = ()
 
     @classmethod
     def build(
@@ -63,6 +67,7 @@ class PlanProblem:
         coupon_price_bases: Iterable[CouponPriceBaseRule] = (),
         cashback_rules: Iterable[CashbackRule] = (),
         planned_at: datetime | None = None,
+        useful_extras: Iterable[UsefulExtra] = (),
     ) -> Result[PlanProblem, PlanProblemRejected]:
         all_coupons = tuple(coupons)
         all_coupon_price_bases = tuple(coupon_price_bases)
@@ -85,17 +90,26 @@ class PlanProblem:
         if lines_without_offers:
             return Err(LinesWithoutOffers(lines_without_offers))
 
-        candidate_ids = {offer.offer_id for candidates in candidates_by_line.values() for offer in candidates}
-        candidate_offers = tuple(offer for offer in all_offers if offer.offer_id in candidate_ids)
+        line_offer_ids = {offer.offer_id for candidates in candidates_by_line.values() for offer in candidates}
+        line_offers = tuple(offer for offer in all_offers if offer.offer_id in line_offer_ids)
         rules_by_group = {rule.order_group: rule for rule in shipping_rules}
         groups_without_rules = sorted(
-            {offer.order_group for offer in candidate_offers if offer.order_group not in rules_by_group},
+            {offer.order_group for offer in line_offers if offer.order_group not in rules_by_group},
             key=lambda group: group.sort_key,
         )
         if groups_without_rules:
             return Err(MissingShippingRules(tuple(groups_without_rules)))
 
-        used_groups = {offer.order_group for offer in candidate_offers}
+        used_groups = {offer.order_group for offer in line_offers}
+        all_useful_extras = tuple(useful_extras)
+        line_products = _products_of(lines)
+        extra_offer_ids = {
+            offer.offer_id
+            for extra in all_useful_extras
+            for offer in _extra_candidates(extra, all_offers, line_products)
+            if offer.order_group in used_groups
+        }
+        candidate_offers = tuple(offer for offer in all_offers if offer.offer_id in line_offer_ids | extra_offer_ids)
         usable_coupons = sorted(
             (
                 coupon
@@ -130,11 +144,15 @@ class PlanProblem:
                 coupons=tuple(usable_coupons),
                 coupon_price_bases=tuple(rule for rule in all_coupon_price_bases if rule.source in used_sources),
                 cashback_rules=tuple(usable_cashback_rules),
+                useful_extras=all_useful_extras,
             )
         )
 
     def candidate_offers_for(self, line: Line) -> tuple[Offer, ...]:
         return _candidates(line, self.offers)
+
+    def candidate_offers_for_extra(self, useful_extra: UsefulExtra) -> tuple[Offer, ...]:
+        return _extra_candidates(useful_extra, self.offers, _products_of(self.lines))
 
     def order_groups(self) -> tuple[OrderGroup, ...]:
         return tuple(sorted({offer.order_group for offer in self.offers}, key=lambda group: group.sort_key))
@@ -245,18 +263,28 @@ def _validate_cashback_rules(rules: tuple[CashbackRule, ...], planned_at: dateti
         raise ValueError("planning with cashback rules needs the planning instant")
 
 
-def _candidates(line: Line, offers: Iterable[Offer]) -> tuple[Offer, ...]:
+def _candidates(entry: Line | UsefulExtra, offers: Iterable[Offer]) -> tuple[Offer, ...]:
     return tuple(
         sorted(
-            (offer for offer in offers if line.accepts(offer) and offer.available_units != 0),
+            (offer for offer in offers if entry.accepts(offer) and offer.available_units != 0),
             key=lambda offer: offer.offer_id,
         )
     )
 
 
+def _extra_candidates(
+    useful_extra: UsefulExtra, offers: Iterable[Offer], line_products: frozenset[ProductId]
+) -> tuple[Offer, ...]:
+    return _candidates(useful_extra, (offer for offer in offers if offer.product_id not in line_products))
+
+
+def _products_of(lines: Iterable[Line]) -> frozenset[ProductId]:
+    return frozenset(product_id for line in lines for product_id in line.accepted_products)
+
+
 @dataclass(frozen=True, slots=True)
 class Allocation:
-    line_number: int
+    line_number: int | None  # None: one unit of the useful extra accepting the offer's product
     offer_id: OfferId
     payment_method: PaymentMethod
     units: Quantity

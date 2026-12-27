@@ -18,6 +18,15 @@ class ShoppingListLine:
     accepted_products: tuple[str, ...]
     used_allowed: bool = False
     refs: tuple[str, ...] = ()
+    extra_units_cap: int = 1
+
+
+@dataclass(frozen=True, slots=True)
+class UsefulExtraItem:
+    """An optional item, bought (one new unit at most) only when it lowers the real total."""
+
+    label: str
+    accepted_products: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,3 +91,4 @@ class CreateBuyPlan(Command[BuyPlanCreated, CreateBuyPlanError]):
     list_name: str
     lines: tuple[ShoppingListLine, ...]
     mode: Literal["purchase", "quote"] = "purchase"
+    useful_extras: tuple[UsefulExtraItem, ...] = ()

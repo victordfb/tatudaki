@@ -8,6 +8,7 @@ from cava.core.planning.application.handlers.get_plan_handler import GetPlanHand
 from cava.core.planning.application.queries.get_plan import (
     AppliedCouponView,
     EarnedCashbackView,
+    ExtraItemView,
     GetPlan,
     OptimisticOrderView,
     PlannedItemView,
@@ -18,7 +19,7 @@ from cava.core.planning.domain.cashback import CashbackKind, CashbackRule
 from cava.core.planning.domain.coupon import AmountOff, Coupon, CouponCode, CouponVerification, FreeShipping
 from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
 from cava.core.planning.domain.plan_problem import Allocation, CouponUse, PlanProblem, PlanSolution
-from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId
+from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId, UsefulExtraDraft
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
 from cava.core.planning.infrastructure.in_memory import InMemoryBuyPlanRepository, InMemoryShoppingListRepository
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
@@ -282,3 +283,53 @@ def test_an_unknown_plan_is_not_found(saved_plan: tuple[GetPlanHandler, BuyPlan]
     result = handler.handle(GetPlan(unknown_id))
 
     assert result == Err(PlanNotFound(unknown_id))
+
+
+def test_the_view_lists_the_extras_of_each_order_apart_from_its_items() -> None:
+    created = ShoppingList.create(
+        ShoppingListId.new(),
+        "Upgrade",
+        PlanningMode.PURCHASE,
+        [LineDraft("Fan", 2, ("fan",), False, ("pc-1",))],
+        NOW,
+        useful_extras=[UsefulExtraDraft("Pasta térmica", ("pasta",))],
+    )
+    assert isinstance(created, Ok)
+    shopping_list = created.value
+    offers = [
+        an_offer("kabum-fan", "fan", KABUM, PaymentMethod.PIX, "20.00"),
+        an_offer("kabum-pasta", "pasta", KABUM, PaymentMethod.PIX, "25.00"),
+    ]
+    built = PlanProblem.build(
+        shopping_list.lines, offers, [ShippingRule(KABUM, Money.zero())], useful_extras=shopping_list.useful_extras
+    )
+    assert isinstance(built, Ok)
+    allocations = (
+        Allocation(1, OfferId("kabum-fan"), PaymentMethod.PIX, Quantity(3)),
+        Allocation(None, OfferId("kabum-pasta"), PaymentMethod.PIX, Quantity(1)),
+    )
+    plan = BuyPlan.from_solution(BuyPlanId.new(), shopping_list, built.value, PlanSolution(allocations, True), NOW)
+    shopping_lists, buy_plans = InMemoryShoppingListRepository(), InMemoryBuyPlanRepository()
+    shopping_lists.add(shopping_list)
+    buy_plans.add(plan)
+
+    result = GetPlanHandler(buy_plans, shopping_lists).handle(GetPlan(plan.buy_plan_id.value))
+
+    assert isinstance(result, Ok)
+    [order] = result.value.source_orders
+    assert [(item.quantity, item.refs) for item in order.items] == [(2, ("pc-1",))]
+    assert order.extras == (
+        ExtraItemView(1, "Fan", "fan", "kabum-fan", "pix", 1, Money.of("20.00"), Money.of("20.00")),
+        ExtraItemView(None, "Pasta térmica", "pasta", "kabum-pasta", "pix", 1, Money.of("25.00"), Money.of("25.00")),
+    )
+    assert not hasattr(order.extras[0], "refs")
+    assert (order.subtotal, result.value.pay_now) == (Money.of("85.00"), Money.of("85.00"))
+
+
+def test_an_order_without_extras_shows_none(saved_plan: tuple[GetPlanHandler, BuyPlan]) -> None:
+    handler, plan = saved_plan
+
+    result = handler.handle(GetPlan(plan.buy_plan_id.value))
+
+    assert isinstance(result, Ok)
+    assert [order.extras for order in result.value.source_orders] == [(), ()]

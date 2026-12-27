@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan, ShoppingListLine
+from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan, ShoppingListLine, UsefulExtraItem
 from cava.core.planning.domain.cashback import CashbackKind, CashbackRule
 from cava.core.planning.domain.coupon import (
     AmountOff,
@@ -746,6 +746,91 @@ def with_cashback_provider(mutation: Mutation | None = None) -> Mutation:
     ],
 )
 def test_malformed_cashback_input_is_rejected(mutation: Mutation, expected_reason: str) -> None:
+    document = copy.deepcopy(PINNED_EXAMPLE)
+    mutation(document)
+
+    assert expected_reason in rejection_of(document)
+
+
+SHOPPING_LIST = ("shopping_list",)
+USEFUL_EXTRA = ("shopping_list", "useful_extras", 0)
+
+
+def with_useful_extra(mutation: Mutation | None = None) -> Mutation:
+    def mutate(document: dict[str, Any]) -> None:
+        document["shopping_list"]["useful_extras"] = [{"label": "Pasta térmica", "accepted_products": ["pasta"]}]
+        if mutation is not None:
+            mutation(document)
+
+    return mutate
+
+
+def test_extra_units_caps_and_useful_extras_are_read() -> None:
+    document = copy.deepcopy(PINNED_EXAMPLE)
+    with_useful_extra(setting(LINE, "extra_units_cap", 0))(document)
+
+    command = parsed(document).create_buy_plan
+
+    assert command.lines[0].extra_units_cap == 0
+    assert command.useful_extras == (UsefulExtraItem("Pasta térmica", ("pasta",)),)
+
+
+def test_a_document_without_the_extras_keys_still_loads_with_the_defaults() -> None:
+    command = parsed(PINNED_EXAMPLE).create_buy_plan
+
+    assert command.lines[0].extra_units_cap == 1
+    assert command.useful_extras == ()
+
+
+def test_the_business_rules_of_extras_are_left_to_the_handler() -> None:
+    document = copy.deepcopy(PINNED_EXAMPLE)
+    with_useful_extra(setting(USEFUL_EXTRA, "label", ""))(document)
+    setting(LINE, "extra_units_cap", -1)(document)
+
+    command = parsed(document).create_buy_plan
+
+    assert command.lines[0].extra_units_cap == -1
+    assert command.useful_extras == (UsefulExtraItem("", ("pasta",)),)
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected_reason"),
+    [
+        *(
+            (
+                setting(LINE, "extra_units_cap", value),
+                "'extra_units_cap' in shopping_list.lines[0] must be an integer",
+            )
+            for value in ("1", 1.5, True, None)
+        ),
+        (setting(SHOPPING_LIST, "useful_extras", {}), "'useful_extras' in shopping_list must be a list"),
+        (
+            setting(SHOPPING_LIST, "useful_extras", ["pasta"]),
+            "shopping_list.useful_extras[0] must be an object",
+        ),
+        (
+            with_useful_extra(setting(USEFUL_EXTRA, "quantity", 1)),
+            "unknown key 'quantity' in shopping_list.useful_extras[0]",
+        ),
+        (
+            with_useful_extra(without(USEFUL_EXTRA, "label")),
+            "missing key 'label' in shopping_list.useful_extras[0]",
+        ),
+        (
+            with_useful_extra(without(USEFUL_EXTRA, "accepted_products")),
+            "missing key 'accepted_products' in shopping_list.useful_extras[0]",
+        ),
+        (
+            with_useful_extra(setting(USEFUL_EXTRA, "accepted_products", "pasta")),
+            "'accepted_products' in shopping_list.useful_extras[0] must be a list",
+        ),
+        (
+            with_useful_extra(setting(USEFUL_EXTRA, "label", 7)),
+            "'label' in shopping_list.useful_extras[0] must be a string",
+        ),
+    ],
+)
+def test_malformed_extras_are_rejected(mutation: Mutation, expected_reason: str) -> None:
     document = copy.deepcopy(PINNED_EXAMPLE)
     mutation(document)
 

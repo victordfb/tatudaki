@@ -1,6 +1,7 @@
+import time
 from collections import defaultdict
-from collections.abc import Mapping
-from dataclasses import replace
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
 from datetime import timedelta
 
 import highspy
@@ -20,28 +21,57 @@ from cava.core.planning.domain.plan_problem import Allocation, CouponUse, PlanPr
 from cava.core.planning.domain.values import OrderGroup, PaymentMethod, Quantity
 from cava.core.shared_kernel.result import Err, Ok, Result
 
-type AllocationKey = tuple[int, OfferId, PaymentMethod]
+type AllocationKey = tuple[int | None, OfferId, PaymentMethod]  # no line number: a useful extra
 type CouponKey = tuple[OrderGroup, CouponCode]
 
 # Prices are integral centavos, so an absolute gap below one centavo makes the optimum exact to the centavo.
 _MIP_ABSOLUTE_GAP = 0.005
 _FEASIBLE_SOLUTION_STATUS = 2
+# Slack on the first optimum when looking for fewer units: absorbs float noise, stays far below one centavo.
+_SAME_REAL_TOTAL_TOLERANCE = 0.001
+# Share of the budget the primary solves leave for the optimistic solve and for HiGHS stopping slightly late.
+_RESERVED_BUDGET_SHARE = 0.1
+
+
+@dataclass(frozen=True, slots=True)
+class _SolveBudget:
+    """The time all solver passes share, counted from the start of PlanSolver.solve."""
+
+    total_seconds: float
+    started_at: float
+    monotonic_seconds: Callable[[], float]
+
+    def left_for_primary_solves(self) -> float:
+        return self.left_for_optimistic_solve() - self.total_seconds * _RESERVED_BUDGET_SHARE
+
+    def left_for_optimistic_solve(self) -> float:
+        return self.started_at + self.total_seconds - self.monotonic_seconds()
 
 
 class HighsPlanSolver:
     """Exact MILP over the valid (line, offer, payment method) pairs of §8, paying each placed order with one method,
     choosing the coupons of each placed order and waiving shipping on orders that reach their free-shipping threshold
     or use a free-shipping coupon, and earning the best cashback; both solves minimize the real total (BR-BP-15). The
-    plan uses verified coupons only; when unverified coupons exist, a second solve
+    plan uses verified coupons only; when unverified coupons exist, another solve
     with the plan's allocations fixed chooses the coupons of the optimistic total (BR-BP-13).
+
+    It may buy units beyond need when they lower the real total. A plan holding such extras is solved again for the
+    fewest units at the same real total, which drops extras that save nothing (BR-BP-19).
+
+    All solves share one time limit, model building included. The primary solves stop at 90% of it, so the optimistic
+    one still gets a turn. When time runs out the best valid plan found stands; it may hold an extra that saves nothing.
 
     Prices become floats only here; the domain recomputes every total and every coupon discount in Decimal from the
     allocations and the coupon uses.
     """
 
+    def __init__(self, monotonic_seconds: Callable[[], float] = time.monotonic) -> None:
+        self._monotonic_seconds = monotonic_seconds
+
     def solve(self, problem: PlanProblem, time_limit: timedelta) -> Result[PlanSolution, SolverFailure]:
+        budget = _SolveBudget(time_limit.total_seconds(), self._monotonic_seconds(), self._monotonic_seconds)
         verified_coupons = problem.verified_coupons()
-        match _solve_model(problem, verified_coupons, time_limit, fixed_units=None):
+        match _solve_model(problem, verified_coupons, budget.left_for_primary_solves, fixed_units=None):
             case Err() as failure:
                 return failure
             case Ok(primary_solution):
@@ -52,8 +82,9 @@ class HighsPlanSolver:
             (each.line_number, each.offer_id, each.payment_method): each.units.units
             for each in primary_solution.allocations
         }
-        # The fixed-allocation solve is always feasible; if it still fails, the optimistic total equals the primary one.
-        match _solve_model(problem, problem.coupons, time_limit, fixed_units=fixed_units):
+        # The fixed-allocation solve is always feasible; if it fails or no time is left, the optimistic total equals
+        # the primary one.
+        match _solve_model(problem, problem.coupons, budget.left_for_optimistic_solve, fixed_units=fixed_units):
             case Ok(optimistic_solution):
                 return Ok(replace(primary_solution, optimistic_coupon_uses=optimistic_solution.coupon_uses))
             case Err():
@@ -63,23 +94,27 @@ class HighsPlanSolver:
 def _solve_model(
     problem: PlanProblem,
     coupons: tuple[Coupon, ...],
-    time_limit: timedelta,
+    seconds_left: Callable[[], float],
     fixed_units: Mapping[AllocationKey, int] | None,
 ) -> Result[PlanSolution, SolverFailure]:
     """Builds and solves the MILP with the given coupons; fixed_units, when given, pins every allocation."""
     highs = highspy.Highs()  # type: ignore[no-untyped-call]  # highspy leaves Highs.__init__ unannotated
     highs.silent()
-    highs.setOptionValue("time_limit", time_limit.total_seconds())
     highs.setOptionValue("mip_rel_gap", 0.0)
     highs.setOptionValue("mip_abs_gap", _MIP_ABSOLUTE_GAP)
     highs.setOptionValue("random_seed", 0)
 
     capacities = {offer.offer_id: _capacity_of(offer, problem) for offer in problem.offers}
     units_bought: dict[AllocationKey, highspy.highs_var] = {}
-    for line in problem.lines:
-        for offer in problem.candidate_offers_for(line):
+    offers_by_useful_extra = [problem.candidate_offers_for_extra(extra) for extra in problem.useful_extras]
+    candidates: list[tuple[int | None, tuple[Offer, ...]]] = [
+        *((line.line_number, problem.candidate_offers_for(line)) for line in problem.lines),
+        *((None, offers) for offers in offers_by_useful_extra),
+    ]
+    for line_number, offers in candidates:
+        for offer in offers:
             for method, price in sorted(offer.unit_prices.items(), key=lambda priced: priced[0].value):
-                key = (line.line_number, offer.offer_id, method)
+                key = (line_number, offer.offer_id, method)
                 lower, upper = (
                     (0, capacities[offer.offer_id])
                     if fixed_units is None
@@ -100,10 +135,18 @@ def _solve_model(
         (group, method): highs.addBinary(obj=0.0) for group, methods in methods_by_group.items() for method in methods
     }
 
-    # c1 (BR-BP-1, BR-BP-19): every line receives exactly its quantity; extra units are not planned until #9.
+    # c1 (BR-BP-1, BR-BP-19): every line receives at least its quantity and at most its cap of extra units.
     for line in problem.lines:
-        line_units = [variable for key, variable in units_bought.items() if key[0] == line.line_number]
-        highs.addConstr(highs.qsum(line_units) == line.quantity.units)
+        line_units = highs.qsum([variable for key, variable in units_bought.items() if key[0] == line.line_number])
+        highs.addConstr(line_units >= line.quantity.units)
+        highs.addConstr(line_units <= line.quantity.units + line.extra_units_cap)
+    # c1b (BR-BP-19): at most one unit of each useful extra.
+    for extra_offers in offers_by_useful_extra:
+        extra_units = [
+            units_bought[(None, offer.offer_id, method)] for offer in extra_offers for method in offer.unit_prices
+        ]
+        if extra_units:
+            highs.addConstr(highs.qsum(extra_units) <= 1)
     # c2 + c3 (BR-BP-3, BR-BP-6): an offer sells at most its capacity, and only when its group's order is placed,
     # which charges that group's shipping once.
     for offer in problem.offers:
@@ -135,8 +178,59 @@ def _solve_model(
         highs, problem, coupons, units_bought, order_placed, coupon_used, coupon_discount, capacities
     )
 
-    highs.minimize()
-    return _solution_of(highs, units_bought, coupon_used)
+    if not _minimize_within(highs, seconds_left):
+        return Err(SolverGaveUp("no time left to start the solve"))
+    solution = _solution_of(highs, units_bought, coupon_used)
+    if fixed_units is not None:
+        return solution
+    needed_units = sum(line.quantity.units for line in problem.lines)
+    return solution.map(
+        lambda cheapest: _with_fewest_units(highs, cheapest, needed_units, units_bought, coupon_used, seconds_left)
+    )
+
+
+def _minimize_within(
+    highs: highspy.Highs,
+    seconds_left: Callable[[], float],
+    objective: highspy.highs_linear_expression | None = None,
+) -> bool:
+    """Minimizes the given objective, or the model's own, in the time left; False when there is none and nothing ran."""
+    seconds = seconds_left()
+    if seconds <= 0:
+        return False
+    # HiGHS counts time_limit from zero on every MIP run, also when the same Highs object is solved again.
+    highs.setOptionValue("time_limit", seconds)
+    highs.minimize(objective)
+    return True
+
+
+def _with_fewest_units(
+    highs: highspy.Highs,
+    cheapest: PlanSolution,
+    needed_units: int,
+    units_bought: dict[AllocationKey, highspy.highs_var],
+    coupon_used: dict[CouponKey, highspy.highs_var],
+    seconds_left: Callable[[], float],
+) -> PlanSolution:
+    """Re-solves the just-solved model for the fewest units at the same real total (BR-BP-19). Needed units are fixed,
+    so only extras can go. The cheapest solution stands when it is not proven optimal, when no time is left, and when
+    this solve fails or times out without finding fewer units."""
+    if not cheapest.proven_optimal or _units_in(cheapest) <= needed_units:
+        return cheapest
+    real_total, _ = highs.getObjective()
+    highs.addConstr(real_total <= highs.getObjectiveValue() + _SAME_REAL_TOTAL_TOLERANCE)
+    if not _minimize_within(highs, seconds_left, highs.qsum(units_bought.values())):
+        return cheapest
+    match _solution_of(highs, units_bought, coupon_used):
+        case Ok(fewer) if fewer.proven_optimal or _units_in(fewer) < _units_in(cheapest):
+            # proven_optimal describes the real total, which the first solve proved.
+            return replace(fewer, proven_optimal=True)
+        case _:
+            return cheapest
+
+
+def _units_in(solution: PlanSolution) -> int:
+    return sum(allocation.units.units for allocation in solution.allocations)
 
 
 def _add_coupon_constraints(
@@ -365,10 +459,12 @@ def _discount_bound_of(coupon: Coupon, problem: PlanProblem, capacities: dict[Of
 
 
 def _capacity_of(offer: Offer, problem: PlanProblem) -> int:
-    """An offer with unknown stock and no limit is unlimited; it can never need more than its lines demand."""
+    """An offer with unknown stock and no limit is unlimited; it can never need more than its lines may take with their
+    extra units, or the single unit of a useful extra (no line accepts a useful-extra offer)."""
     if offer.available_units is not None:
         return offer.available_units
-    return sum(line.quantity.units for line in problem.lines if offer in problem.candidate_offers_for(line))
+    line_units = sum(line.quantity.units + line.extra_units_cap for line in problem.lines if line.accepts(offer))
+    return line_units or 1
 
 
 def _solution_of(
@@ -411,7 +507,13 @@ def _allocations_of(
     ]
     return tuple(
         sorted(
-            allocations, key=lambda allocation: (allocation.line_number, allocation.offer_id, allocation.payment_method)
+            allocations,
+            key=lambda allocation: (
+                allocation.line_number is None,
+                allocation.line_number or 0,
+                allocation.offer_id,
+                allocation.payment_method,
+            ),
         )
     )
 

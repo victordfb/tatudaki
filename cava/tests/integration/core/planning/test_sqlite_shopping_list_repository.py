@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import Engine
 
 from cava.app.database import create_database_engine, upgrade_database
-from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId
+from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId, UsefulExtraDraft
 from cava.core.planning.domain.values import PlanningMode
 from cava.core.planning.infrastructure.persistence.sqlite_shopping_list_repository import SqliteShoppingListRepository
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
@@ -64,3 +64,31 @@ def test_the_creation_instant_comes_back_aware_in_the_business_time_zone(engine:
 
 def test_an_unknown_shopping_list_is_none(engine: Engine) -> None:
     assert SqliteShoppingListRepository(engine).get(ShoppingListId.new()) is None
+
+
+def test_caps_and_useful_extras_are_read_back_unchanged(engine: Engine) -> None:
+    created = ShoppingList.create(
+        ShoppingListId.new(),
+        "Office upgrade",
+        PlanningMode.PURCHASE,
+        [
+            LineDraft("Fan", 2, ("fan",), False, (), 0),
+            LineDraft("SSD", 1, ("ssd",), False, ()),
+            LineDraft("Cabo", 1, ("cabo",), False, (), 4),
+        ],
+        CREATED_AT,
+        useful_extras=[
+            UsefulExtraDraft("Pasta térmica", ("pasta-z", "pasta-a")),
+            UsefulExtraDraft("Abraçadeira", ("a",)),
+        ],
+    )
+    assert isinstance(created, Ok)
+    repository = SqliteShoppingListRepository(engine)
+
+    repository.add(created.value)
+    loaded = repository.get(created.value.shopping_list_id)
+
+    assert loaded == created.value
+    assert loaded is not None
+    assert [line.extra_units_cap for line in loaded.lines] == [0, 1, 4]
+    assert [extra.label for extra in loaded.useful_extras] == ["Pasta térmica", "Abraçadeira"]

@@ -3,12 +3,13 @@ from cava.core.planning.application.queries.get_plan import (
     AppliedCouponView,
     BuyPlanView,
     EarnedCashbackView,
+    ExtraItemView,
     OptimisticOrderView,
     PlannedItemView,
     SourceOrderView,
 )
 from cava.core.planning.application.queries.list_plans import BuyPlanSummary
-from cava.core.planning.domain.buy_plan import AppliedCoupon, BuyPlan, PlannedItem, SourceOrder
+from cava.core.planning.domain.buy_plan import AppliedCoupon, BuyPlan, ExtraItem, PlannedItem, SourceOrder
 from cava.core.planning.domain.cashback import EarnedCashback
 from cava.core.planning.domain.coupon import CouponCode
 from cava.core.planning.domain.shopping_list import ShoppingList
@@ -60,6 +61,7 @@ def _to_source_order_view(order: SourceOrder) -> SourceOrderView:
         display_name=order.order_group.display_name,
         payment_method=order.payment_method.value,
         items=tuple(_to_planned_item_view(item) for item in order.items),
+        extras=tuple(_to_extra_item_view(extra) for extra in order.extras),
         subtotal=order.subtotal,
         shipping=order.shipping,
         coupons=_to_applied_coupon_views(order.coupons),
@@ -105,4 +107,17 @@ def _to_planned_item_view(item: PlannedItem) -> PlannedItemView:
         unit_price=item.unit_price,
         subtotal=item.subtotal,
         refs=item.refs,
+    )
+
+
+def _to_extra_item_view(extra: ExtraItem) -> ExtraItemView:
+    return ExtraItemView(
+        line_number=extra.line_number,
+        label=extra.label,
+        product_id=extra.product_id.value,
+        offer_id=extra.offer_id.value,
+        payment_method=extra.payment_method.value,
+        quantity=extra.quantity.units,
+        unit_price=extra.unit_price,
+        subtotal=extra.subtotal,
     )

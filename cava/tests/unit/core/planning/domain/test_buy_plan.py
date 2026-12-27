@@ -8,6 +8,7 @@ from cava.core.planning.domain.buy_plan import (
     BuyPlan,
     BuyPlanId,
     CouponOutcome,
+    ExtraItem,
     PlannedItem,
     SourceOrder,
 )
@@ -27,7 +28,7 @@ from cava.core.planning.domain.coupon import (
 )
 from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
 from cava.core.planning.domain.plan_problem import Allocation, CouponUse, PlanProblem, PlanSolution
-from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId
+from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId, UsefulExtraDraft
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
 from cava.core.shared_kernel.money import Money
@@ -627,7 +628,7 @@ def test_a_solution_buying_more_than_a_line_needs_is_rejected(kabum_ssd_order: S
     )
 
     with pytest.raises(ValueError, match="BR-BP-19"):
-        plan_of(kabum_ssd_order, problem, allocate(1, "kabum-ssd-1tb", 2))
+        plan_of(kabum_ssd_order, problem, allocate(1, "kabum-ssd-1tb", 3))
 
 
 TERABYTE = OrderGroup("Terabyte")
@@ -1130,3 +1131,242 @@ def test_an_optimistic_outcome_differing_only_in_cashback_is_kept() -> None:
 
     assert order.optimistic_outcome == outcome
     assert order.optimistic_real_total == Money.of("6.00")
+
+
+def a_list_with_extras(*useful_extras: UsefulExtraDraft, lines: tuple[LineDraft, ...]) -> ShoppingList:
+    result = ShoppingList.create(
+        ShoppingListId.new(), "Extras", PlanningMode.PURCHASE, lines, NOW, useful_extras=useful_extras
+    )
+    assert isinstance(result, Ok)
+    return result.value
+
+
+def an_extras_problem(
+    shopping_list: ShoppingList,
+    offers: list[Offer],
+    rules: list[ShippingRule],
+    *,
+    coupons: tuple[Coupon, ...] = (),
+    cashback_rules: tuple[CashbackRule, ...] = (),
+) -> PlanProblem:
+    result = PlanProblem.build(
+        shopping_list.lines,
+        offers,
+        rules,
+        coupons=coupons,
+        cashback_rules=cashback_rules,
+        planned_at=NOW,
+        useful_extras=shopping_list.useful_extras,
+    )
+    assert isinstance(result, Ok)
+    return result.value
+
+
+def allocate_extra(offer_id: str, units: int = 1, method: PaymentMethod = CARD) -> Allocation:
+    return Allocation(None, OfferId(offer_id), method, Quantity(units))
+
+
+def an_extra(
+    line_number: int | None,
+    label: str,
+    product: str,
+    offer_id: str,
+    unit_price: str,
+    *,
+    units: int = 1,
+    method: PaymentMethod = CARD,
+) -> ExtraItem:
+    return ExtraItem(
+        line_number, label, ProductId(product), OfferId(offer_id), method, Quantity(units), Money.of(unit_price)
+    )
+
+
+PASTA_DRAFT = UsefulExtraDraft("Pasta térmica", ("pasta", "pasta-pro"))
+SSD_DRAFT = LineDraft("SSD 1TB", 1, ("ssd-1tb",), False, ("ref-ssd",))
+
+
+@pytest.fixture
+def ssd_and_pasta() -> tuple[ShoppingList, PlanProblem]:
+    shopping_list = a_list_with_extras(PASTA_DRAFT, lines=(SSD_DRAFT,))
+    offers = [
+        an_offer("kabum-ssd-1tb", "ssd-1tb", KABUM, {CARD: "480.00", PIX: "470.00"}),
+        an_offer("kabum-pasta", "pasta", KABUM, {CARD: "25.00", PIX: "24.00"}),
+        an_offer("kabum-pasta-pro", "pasta-pro", KABUM, {CARD: "45.00"}),
+    ]
+    return shopping_list, an_extras_problem(shopping_list, offers, [ShippingRule(KABUM, Money.zero())])
+
+
+def test_an_extra_unit_is_split_from_the_needed_units_and_has_no_refs() -> None:
+    shopping_list = a_shopping_list(LineDraft("Fan", 2, ("fan",), False, ("pc-1", "pc-2")))
+    rule = ShippingRule(KABUM, Money.of("30.00"), Money.of("60.00"))
+    problem = a_problem(shopping_list, [an_offer("kabum-fan", "fan", KABUM, {CARD: "20.00"})], [rule])
+
+    plan = plan_of(shopping_list, problem, allocate(1, "kabum-fan", 3))
+
+    [order] = plan.source_orders
+    [item] = order.items
+    assert (item.quantity, item.refs) == (Quantity(2), ("pc-1", "pc-2"))
+    assert order.extras == (an_extra(1, "Fan", "fan", "kabum-fan", "20.00"),)
+    assert not hasattr(order.extras[0], "refs")
+    assert (order.subtotal, order.shipping, plan.real_total) == (Money.of("60.00"), Money.zero(), Money.of("60.00"))
+
+
+def test_the_cheapest_units_of_a_line_over_two_offers_are_the_needed_ones() -> None:
+    shopping_list = a_shopping_list(LineDraft("Fan", 2, ("fan",), False, ("pc-1",)))
+    offers = [
+        an_offer("kabum-fan", "fan", KABUM, {CARD: "25.00"}),
+        an_offer("pichau-fan", "fan", PICHAU, {CARD: "20.00"}),
+    ]
+    rules = [ShippingRule(KABUM, Money.zero()), ShippingRule(PICHAU, Money.zero())]
+    problem = a_problem(shopping_list, offers, rules)
+
+    plan = plan_of(shopping_list, problem, allocate(1, "kabum-fan", 2), allocate(1, "pichau-fan", 1))
+
+    kabum, pichau = plan.source_orders
+    assert [(item.offer_id.value, item.quantity) for item in kabum.items] == [("kabum-fan", Quantity(1))]
+    assert kabum.extras == (an_extra(1, "Fan", "fan", "kabum-fan", "25.00"),)
+    assert [(item.offer_id.value, item.quantity) for item in pichau.items] == [("pichau-fan", Quantity(1))]
+    assert pichau.extras == ()
+    assert plan.pay_now == Money.of("70.00")
+
+
+def test_equally_priced_units_are_split_by_offer_id() -> None:
+    shopping_list = a_shopping_list(LineDraft("Fan", 1, ("fan", "fan-b"), False, ()))
+    offers = [
+        an_offer("kabum-b", "fan-b", KABUM, {CARD: "20.00"}),
+        an_offer("kabum-a", "fan", KABUM, {CARD: "20.00"}),
+    ]
+    problem = a_problem(shopping_list, offers, [ShippingRule(KABUM, Money.zero())])
+
+    [order] = plan_of(shopping_list, problem, allocate(1, "kabum-b", 1), allocate(1, "kabum-a", 1)).source_orders
+
+    assert [item.offer_id.value for item in order.items] == ["kabum-a"]
+    assert order.extras == (an_extra(1, "Fan", "fan-b", "kabum-b", "20.00"),)
+
+
+def test_extras_are_sorted_by_line_with_the_useful_extras_last() -> None:
+    shopping_list = a_list_with_extras(
+        PASTA_DRAFT,
+        lines=(LineDraft("SSD", 1, ("ssd",), False, ()), LineDraft("Fan", 1, ("fan",), False, ())),
+    )
+    offers = [
+        an_offer("a-pasta", "pasta", KABUM, {CARD: "25.00"}),
+        an_offer("b-fan", "fan", KABUM, {CARD: "20.00"}),
+        an_offer("c-ssd", "ssd", KABUM, {CARD: "300.00"}),
+    ]
+    problem = an_extras_problem(shopping_list, offers, [ShippingRule(KABUM, Money.zero())])
+
+    [order] = plan_of(
+        shopping_list, problem, allocate_extra("a-pasta"), allocate(2, "b-fan", 2), allocate(1, "c-ssd", 2)
+    ).source_orders
+
+    assert [(extra.line_number, extra.label) for extra in order.extras] == [
+        (1, "SSD"),
+        (2, "Fan"),
+        (None, "Pasta térmica"),
+    ]
+
+
+def test_the_order_figures_include_the_extras() -> None:
+    shopping_list = a_list_with_extras(PASTA_DRAFT, lines=(SSD_DRAFT,))
+    offers = [
+        an_offer("kabum-ssd-1tb", "ssd-1tb", KABUM, {CARD: "480.00"}),
+        an_offer("kabum-pasta", "pasta", KABUM, {CARD: "25.00"}),
+    ]
+    problem = an_extras_problem(
+        shopping_list,
+        offers,
+        [ShippingRule(KABUM, Money.of("30.00"), Money.of("500.00"))],
+        coupons=(a_coupon("TATU10", percent_off("10"), minimum="500.00"),),
+        cashback_rules=(CashbackRule("Kabum", "Méliuz", CashbackKind.PORTAL, Decimal(10), minimum=Money.of("500.00")),),
+    )
+
+    plan = plan_with_coupons(
+        shopping_list, problem, [allocate(1, "kabum-ssd-1tb", 1), allocate_extra("kabum-pasta")], [(KABUM, "TATU10")]
+    )
+
+    [order] = plan.source_orders
+    assert order.subtotal == Money.of("505.00")
+    assert order.shipping == Money.zero()
+    assert order.coupons == (applied("TATU10", "50.50"),)
+    assert (order.total, order.cashback, order.real_total) == (
+        Money.of("454.50"),
+        Money.of("45.45"),
+        Money.of("409.05"),
+    )
+
+
+def test_a_solution_paying_an_extra_with_another_method_is_rejected(
+    ssd_and_pasta: tuple[ShoppingList, PlanProblem],
+) -> None:
+    shopping_list, problem = ssd_and_pasta
+
+    with pytest.raises(ValueError, match="BR-BP-7"):
+        plan_of(shopping_list, problem, allocate(1, "kabum-ssd-1tb", 1, PIX), allocate_extra("kabum-pasta"))
+
+
+def test_a_source_order_cannot_pay_its_extras_with_another_method() -> None:
+    extra = an_extra(None, "Pasta térmica", "pasta", "kabum-pasta", "25.00", method=PIX)
+
+    with pytest.raises(ValueError, match="BR-BP-7"):
+        SourceOrder(KABUM, (a_planned_item("kabum-ssd", CARD),), Money.zero(), extras=(extra,))
+
+
+def test_a_source_order_may_hold_only_extras() -> None:
+    extra = an_extra(None, "Pasta térmica", "pasta", "kabum-pasta", "25.00", method=PIX)
+
+    order = SourceOrder(KABUM, (), Money.of("10.00"), extras=(extra,))
+
+    assert (order.payment_method, order.subtotal, order.total) == (PIX, Money.of("25.00"), Money.of("35.00"))
+
+
+@pytest.mark.parametrize(
+    "extra_allocations",
+    [
+        (allocate_extra("kabum-pasta", 2),),
+        (allocate_extra("kabum-pasta"), allocate_extra("kabum-pasta-pro")),
+        (allocate_extra("kabum-ssd-1tb"),),
+    ],
+    ids=["two units of one offer", "two products of one entry", "a line offer as useful extra"],
+)
+def test_a_solution_with_too_many_or_unknown_useful_extras_is_rejected(
+    ssd_and_pasta: tuple[ShoppingList, PlanProblem], extra_allocations: tuple[Allocation, ...]
+) -> None:
+    shopping_list, problem = ssd_and_pasta
+
+    with pytest.raises(ValueError, match="BR-BP-19"):
+        plan_of(shopping_list, problem, allocate(1, "kabum-ssd-1tb", 1), *extra_allocations)
+
+
+def test_a_solution_with_an_extra_of_an_unknown_offer_is_rejected(
+    ssd_and_pasta: tuple[ShoppingList, PlanProblem],
+) -> None:
+    shopping_list, problem = ssd_and_pasta
+
+    with pytest.raises(ValueError, match="unknown offer kabum-cabo"):
+        plan_of(shopping_list, problem, allocate(1, "kabum-ssd-1tb", 1), allocate_extra("kabum-cabo"))
+
+
+def test_a_solution_buying_an_extra_unit_of_a_line_with_cap_zero_is_rejected() -> None:
+    shopping_list = a_shopping_list(LineDraft("Fan", 2, ("fan",), False, (), 0))
+    offers = [an_offer("kabum-fan", "fan", KABUM, {CARD: "20.00"})]
+    problem = a_problem(shopping_list, offers, [ShippingRule(KABUM, Money.zero())])
+
+    with pytest.raises(ValueError, match="BR-BP-19"):
+        plan_of(shopping_list, problem, allocate(1, "kabum-fan", 3))
+
+
+def test_the_offer_limit_covers_needed_and_extra_units() -> None:
+    shopping_list = a_shopping_list(LineDraft("Fan", 2, ("fan",), False, ()))
+    offers = [an_offer("kabum-fan", "fan", KABUM, {CARD: "20.00"}, stock=2)]
+    problem = a_problem(shopping_list, offers, [ShippingRule(KABUM, Money.zero())])
+
+    with pytest.raises(ValueError, match="BR-BP-3"):
+        plan_of(shopping_list, problem, allocate(1, "kabum-fan", 3))
+
+
+def test_extras_never_stand_in_for_missing_demand(ssd_and_pasta: tuple[ShoppingList, PlanProblem]) -> None:
+    shopping_list, problem = ssd_and_pasta
+
+    with pytest.raises(ValueError, match="BR-BP-1\\)"):
+        plan_of(shopping_list, problem, allocate_extra("kabum-pasta"))
