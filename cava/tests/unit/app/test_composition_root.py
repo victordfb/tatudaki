@@ -79,4 +79,5 @@ def test_every_source_is_registered_in_order(tmp_path: Path) -> None:
         Source(SourceId("kabum"), "Kabum"),
         Source(SourceId("pichau"), "Pichau"),
         Source(SourceId("terabyte"), "Terabyte"),
+        Source(SourceId("mercado-livre"), "Mercado Livre"),
     )

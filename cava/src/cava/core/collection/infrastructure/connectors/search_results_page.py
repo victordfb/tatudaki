@@ -11,7 +11,7 @@ from cava.core.collection.infrastructure.connectors.html_document import HtmlDoc
 from cava.core.shared_kernel.result import Err, Ok, Result
 
 _OUTSIDE_THE_RESULTS_TAGS = frozenset({"header", "footer", "nav", "aside"})
-_NO_RESULTS = re.compile(
+NO_RESULTS = re.compile(
     r"\bnenhum (?:produto|resultado)(?: foi)? encontrado\b|\bnão encontramos (?:nenhum )?(?:produto|resultado)s?\b",
     re.IGNORECASE,
 )
@@ -27,6 +27,7 @@ def products_found(
     page: LoadedPage,
     product_link_of: Callable[[str], ProductLink | None],
     is_marked_as_product: Callable[[HtmlElement], bool] = lambda _: True,
+    no_results: re.Pattern[str] = NO_RESULTS,
 ) -> Result[tuple[str, ...], ConnectorFailure]:
     """The addresses of the products found, in page order and each one once.
 
@@ -34,7 +35,7 @@ def products_found(
     """
     results = HtmlDocument.parse(page.html).main
     # Checked before the links, because such a page recommends other products.
-    if any(_NO_RESULTS.search(block) for block in results.text_blocks(excluding=_is_outside_the_results)):
+    if any(no_results.search(block) for block in results.text_blocks(excluding=_is_outside_the_results)):
         return Ok(())
     if page.status >= HTTPStatus.BAD_REQUEST:
         return unreadable_search(page, f"the search answered HTTP {page.status}")

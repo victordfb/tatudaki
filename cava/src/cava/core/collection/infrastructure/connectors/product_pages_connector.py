@@ -59,20 +59,23 @@ class ProductPagesConnector:
         last_failure: ConnectorFailure | None = None
         consecutive_failures = 0
         for url in urls[:MAX_PRODUCTS_PER_SEARCH]:
-            match self._read_product(url):
+            match self._listings_at(url):
                 case Err(failure):
                     _logger.warning("Skipped a search result: %s (%s)", failure.detail, failure.kind)
                     last_failure = failure
                     consecutive_failures += 1
                     if consecutive_failures == MAX_CONSECUTIVE_FAILED_READS:
                         break
-                case Ok(answer):
+                case Ok(listings):
                     consecutive_failures = 0
-                    if isinstance(answer, ObservedListing):
-                        observations.append(answer)
+                    observations.extend(listings)
         if last_failure is not None and not observations:
             return Err(last_failure)
         return Ok(tuple(observations))
+
+    def _listings_at(self, url: str) -> Result[tuple[ObservedListing, ...], ConnectorFailure]:
+        """What one search result offers: a store sells it once, and a marketplace overrides this."""
+        return self._read_product(url).map(lambda answer: (answer,) if isinstance(answer, ObservedListing) else ())
 
     def _read_product(self, url: str) -> Result[ObservedListing | ListingGone, ConnectorFailure]:
         return self._reader.read(url).and_then(self._pages.parse_product_page)

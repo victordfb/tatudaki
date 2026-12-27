@@ -70,7 +70,7 @@ class CollectionRun:
         return dataclasses.replace(
             self,
             failed_reads=self.failed_reads + 1,
-            _consecutive_failed_reads=self._consecutive_failed_reads + 1,
+            _consecutive_failed_reads=self._consecutive_failed_reads + (0 if self._just_failed_on(failure.page) else 1),
             _last_failed_read=failure,
         )
 
@@ -84,6 +84,12 @@ class CollectionRun:
     def fail(self, failure: ConnectorFailure, at: datetime) -> CollectionRun:
         self._require_running()
         return dataclasses.replace(self, status=RunStatus.FAILED, failure=failure, finished_at=at)
+
+    def _just_failed_on(self, page: str | None) -> bool:
+        """The same page failing again says nothing new about whether the source stopped answering."""
+        if page is None or self._consecutive_failed_reads == 0 or self._last_failed_read is None:
+            return False
+        return self._last_failed_read.page == page
 
     def _require_running(self) -> None:
         if self.status is not RunStatus.RUNNING:
