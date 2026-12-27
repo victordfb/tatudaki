@@ -1,4 +1,5 @@
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -92,3 +93,13 @@ def test_caps_and_useful_extras_are_read_back_unchanged(engine: Engine) -> None:
     assert loaded is not None
     assert [line.extra_units_cap for line in loaded.lines] == [0, 1, 4]
     assert [extra.label for extra in loaded.useful_extras] == ["Pasta térmica", "Abraçadeira"]
+
+
+@pytest.mark.parametrize("deadline", [date(2027, 1, 15), None])
+def test_the_deadline_is_read_back_unchanged(engine: Engine, deadline: date | None) -> None:
+    repository = SqliteShoppingListRepository(engine)
+    shopping_list = replace(a_shopping_list(), deadline=deadline)
+
+    repository.add(shopping_list)
+
+    assert repository.get(shopping_list.shopping_list_id) == shopping_list

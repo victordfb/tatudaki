@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Literal
 from uuid import UUID
 
@@ -36,6 +36,7 @@ class BuyPlanCreated:
     pay_now: Money
     cashback: Money
     real_total: Money
+    deadline_met: bool | None  # None: the list has no deadline
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,12 +52,15 @@ class InvalidShoppingList:
 class NoOffersForLines:
     line_labels: tuple[str, ...]
     stale_only_labels: tuple[str, ...] = ()  # the lines above that include_stale would give offers to
+    undated_only_labels: tuple[str, ...] = ()  # the lines above that offers without an arrival date would serve
 
     @property
     def message(self) -> str:
         message = "no offers for: " + ", ".join(self.line_labels)
         if self.stale_only_labels:
             message += f" (only stale offers for: {', '.join(self.stale_only_labels)})"
+        if self.undated_only_labels:
+            message += f" (only offers without an arrival date for: {', '.join(self.undated_only_labels)})"
         return message
 
 
@@ -97,3 +101,4 @@ class CreateBuyPlan(Command[BuyPlanCreated, CreateBuyPlanError]):
     mode: Literal["purchase", "quote"] = "purchase"
     useful_extras: tuple[UsefulExtraItem, ...] = ()
     include_stale: bool = False  # only a person sets it, for this request; monitoring and Kafka requests must not
+    deadline: date | None = None  # the last day the parts may reach the workshop; None: whenever

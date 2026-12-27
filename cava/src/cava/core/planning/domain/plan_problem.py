@@ -1,7 +1,7 @@
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 
 from cava.core.planning.domain.cashback import CashbackKind, CashbackRule
 from cava.core.planning.domain.coupon import Coupon, CouponCode, CouponPriceBase, CouponPriceBaseRule
@@ -16,12 +16,15 @@ from cava.core.shared_kernel.result import Err, Ok, Result
 class LinesWithoutOffers:
     line_labels: tuple[str, ...]
     stale_only_labels: tuple[str, ...] = ()  # the lines above that including stale offers would give candidates to
+    undated_only_labels: tuple[str, ...] = ()  # the lines above that offers without an arrival date would serve
 
     @property
     def message(self) -> str:
         message = "no offers for: " + ", ".join(self.line_labels)
         if self.stale_only_labels:
             message += f" (only stale offers for: {', '.join(self.stale_only_labels)})"
+        if self.undated_only_labels:
+            message += f" (only offers without an arrival date for: {', '.join(self.undated_only_labels)})"
         return message
 
 
@@ -51,6 +54,10 @@ class PlanProblem:
     off alone, so it never rejects a plan. A product accepted by any line follows that line's rules only (BR-BP-19).
 
     Stale offers, older than 24 h or from a Failing source, are left out unless the request includes them (BR-BP-4).
+
+    With a deadline, offers without an expected arrival are left out, because their lateness cannot be stated. Late
+    offers stay candidates for the lines, for when buying on time is impossible, but never for useful extras
+    (BR-BP-20, BR-BP-21).
     """
 
     lines: tuple[Line, ...]
@@ -61,6 +68,7 @@ class PlanProblem:
     cashback_rules: tuple[CashbackRule, ...] = ()
     useful_extras: tuple[UsefulExtra, ...] = ()
     stale_offer_ids: frozenset[OfferId] = frozenset()  # the stale offers kept because the request includes them
+    deadline: date | None = None
 
     @classmethod
     def build(
@@ -77,6 +85,7 @@ class PlanProblem:
         useful_extras: Iterable[UsefulExtra] = (),
         failing_sources: frozenset[str] = frozenset(),
         include_stale: bool = False,
+        deadline: date | None = None,
     ) -> Result[PlanProblem, PlanProblemRejected]:
         if planned_at.tzinfo is None or planned_at.utcoffset() is None:
             raise ValueError(f"the planning instant is a naive datetime {planned_at.isoformat()}")
@@ -102,16 +111,26 @@ class PlanProblem:
             if offer.order_group.source in failing_sources or offer.is_older_than(STALE_AFTER, planned_at)
         )
         stale_ids = {offer.offer_id for offer in stale_offers}
-        allowed_offers = (
+        accepted_age_offers = (
             all_offers if include_stale else tuple(offer for offer in all_offers if offer.offer_id not in stale_ids)
         )
+        undated_ids = (
+            frozenset[OfferId]()
+            if deadline is None
+            else frozenset(offer.offer_id for offer in all_offers if offer.expected_arrival is None)
+        )
+        allowed_offers = tuple(offer for offer in accepted_age_offers if offer.offer_id not in undated_ids)
         candidates_by_line = {line.line_number: _candidates(line, allowed_offers) for line in lines}
         lines_without_offers = tuple(line for line in lines if not candidates_by_line[line.line_number])
         if lines_without_offers:
+            # Each label group names lines that one remedy alone would serve: including stale offers, or no deadline.
+            dated_stale_offers = [offer for offer in stale_offers if offer.offer_id not in undated_ids]
+            undated_offers = [offer for offer in accepted_age_offers if offer.offer_id in undated_ids]
             return Err(
                 LinesWithoutOffers(
                     tuple(line.label for line in lines_without_offers),
-                    tuple(line.label for line in lines_without_offers if _candidates(line, stale_offers)),
+                    tuple(line.label for line in lines_without_offers if _candidates(line, dated_stale_offers)),
+                    tuple(line.label for line in lines_without_offers if _candidates(line, undated_offers)),
                 )
             )
 
@@ -128,10 +147,11 @@ class PlanProblem:
         used_groups = {offer.order_group for offer in line_offers}
         all_useful_extras = tuple(useful_extras)
         line_products = _products_of(lines)
+        on_time_offers = [offer for offer in allowed_offers if deadline is None or offer.days_late(deadline) == 0]
         extra_offer_ids = {
             offer.offer_id
             for extra in all_useful_extras
-            for offer in _extra_candidates(extra, allowed_offers, line_products)
+            for offer in _extra_candidates(extra, on_time_offers, line_products)
             if offer.order_group in used_groups
         }
         candidate_offers = tuple(
@@ -169,6 +189,7 @@ class PlanProblem:
                 cashback_rules=tuple(usable_cashback_rules),
                 useful_extras=all_useful_extras,
                 stale_offer_ids=frozenset(offer.offer_id for offer in candidate_offers if offer.offer_id in stale_ids),
+                deadline=deadline,
             )
         )
 
@@ -177,6 +198,10 @@ class PlanProblem:
 
     def candidate_offers_for_extra(self, useful_extra: UsefulExtra) -> tuple[Offer, ...]:
         return _extra_candidates(useful_extra, self.offers, _products_of(self.lines))
+
+    def days_late(self, offer: Offer) -> int:
+        """0 without a deadline: nothing is late then."""
+        return 0 if self.deadline is None else offer.days_late(self.deadline)
 
     def order_groups(self) -> tuple[OrderGroup, ...]:
         return tuple(sorted({offer.order_group for offer in self.offers}, key=lambda group: group.sort_key))

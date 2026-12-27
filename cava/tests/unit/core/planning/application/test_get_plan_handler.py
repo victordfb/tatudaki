@@ -1,6 +1,6 @@
 import uuid
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -11,11 +11,12 @@ from cava.core.planning.application.queries.get_plan import (
     EarnedCashbackView,
     ExtraItemView,
     GetPlan,
+    LateItemView,
     OptimisticOrderView,
     PlannedItemView,
     PlanNotFound,
 )
-from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId
+from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId, ExtraItem, PlannedItem, SourceOrder
 from cava.core.planning.domain.cashback import CashbackKind, CashbackRule
 from cava.core.planning.domain.coupon import AmountOff, Coupon, CouponCode, CouponVerification, FreeShipping
 from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
@@ -359,3 +360,47 @@ def test_the_view_shows_the_stale_flag_and_the_as_of(data_as_of: datetime | None
 
     assert isinstance(result, Ok)
     assert (result.value.data_as_of, result.value.uses_stale_data) == (data_as_of, uses_stale_data)
+
+
+def test_the_view_shows_the_deadline_the_arrivals_and_the_late_items() -> None:
+    deadline, late_arrival = date(2027, 1, 15), date(2027, 1, 18)
+    card, price = PaymentMethod.CARD, Money.of("20.00")
+    order = SourceOrder(
+        KABUM,
+        (
+            PlannedItem(1, "SSD", ProductId("ssd"), OfferId("k-ssd"), card, Quantity(1), price, (), deadline),
+            PlannedItem(2, "Fan", ProductId("fan"), OfferId("k-fan"), card, Quantity(2), price, (), late_arrival),
+        ),
+        Money.zero(),
+        extras=(ExtraItem(2, "Fan", ProductId("fan"), OfferId("k-fan-b"), card, Quantity(1), price, late_arrival),),
+    )
+    created = ShoppingList.create(
+        ShoppingListId.new(), "Upgrade", PlanningMode.PURCHASE, [LineDraft("SSD", 1, ("ssd",), False, ())], NOW
+    )
+    assert isinstance(created, Ok)
+    shopping_lists, buy_plans = InMemoryShoppingListRepository(), InMemoryBuyPlanRepository()
+    shopping_lists.add(created.value)
+    plan = BuyPlan(BuyPlanId.new(), created.value.shopping_list_id, NOW, (order,), NOW, deadline=deadline)
+    buy_plans.add(plan)
+
+    result = GetPlanHandler(buy_plans, shopping_lists).handle(GetPlan(plan.buy_plan_id.value))
+
+    assert isinstance(result, Ok)
+    view = result.value
+    assert (view.deadline, view.deadline_met) == (deadline, False)
+    assert view.late_items == (
+        LateItemView(2, "Fan", "k-fan", 2, late_arrival, 3),
+        LateItemView(2, "Fan", "k-fan-b", 1, late_arrival, 3),
+    )
+    [order_view] = view.source_orders
+    assert [item.expected_arrival for item in order_view.items] == [deadline, late_arrival]
+    assert [extra.expected_arrival for extra in order_view.extras] == [late_arrival]
+
+
+def test_a_view_without_a_deadline_shows_none(saved_plan: tuple[GetPlanHandler, BuyPlan]) -> None:
+    handler, plan = saved_plan
+
+    result = handler.handle(GetPlan(plan.buy_plan_id.value))
+
+    assert isinstance(result, Ok)
+    assert (result.value.deadline, result.value.deadline_met, result.value.late_items) == (None, None, ())

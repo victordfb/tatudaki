@@ -1,7 +1,8 @@
+import itertools
 import random
 import time
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from enum import Enum, auto
 from types import SimpleNamespace
@@ -63,6 +64,7 @@ def an_offer(
     *,
     stock: int | None = None,
     per_customer_limit: int | None = None,
+    arrives: date | None = None,
 ) -> Offer:
     return Offer(
         offer_id=OfferId(offer_id),
@@ -73,7 +75,7 @@ def an_offer(
         stock=stock,
         per_customer_limit=per_customer_limit,
         seen_at=datetime(2026, 12, 20, 10, 0, tzinfo=BUSINESS_TIME_ZONE),
-        expected_arrival=None,
+        expected_arrival=arrives,
     )
 
 
@@ -334,6 +336,7 @@ def built_with_coupons(
     *,
     cashback_rules: tuple[CashbackRule, ...] = (),
     useful_extras: tuple[UsefulExtra, ...] = (),
+    deadline: date | None = None,
 ) -> PlanProblem:
     match PlanProblem.build(
         lines,
@@ -344,6 +347,7 @@ def built_with_coupons(
         cashback_rules=cashback_rules,
         planned_at=NOW,
         useful_extras=useful_extras,
+        deadline=deadline,
     ):
         case Ok(problem):
             return problem
@@ -1453,6 +1457,7 @@ class ScriptedSolve:
     seconds: float
     ending: SolveEnding = SolveEnding.AS_SOLVED
     without_columns_priced: float | None = None  # bars the already bought units of this price from this solve
+    without_offers_priced: float | None = None  # bars every offer of this price from this first solve only
 
 
 @dataclass
@@ -1477,6 +1482,7 @@ def solver_following(
         def __init__(self) -> None:
             super().__init__()  # type: ignore[no-untyped-call]  # highspy leaves Highs.__init__ unannotated
             self._ending = SolveEnding.AS_SOLVED
+            self._barred_columns: dict[int, float] = {}
             timeline.now += timeline.building_seconds
 
         def minimize(self, obj: Any = None) -> highspy.HighsStatus | None:
@@ -1486,6 +1492,15 @@ def solver_following(
                 bought = list(self.getSolution().col_value)
                 for column, cost in enumerate(self.getLp().col_cost_):
                     if cost == scripted.without_columns_priced and bought[column] > 0.5:
+                        self.changeColBounds(column, 0.0, 0.0)
+            for column, upper_bound in self._barred_columns.items():
+                self.changeColBounds(column, 0.0, upper_bound)
+            self._barred_columns = {}
+            if scripted.without_offers_priced is not None:
+                model = self.getLp()
+                for column, cost in enumerate(model.col_cost_):
+                    if cost == scripted.without_offers_priced:
+                        self._barred_columns[column] = model.col_upper_[column]
                         self.changeColBounds(column, 0.0, 0.0)
             status: highspy.HighsStatus | None = super().minimize(obj)
             self._ending = scripted.ending
@@ -1719,7 +1734,7 @@ def test_the_optimistic_total_equals_the_primary_one_without_an_optimistic_solut
     assert plan.optimistic_real_total == plan.real_total == Money.of("295.00")
 
 
-def test_fifty_lines_and_five_hundred_offers_with_thresholds_are_solved_within_the_target() -> None:
+def fifty_lines_and_five_hundred_offers() -> tuple[list[Line], list[Offer], tuple[ShippingRule, ...]]:
     draw = random.Random(1)
     groups = [OrderGroup(f"Fonte {number}") for number in range(8)]
     lines = [a_line(number, f"Item {number}", draw.randint(1, 4), f"item-{number}") for number in range(1, 51)]
@@ -1734,12 +1749,631 @@ def test_fifty_lines_and_five_hundred_offers_with_thresholds_are_solved_within_t
     rules = shipping_with_thresholds(
         *((group, f"{draw.randint(15, 60)}.00", draw.choice(["299.00", "999.00", "2999.00"])) for group in groups)
     )
-    problem = built(lines, offers, rules)
+    return lines, offers, rules
+
+
+def test_fifty_lines_and_five_hundred_offers_with_thresholds_are_solved_within_the_target() -> None:
+    problem = built(*fifty_lines_and_five_hundred_offers())
 
     started_at = time.perf_counter()
     solution = solved(problem)
     elapsed_seconds = time.perf_counter() - started_at
 
     assert len(problem.offers) == 500
+    assert solution.proven_optimal is True
+    assert elapsed_seconds < TIME_LIMIT.total_seconds()
+
+
+DEADLINE = date(2027, 1, 15)
+
+
+def days_after(days: int) -> date:
+    return DEADLINE + timedelta(days=days)
+
+
+def lateness_of(problem: PlanProblem, solution: PlanSolution) -> tuple[int, int]:
+    """The maximum lateness and the late units of a solution, as the plan reports them."""
+    late_items = plan_of(problem, solution).late_items
+    return max((late.days_late for late in late_items), default=0), sum(late.quantity.units for late in late_items)
+
+
+FREE_EVERYWHERE = shipping((KABUM, "0.00"), (PICHAU, "0.00"), (TERABYTE, "0.00"))
+
+
+@pytest.mark.parametrize("on_time_price", ["301.00", "90000.00"])
+def test_an_on_time_plan_wins_at_any_price(on_time_price: str) -> None:
+    problem = built_with_coupons(
+        [a_line(1, "SSD", 1, "ssd")],
+        [
+            an_offer("kabum-ssd", "ssd", KABUM, card(on_time_price), arrives=DEADLINE),
+            an_offer("pichau-ssd", "ssd", PICHAU, card("300.00"), arrives=days_after(1)),
+        ],
+        FREE_EVERYWHERE,
+        [],
+        deadline=DEADLINE,
+    )
+    solution = solved(problem)
+
+    assert solution.allocations == (allocation(1, "kabum-ssd", 1),)
+    assert solution.proven_optimal is True
+    assert plan_of(problem, solution).deadline_met is True
+
+
+def test_a_line_is_split_over_the_on_time_offers_instead_of_buying_a_cheaper_late_one() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "SSD", 2, "ssd")],
+        [
+            an_offer("kabum-ssd", "ssd", KABUM, card("400.00"), stock=1, arrives=days_after(-1)),
+            an_offer("pichau-ssd", "ssd", PICHAU, card("410.00"), stock=1, arrives=DEADLINE),
+            an_offer("terabyte-ssd", "ssd", TERABYTE, card("100.00"), arrives=days_after(1)),
+        ],
+        FREE_EVERYWHERE,
+        [],
+        deadline=DEADLINE,
+    )
+
+    assert solved(problem).allocations == (allocation(1, "kabum-ssd", 1), allocation(1, "pichau-ssd", 1))
+
+
+@pytest.mark.parametrize("arrivals", [(None, None), (days_after(-5), days_after(30))], ids=["undated", "dated"])
+def test_without_a_deadline_arrivals_do_not_change_the_plan(arrivals: tuple[date | None, date | None]) -> None:
+    kabum_arrival, pichau_arrival = arrivals
+    problem = built(
+        [a_line(1, "SSD", 1, "ssd")],
+        [
+            an_offer("kabum-ssd", "ssd", KABUM, card("400.00"), arrives=kabum_arrival),
+            an_offer("pichau-ssd", "ssd", PICHAU, card("350.00"), arrives=pichau_arrival),
+        ],
+        FREE_EVERYWHERE,
+    )
+    solution = solved(problem)
+
+    assert solution.allocations == (allocation(1, "pichau-ssd", 1),)
+    assert plan_of(problem, solution).deadline_met is None
+
+
+def test_the_least_late_gpu_is_bought_with_the_on_time_ssd() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "RTX 5070", 1, "rtx"), a_line(2, "SSD", 1, "ssd")],
+        [
+            an_offer("pichau-rtx", "rtx", PICHAU, card("2700.00"), arrives=days_after(3)),
+            an_offer("terabyte-rtx", "rtx", TERABYTE, card("2600.00"), arrives=days_after(5)),
+            an_offer("kabum-ssd", "ssd", KABUM, card("400.00"), arrives=days_after(-1)),
+            an_offer("pichau-ssd", "ssd", PICHAU, card("350.00"), arrives=days_after(2)),
+        ],
+        FREE_EVERYWHERE,
+        [],
+        deadline=DEADLINE,
+    )
+    solution = solved(problem)
+
+    assert solution.allocations == (allocation(1, "pichau-rtx", 1), allocation(2, "kabum-ssd", 1))
+    assert solution.proven_optimal is True
+    assert lateness_of(problem, solution) == (3, 1)
+    assert plan_of(problem, solution).real_total == Money.of("3100.00")
+
+
+def kabum_cannot_mix_card_and_pix() -> PlanProblem:
+    """Every line has an on-time offer, but one Kabum order cannot pay lines 1 and 2 by card and line 3 by PIX."""
+    lines = [a_line(number, f"Item {number}", 1, f"item-{number}") for number in (1, 2, 3)]
+    pix_only = {PaymentMethod.PIX: "100.00"}
+    return built_with_coupons(
+        lines,
+        [
+            an_offer("kabum-1", "item-1", KABUM, card("100.00"), arrives=DEADLINE),
+            an_offer("kabum-2", "item-2", KABUM, card("100.00"), arrives=DEADLINE),
+            an_offer("kabum-3", "item-3", KABUM, pix_only, arrives=DEADLINE),
+            an_offer("pichau-1", "item-1", PICHAU, card("222.00"), arrives=days_after(2)),
+            an_offer("pichau-2", "item-2", PICHAU, card("222.00"), arrives=days_after(2)),
+            an_offer("pichau-3", "item-3", PICHAU, card("90.00"), arrives=days_after(5)),
+        ],
+        FREE_EVERYWHERE,
+        [],
+        deadline=DEADLINE,
+    )
+
+
+TWO_UNITS_TWO_DAYS_LATE = (
+    allocation(1, "pichau-1", 1),
+    allocation(2, "pichau-2", 1),
+    allocation(3, "kabum-3", 1, PaymentMethod.PIX),
+)
+ONE_UNIT_FIVE_DAYS_LATE = (allocation(1, "kabum-1", 1), allocation(2, "kabum-2", 1), allocation(3, "pichau-3", 1))
+
+
+def test_a_lower_maximum_lateness_beats_fewer_late_units_and_a_lower_price() -> None:
+    problem = kabum_cannot_mix_card_and_pix()
+    solution = solved(problem)
+
+    assert solution.allocations == TWO_UNITS_TWO_DAYS_LATE
+    assert solution.proven_optimal is True
+    assert lateness_of(problem, solution) == (2, 2)
+
+
+KABUM_COUPON = a_coupon("KABUM60", KABUM, amount_off("60.00"))
+
+
+@pytest.mark.parametrize(
+    ("kabum_fee", "coupons", "cashback_rules", "expected_offer", "expected_real_total"),
+    [
+        ("0.00", [], (), "kabum-rtx", "1000.00"),
+        ("50.00", [], (), "pichau-rtx", "1040.00"),
+        ("50.00", [KABUM_COUPON], (), "kabum-rtx", "990.00"),
+        ("50.00", [], (a_cashback_rule("Kabum", "5"),), "kabum-rtx", "1000.00"),
+    ],
+    ids=["price", "shipping", "coupon", "cashback"],
+)
+def test_between_equally_late_offers_the_lower_real_total_wins(
+    kabum_fee: str,
+    coupons: list[Coupon],
+    cashback_rules: tuple[CashbackRule, ...],
+    expected_offer: str,
+    expected_real_total: str,
+) -> None:
+    problem = built_with_coupons(
+        [a_line(1, "RTX 5070", 1, "rtx")],
+        [
+            an_offer("kabum-rtx", "rtx", KABUM, card("1000.00"), arrives=days_after(3)),
+            an_offer("pichau-rtx", "rtx", PICHAU, card("1040.00"), arrives=days_after(3)),
+            an_offer("terabyte-rtx", "rtx", TERABYTE, card("500.00"), arrives=days_after(4)),
+        ],
+        shipping((KABUM, kabum_fee), (PICHAU, "0.00"), (TERABYTE, "0.00")),
+        coupons,
+        cashback_rules=cashback_rules,
+        deadline=DEADLINE,
+    )
+    solution = solved(problem)
+
+    assert solution.allocations == (allocation(1, expected_offer, 1),)
+    assert plan_of(problem, solution).real_total == Money.of(expected_real_total)
+
+
+def test_the_on_time_stock_is_bought_before_any_late_unit() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "SSD", 2, "ssd")],
+        [
+            an_offer("kabum-ssd", "ssd", KABUM, card("900.00"), stock=1, arrives=DEADLINE),
+            an_offer("pichau-ssd", "ssd", PICHAU, card("300.00"), arrives=days_after(2)),
+        ],
+        FREE_EVERYWHERE,
+        [],
+        deadline=DEADLINE,
+    )
+    solution = solved(problem)
+
+    assert solution.allocations == (allocation(1, "kabum-ssd", 1), allocation(1, "pichau-ssd", 1))
+    assert lateness_of(problem, solution) == (2, 1)
+
+
+def late_cooler_and_pasta(pasta_arrives: date) -> PlanProblem:
+    """The pasta reaches the free-shipping threshold, which lowers the real total from 300.00 to 295.00."""
+    return built_with_coupons(
+        [a_line(1, "Cooler", 1, "cooler", cap=0)],
+        [
+            an_offer("kabum-cooler", "cooler", KABUM, card("270.00"), arrives=days_after(3)),
+            an_offer("kabum-pasta", "pasta", KABUM, card("25.00"), arrives=pasta_arrives),
+        ],
+        shipping_with_thresholds((KABUM, "30.00", "290.00")),
+        [],
+        useful_extras=(PASTA,),
+        deadline=DEADLINE,
+    )
+
+
+@pytest.mark.parametrize(
+    ("pasta_arrives", "expected_allocations", "expected_real_total"),
+    [
+        (DEADLINE, WITH_PASTA, "295.00"),
+        (days_after(1), WITHOUT_PASTA, "300.00"),
+        (days_after(3), WITHOUT_PASTA, "300.00"),
+    ],
+    ids=["on time", "late", "as late as the plan"],
+)
+def test_a_late_plan_buys_useful_extras_only_when_they_arrive_on_time(
+    pasta_arrives: date, expected_allocations: tuple[Allocation, ...], expected_real_total: str
+) -> None:
+    problem = late_cooler_and_pasta(pasta_arrives)
+    solution = solved(problem)
+
+    assert solution.allocations == expected_allocations
+    assert solution.proven_optimal is True
+    assert lateness_of(problem, solution) == (3, 1)
+    assert plan_of(problem, solution).real_total == Money.of(expected_real_total)
+
+
+def test_an_on_time_plan_skips_a_late_useful_extra_that_would_pay_off() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "Cooler", 1, "cooler", cap=0)],
+        [
+            an_offer("kabum-cooler", "cooler", KABUM, card("270.00"), arrives=DEADLINE),
+            an_offer("kabum-pasta", "pasta", KABUM, card("25.00"), arrives=days_after(1)),
+        ],
+        shipping_with_thresholds((KABUM, "30.00", "290.00")),
+        [],
+        useful_extras=(PASTA,),
+        deadline=DEADLINE,
+    )
+
+    assert solved(problem).allocations == WITHOUT_PASTA
+
+
+@pytest.mark.parametrize(
+    ("arrives", "expected_units", "expected_real_total"),
+    [(DEADLINE, 3, "60.00"), (days_after(2), 2, "70.00")],
+    ids=["on time", "late"],
+)
+def test_an_extra_unit_that_would_arrive_late_is_not_bought_although_it_pays_off(
+    arrives: date, expected_units: int, expected_real_total: str
+) -> None:
+    problem = built_with_coupons(
+        [a_line(1, "Fan", 2, "fan")],
+        [an_offer("kabum-fan", "fan", KABUM, card("20.00"), arrives=arrives)],
+        shipping_with_thresholds((KABUM, "30.00", "60.00")),
+        [],
+        deadline=DEADLINE,
+    )
+    solution = solved(problem)
+
+    assert solution.allocations == (allocation(1, "kabum-fan", expected_units),)
+    assert plan_of(problem, solution).real_total == Money.of(expected_real_total)
+
+
+def test_demand_beyond_every_dated_offer_has_no_feasible_plan() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "SSD", 3, "ssd")],
+        [
+            an_offer("kabum-ssd", "ssd", KABUM, card("400.00"), stock=1, arrives=DEADLINE),
+            an_offer("pichau-ssd", "ssd", PICHAU, card("300.00"), stock=1, arrives=days_after(2)),
+            an_offer("terabyte-ssd", "ssd", TERABYTE, card("200.00")),
+        ],
+        FREE_EVERYWHERE,
+        [],
+        deadline=DEADLINE,
+    )
+
+    assert HighsPlanSolver().solve(problem, TIME_LIMIT) == Err(NoFeasiblePlan())
+
+
+def test_the_optimistic_solve_of_a_late_plan_keeps_its_late_items() -> None:
+    # With the coupon Terabyte would be cheaper, but it is unverified and arrives as late as Pichau.
+    coupons = [
+        a_coupon("TERA200", TERABYTE, amount_off("200.00"), verification=CouponVerification.UNVERIFIED),
+        a_coupon("PICH50", PICHAU, amount_off("50.00"), verification=CouponVerification.UNVERIFIED),
+    ]
+    problem = built_with_coupons(
+        [a_line(1, "RTX 5070", 1, "rtx")],
+        [
+            an_offer("pichau-rtx", "rtx", PICHAU, card("1000.00"), arrives=days_after(3)),
+            an_offer("terabyte-rtx", "rtx", TERABYTE, card("1010.00"), arrives=days_after(3)),
+        ],
+        FREE_EVERYWHERE,
+        coupons,
+        deadline=DEADLINE,
+    )
+    solution = solved(problem)
+    plan = plan_of(problem, solution)
+
+    assert solution.allocations == (allocation(1, "pichau-rtx", 1),)
+    assert solution.optimistic_coupon_uses == (use(PICHAU, "PICH50"),)
+    assert (plan.real_total, plan.optimistic_real_total) == (Money.of("1000.00"), Money.of("950.00"))
+    assert lateness_of(problem, solution) == (3, 1)
+
+
+def cheapest_least_late_by_brute_force(problem: PlanProblem) -> tuple[int, int, Money] | None:
+    """The lowest (maximum lateness, late units, real total) over every valid plan; for tiny problems only."""
+
+    def ways_to_buy(line: Line, methods: dict[OrderGroup, PaymentMethod]) -> list[tuple[Allocation, ...]]:
+        offers = [
+            offer for offer in problem.candidate_offers_for(line) if methods[offer.order_group] in offer.unit_prices
+        ]
+        most_units = line.quantity.units + line.extra_units_cap
+        choices = [range(min(offer.available_units or most_units, most_units) + 1) for offer in offers]
+        return [
+            tuple(
+                Allocation(line.line_number, offer.offer_id, methods[offer.order_group], Quantity(count))
+                for offer, count in zip(offers, counts, strict=True)
+                if count
+            )
+            for counts in itertools.product(*choices)
+            if line.quantity.units <= sum(counts) <= most_units
+        ]
+
+    groups = problem.order_groups()
+    scores = []
+    for chosen in itertools.product((PaymentMethod.PIX, PaymentMethod.CARD), repeat=len(groups)):
+        methods = dict(zip(groups, chosen, strict=True))
+        for parts in itertools.product(*(ways_to_buy(line, methods) for line in problem.lines)):
+            allocations = tuple(itertools.chain.from_iterable(parts))
+            days = [problem.days_late(problem.offer(each.offer_id)) for each in allocations]
+            late_units = sum(each.units.units for each, late in zip(allocations, days, strict=True) if late)
+            scores.append((max(days), late_units, pay_now(problem, PlanSolution(allocations, True)).amount))
+    if not scores:
+        return None
+    lateness, units, total = min(scores)
+    return lateness, units, Money(total)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_random_small_problems_match_an_exhaustive_search(seed: int) -> None:
+    draw = random.Random(seed)
+    groups = (KABUM, PICHAU)
+    lines = [a_line(number, f"Item {number}", draw.randint(1, 2), f"item-{number}") for number in (1, 2, 3)]
+    offers = []
+    for line, number in itertools.product(lines, range(3)):
+        price = draw.randint(10, 60)
+        prices = draw.choice(
+            [card(f"{price}.00"), {PaymentMethod.PIX: f"{price}.00"}, pix_and_card(f"{price}.00", "61")]
+        )
+        product = line.accepted_products[0].value
+        arrives = days_after(draw.choice([-1, 0, 1, 2, 4]))
+        stock = draw.choice([1, 2, None])
+        offers.append(
+            an_offer(f"{product}-{number}", product, draw.choice(groups), prices, stock=stock, arrives=arrives)
+        )
+    rules = shipping_with_thresholds((KABUM, "15.00", "100.00"), (PICHAU, "9.00", "80.00"))
+    problem = built_with_coupons(lines, offers, rules, [], deadline=DEADLINE)
+
+    expected = cheapest_least_late_by_brute_force(problem)
+    result = HighsPlanSolver().solve(problem, TIME_LIMIT)
+
+    if expected is None:
+        assert result == Err(NoFeasiblePlan())
+    else:
+        assert isinstance(result, Ok)
+        solution = result.value
+        assert solution.proven_optimal is True
+        assert (*lateness_of(problem, solution), plan_of(problem, solution).real_total) == expected
+
+
+NO_SOLUTION_ENDINGS = [SolveEnding.TIME_LIMIT_WITHOUT_SOLUTION, SolveEnding.FAILURE]
+
+
+def test_the_lateness_solves_share_half_of_the_time_left_when_the_fallback_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    solver, timeline = solver_following(
+        monkeypatch, ScriptedSolve(1.0), ScriptedSolve(0.5), ScriptedSolve(0.25), ScriptedSolve(0.1)
+    )
+    solution = solved_by(solver, kabum_cannot_mix_card_and_pix())
+
+    assert timeline.time_limits == pytest.approx([4.5, 1.75, 1.25, 2.75])
+    assert solution.allocations == TWO_UNITS_TWO_DAYS_LATE
+    assert solution.proven_optimal is True
+
+
+@pytest.mark.parametrize("on_time_stock", [None, 1], ids=["no on-time offer", "too little on-time stock"])
+def test_the_on_time_solve_is_skipped_when_it_cannot_succeed(
+    monkeypatch: pytest.MonkeyPatch, on_time_stock: int | None
+) -> None:
+    offers = [an_offer("pichau-ssd", "ssd", PICHAU, card("300.00"), arrives=days_after(2))]
+    if on_time_stock is not None:
+        offers.append(an_offer("kabum-ssd", "ssd", KABUM, card("400.00"), stock=on_time_stock, arrives=DEADLINE))
+    problem = built_with_coupons([a_line(1, "SSD", 2, "ssd")], offers, FREE_EVERYWHERE, [], deadline=DEADLINE)
+    solver, timeline = solver_following(monkeypatch, ScriptedSolve(0.5), ScriptedSolve(0.25), ScriptedSolve(0.1))
+    solution = solved_by(solver, problem)
+
+    assert timeline.time_limits == pytest.approx([2.25, 1.75, 3.75])
+    assert lateness_of(problem, solution) == (2, 2 - (on_time_stock or 0))
+
+
+def test_a_deadline_every_offer_meets_adds_no_solves(monkeypatch: pytest.MonkeyPatch) -> None:
+    solver, timeline = solver_following(monkeypatch, ScriptedSolve(1.0))
+    problem = built_with_coupons(
+        [a_line(1, "SSD", 1, "ssd")],
+        [an_offer("kabum-ssd", "ssd", KABUM, card("400.00"), arrives=DEADLINE)],
+        FREE_EVERYWHERE,
+        [],
+        deadline=DEADLINE,
+    )
+    solved_by(solver, problem)
+
+    assert timeline.time_limits == pytest.approx([4.5])
+
+
+def test_too_little_stock_without_late_offers_fails_after_one_solve(monkeypatch: pytest.MonkeyPatch) -> None:
+    solver, timeline = solver_following(monkeypatch, ScriptedSolve(1.0))
+    problem = built_with_coupons(
+        [a_line(1, "SSD", 2, "ssd")],
+        [an_offer("kabum-ssd", "ssd", KABUM, card("400.00"), stock=1, arrives=DEADLINE)],
+        FREE_EVERYWHERE,
+        [],
+        deadline=DEADLINE,
+    )
+
+    assert solver.solve(problem, TIME_LIMIT) == Err(NoFeasiblePlan())
+    assert len(timeline.time_limits) == 1
+
+
+@pytest.mark.parametrize("deadline", [None, DEADLINE])
+def test_an_infeasible_problem_without_late_offers_is_not_solved_again(
+    monkeypatch: pytest.MonkeyPatch, deadline: date | None
+) -> None:
+    solver, timeline = solver_following(monkeypatch, ScriptedSolve(1.0))
+    card_and_pix_only_at_one_source = built_with_coupons(
+        [a_line(1, "SSD", 1, "ssd"), a_line(2, "Cabo", 1, "cabo")],
+        [
+            an_offer("kabum-ssd", "ssd", KABUM, card("400.00"), arrives=DEADLINE),
+            an_offer("kabum-cabo", "cabo", KABUM, {PaymentMethod.PIX: "20.00"}, arrives=DEADLINE),
+        ],
+        FREE_EVERYWHERE,
+        [],
+        deadline=deadline,
+    )
+
+    assert solver.solve(card_and_pix_only_at_one_source, TIME_LIMIT) == Err(NoFeasiblePlan())
+    assert timeline.time_limits == pytest.approx([4.5])
+
+
+def test_late_offers_without_a_deadline_add_no_solves(monkeypatch: pytest.MonkeyPatch) -> None:
+    solver, timeline = solver_following(monkeypatch, ScriptedSolve(1.0))
+    offers = [an_offer("kabum-ssd", "ssd", KABUM, card("400.00"), arrives=days_after(9))]
+    solved_by(solver, built([a_line(1, "SSD", 1, "ssd")], offers, FREE_EVERYWHERE))
+
+    assert timeline.time_limits == pytest.approx([4.5])
+
+
+def test_an_on_time_plan_found_without_proof_stands(monkeypatch: pytest.MonkeyPatch) -> None:
+    solver, timeline = solver_following(monkeypatch, ScriptedSolve(2.0, SolveEnding.TIME_LIMIT))
+    problem = built_with_coupons(
+        [a_line(1, "SSD", 1, "ssd")],
+        [
+            an_offer("kabum-ssd", "ssd", KABUM, card("400.00"), arrives=DEADLINE),
+            an_offer("pichau-ssd", "ssd", PICHAU, card("300.00"), arrives=days_after(1)),
+        ],
+        FREE_EVERYWHERE,
+        [],
+        deadline=DEADLINE,
+    )
+    solution = solved_by(solver, problem)
+
+    assert len(timeline.time_limits) == 1
+    assert solution.allocations == (allocation(1, "kabum-ssd", 1),)
+    assert solution.proven_optimal is False
+
+
+@pytest.mark.parametrize("ending", NO_SOLUTION_ENDINGS)
+def test_an_on_time_solve_without_a_plan_or_a_proof_gives_up_instead_of_falling_back(
+    monkeypatch: pytest.MonkeyPatch, ending: SolveEnding
+) -> None:
+    solver, timeline = solver_following(monkeypatch, ScriptedSolve(1.0, ending))
+    result = solver.solve(kabum_cannot_mix_card_and_pix(), TIME_LIMIT)
+
+    assert isinstance(result, Err)
+    assert isinstance(result.error, SolverGaveUp)
+    assert len(timeline.time_limits) == 1
+
+
+def test_a_maximum_lateness_found_without_proof_becomes_the_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Without the 222.00 offers the first lateness solve finds only a plan 5 days late, and reports a time limit.
+    solver, timeline = solver_following(
+        monkeypatch,
+        ScriptedSolve(1.0),
+        ScriptedSolve(1.0, SolveEnding.TIME_LIMIT, without_offers_priced=222.0),
+        ScriptedSolve(0.25),
+        ScriptedSolve(0.1),
+    )
+    problem = kabum_cannot_mix_card_and_pix()
+    solution = solved_by(solver, problem)
+
+    assert timeline.time_limits == pytest.approx([4.5, 1.75, 0.75, 2.25])
+    assert solution.allocations == ONE_UNIT_FIVE_DAYS_LATE
+    assert solution.proven_optimal is False
+    assert lateness_of(problem, solution) == (5, 1)
+
+
+@pytest.mark.parametrize("ending", NO_SOLUTION_ENDINGS)
+def test_the_solver_gives_up_when_the_maximum_lateness_solve_finds_nothing(
+    monkeypatch: pytest.MonkeyPatch, ending: SolveEnding
+) -> None:
+    solver, timeline = solver_following(monkeypatch, ScriptedSolve(1.0), ScriptedSolve(1.75, ending))
+    result = solver.solve(kabum_cannot_mix_card_and_pix(), TIME_LIMIT)
+
+    assert isinstance(result, Err)
+    assert isinstance(result.error, SolverGaveUp)
+    assert len(timeline.time_limits) == 2
+
+
+@pytest.mark.parametrize("ending", NO_SOLUTION_ENDINGS)
+def test_the_real_total_is_still_minimized_when_the_late_units_solve_finds_nothing(
+    monkeypatch: pytest.MonkeyPatch, ending: SolveEnding
+) -> None:
+    solver, timeline = solver_following(
+        monkeypatch, ScriptedSolve(1.0), ScriptedSolve(0.5), ScriptedSolve(1.25, ending), ScriptedSolve(0.1)
+    )
+    solution = solved_by(solver, kabum_cannot_mix_card_and_pix())
+
+    assert timeline.time_limits == pytest.approx([4.5, 1.75, 1.25, 1.75])
+    assert solution.allocations == TWO_UNITS_TWO_DAYS_LATE
+    assert solution.proven_optimal is False
+
+
+def test_the_late_units_solve_is_skipped_when_the_lateness_share_is_used_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    solver, timeline = solver_following(
+        monkeypatch, ScriptedSolve(1.0), ScriptedSolve(1.75, SolveEnding.TIME_LIMIT), ScriptedSolve(0.1)
+    )
+    solution = solved_by(solver, kabum_cannot_mix_card_and_pix())
+
+    assert timeline.time_limits == pytest.approx([4.5, 1.75, 1.75])
+    assert solution.allocations == TWO_UNITS_TWO_DAYS_LATE
+    assert solution.proven_optimal is False
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        *(
+            (ScriptedSolve(0.5), ScriptedSolve(0.25), ScriptedSolve(3.75, ending))
+            for ending in (SolveEnding.TIME_LIMIT_WITHOUT_SOLUTION, SolveEnding.FAILURE)
+        ),
+        (ScriptedSolve(0.5), ScriptedSolve(4.0)),
+    ],
+    ids=["finds nothing in time", "fails", "no time left"],
+)
+def test_the_least_late_plan_stands_without_extras_when_the_real_total_solve_finds_nothing(
+    monkeypatch: pytest.MonkeyPatch, script: tuple[ScriptedSolve, ...]
+) -> None:
+    solver, timeline = solver_following(monkeypatch, *script)
+    problem = late_cooler_and_pasta(DEADLINE)
+    solution = solved_by(solver, problem)
+
+    assert len(timeline.time_limits) == len(script)
+    assert solution.allocations == WITHOUT_PASTA
+    assert solution.proven_optimal is False
+    assert lateness_of(problem, solution) == (3, 1)
+
+
+def test_a_late_plan_also_drops_the_extras_that_save_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    problem = built_with_coupons(
+        [a_line(1, "Cooler", 1, "cooler", cap=0)],
+        [
+            an_offer("kabum-cooler", "cooler", KABUM, card("270.00"), arrives=days_after(3)),
+            an_offer("kabum-pasta", "pasta", KABUM, card("30.00"), arrives=DEADLINE),
+            an_offer("kabum-cabo", "cabo", KABUM, card("30.00"), arrives=DEADLINE),
+        ],
+        shipping_with_thresholds((KABUM, "30.00", "290.00")),
+        [a_coupon("GRATIS200", KABUM, amount_off("200.00"), eligible=("pasta", "cabo"))],
+        useful_extras=(PASTA, useful_extra("Cabo", "cabo")),
+        deadline=DEADLINE,
+    )
+    solver, timeline = solver_following(monkeypatch, *(ScriptedSolve(0.5) for _ in range(4)))
+    solution = solved_by(solver, problem)
+
+    assert timeline.time_limits == pytest.approx([2.25, 1.75, 3.5, 3.0])
+    assert extra_units_in(solution) == 1
+    assert solution.proven_optimal is True
+    assert plan_of(problem, solution).real_total == Money.of("270.00")
+
+
+@pytest.mark.parametrize("on_time_is_possible", [False, True], ids=["impossible deadline", "possible deadline"])
+def test_fifty_lines_and_five_hundred_offers_with_a_deadline_are_solved_within_the_target(
+    on_time_is_possible: bool,
+) -> None:
+    lines, offers, rules = fifty_lines_and_five_hundred_offers()
+    draw = random.Random(2)
+    days_late = {offer.offer_id: draw.randint(-5, 15) for offer in offers}
+    offers_by_line = {line: [offer for offer in offers if line.accepts(offer)] for line in lines}
+    for number, line_offers in enumerate(offers_by_line.values()):
+        if on_time_is_possible or number >= 5:
+            days_late[line_offers[0].offer_id] = 0
+        else:
+            days_late |= {offer.offer_id: draw.randint(1, 15) for offer in line_offers}
+    dated_offers = [replace(offer, expected_arrival=days_after(days_late[offer.offer_id])) for offer in offers]
+    problem = built_with_coupons(lines, dated_offers, rules, [], deadline=DEADLINE)
+    # Stock is unlimited and every offer takes both payment methods, so each line's least lateness is reachable.
+    least_days = {
+        line: max(0, min(days_late[offer.offer_id] for offer in line_offers))
+        for line, line_offers in offers_by_line.items()
+    }
+
+    started_at = time.perf_counter()
+    solution = solved(problem)
+    elapsed_seconds = time.perf_counter() - started_at
+
+    assert len(problem.offers) == 500
+    assert lateness_of(problem, solution) == (
+        max(least_days.values()),
+        sum(line.quantity.units for line, days in least_days.items() if days > 0),
+    )
+    assert plan_of(problem, solution).deadline_met is on_time_is_possible
     assert solution.proven_optimal is True
     assert elapsed_seconds < TIME_LIMIT.total_seconds()

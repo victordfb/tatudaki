@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Literal
 
@@ -472,3 +472,82 @@ def test_too_little_fresh_stock_cannot_meet_the_demand_even_when_stale_offers_ex
     assert result == Err(DemandCannotBeMet())
     [(problem, _)] = fixture.solver.received
     assert problem.offers == (kabum,)
+
+
+DEADLINE = date(2027, 1, 15)
+ON_TIME_KABUM, LATE_PICHAU = (
+    replace(RYZEN_OFFERS[0], expected_arrival=DEADLINE),
+    replace(RYZEN_OFFERS[1], expected_arrival=date(2027, 1, 18)),
+)
+ALL_ON_TIME = tuple(replace(offer, expected_arrival=DEADLINE) for offer in RYZEN_OFFERS)
+
+
+@pytest.mark.parametrize("mode", ["purchase", "quote"])
+@pytest.mark.parametrize(
+    ("offers", "deadline", "deadline_met"),
+    [
+        (ALL_ON_TIME, DEADLINE, True),
+        ((ON_TIME_KABUM, LATE_PICHAU), DEADLINE, False),
+        ((ON_TIME_KABUM, LATE_PICHAU), None, None),
+    ],
+    ids=["met", "missed", "no deadline"],
+)
+def test_the_deadline_reaches_the_list_the_problem_and_the_plan(
+    mode: Literal["purchase", "quote"], offers: tuple[Offer, ...], deadline: date | None, deadline_met: bool | None
+) -> None:
+    fixture = HandlerFixture(offers=offers)
+
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,), mode, deadline=deadline))
+
+    assert isinstance(result, Ok)
+    [shopping_list] = fixture.shopping_lists.added
+    [(problem, _)] = fixture.solver.received
+    buy_plan = fixture.buy_plans.get(BuyPlanId(result.value.buy_plan_id))
+    assert buy_plan is not None
+    assert (shopping_list.deadline, problem.deadline, buy_plan.deadline) == (deadline, deadline, deadline)
+    assert result.value.deadline_met is buy_plan.deadline_met is deadline_met
+
+
+def test_a_command_has_no_deadline_by_default() -> None:
+    assert CreateBuyPlan("Ryzen split", (RYZEN_LINE,)).deadline is None
+
+
+def test_only_undated_offers_reject_a_list_with_a_deadline_by_name_and_nothing_is_saved() -> None:
+    fixture = HandlerFixture()
+    lines = (RYZEN_LINE, ShoppingListLine("Placa-mãe B650", 1, ("b650",)))
+
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", lines, deadline=DEADLINE))
+
+    assert result == Err(NoOffersForLines(("Ryzen 5 7600", "Placa-mãe B650"), undated_only_labels=("Ryzen 5 7600",)))
+    assert isinstance(result, Err)
+    assert result.error.message == (
+        "no offers for: Ryzen 5 7600, Placa-mãe B650 (only offers without an arrival date for: Ryzen 5 7600)"
+    )
+    assert fixture.nothing_persisted()
+    assert fixture.solver.received == []
+
+
+def test_the_rejection_message_names_stale_lines_before_undated_ones() -> None:
+    assert NoOffersForLines(("SSD", "Fan"), ("SSD",), ("Fan",)).message == (
+        "no offers for: SSD, Fan (only stale offers for: SSD) (only offers without an arrival date for: Fan)"
+    )
+
+
+def test_a_demand_met_only_by_undated_offers_cannot_be_met_and_nothing_is_saved() -> None:
+    fixture = HandlerFixture(solver_outcome=Err(NoFeasiblePlan()), offers=(ON_TIME_KABUM, RYZEN_OFFERS[1]))
+
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,), deadline=DEADLINE))
+
+    assert result == Err(DemandCannotBeMet())
+    [(problem, _)] = fixture.solver.received
+    assert problem.offers == (ON_TIME_KABUM,)
+    assert fixture.nothing_persisted()
+
+
+def test_a_late_only_source_without_a_shipping_fee_is_named() -> None:
+    fixture = HandlerFixture(offers=(ON_TIME_KABUM, LATE_PICHAU), shipping_rules=(ShippingRule(KABUM, Money.zero()),))
+
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,), deadline=DEADLINE))
+
+    assert result == Err(MissingShippingFees(("Pichau",)))
+    assert fixture.nothing_persisted()

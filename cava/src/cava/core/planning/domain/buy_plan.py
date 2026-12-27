@@ -2,7 +2,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Literal
 
 from cava.core.planning.domain.cashback import CashbackKind, CashbackRule, EarnedCashback, earned_cashback
@@ -33,6 +33,7 @@ class PlannedItem:
     quantity: Quantity
     unit_price: Money
     refs: tuple[str, ...]
+    expected_arrival: date | None = None  # None: unknown, or saved before it was recorded
 
     @property
     def subtotal(self) -> Money:
@@ -50,6 +51,7 @@ class ExtraItem:
     payment_method: PaymentMethod
     quantity: Quantity
     unit_price: Money
+    expected_arrival: date | None = None  # None: unknown, or saved before it was recorded
 
     @property
     def subtotal(self) -> Money:
@@ -57,6 +59,18 @@ class ExtraItem:
 
 
 type BoughtItem = PlannedItem | ExtraItem
+
+
+@dataclass(frozen=True, slots=True)
+class LateItem:
+    """A bought item that arrives after the plan's deadline (BR-BP-21)."""
+
+    line_number: int | None  # None: a useful extra
+    label: str
+    offer_id: OfferId
+    quantity: Quantity
+    expected_arrival: date
+    days_late: int  # calendar days
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,6 +275,7 @@ class BuyPlan:
     source_orders: tuple[SourceOrder, ...]
     data_as_of: datetime | None = None  # oldest seen_at among the bought offers; None: saved before it was recorded
     uses_stale_data: bool = False  # it buys an offer that was stale when planned (BR-BP-4)
+    deadline: date | None = None  # the shopping list's when planned; None: no deadline
 
     def __post_init__(self) -> None:
         if self.created_at.tzinfo is None or self.created_at.utcoffset() is None:
@@ -270,6 +285,45 @@ class BuyPlan:
                 raise ValueError("a buy plan that uses stale data needs its data as-of")
         elif self.data_as_of.tzinfo is None or self.data_as_of.utcoffset() is None:
             raise ValueError(f"the buy plan data is as of a naive datetime {self.data_as_of.isoformat()}")
+        if self.deadline is not None:
+            for item in self._bought_items:
+                if item.expected_arrival is None:
+                    raise ValueError(
+                        f"a buy plan with a deadline buys offer {item.offer_id.value}, which has no expected arrival"
+                    )
+
+    @property
+    def late_items(self) -> tuple[LateItem, ...]:
+        """One entry per bought item, the latest first, then by line and offer; useful extras come last."""
+        if self.deadline is None:
+            return ()
+        late_items = [
+            LateItem(
+                line_number=item.line_number,
+                label=item.line_label if isinstance(item, PlannedItem) else item.label,
+                offer_id=item.offer_id,
+                quantity=item.quantity,
+                expected_arrival=item.expected_arrival,
+                days_late=(item.expected_arrival - self.deadline).days,
+            )
+            for item in self._bought_items
+            if item.expected_arrival is not None and item.expected_arrival > self.deadline
+        ]
+        return tuple(
+            sorted(
+                late_items,
+                key=lambda late: (-late.days_late, late.line_number is None, late.line_number or 0, late.offer_id),
+            )
+        )
+
+    @property
+    def deadline_met(self) -> bool | None:
+        """None without a deadline."""
+        return None if self.deadline is None else not self.late_items
+
+    @property
+    def _bought_items(self) -> tuple[BoughtItem, ...]:
+        return tuple(item for order in self.source_orders for item in order.bought_items)
 
     @property
     def pay_now(self) -> Money:
@@ -396,6 +450,7 @@ class BuyPlan:
                 key=lambda seen_at: seen_at.astimezone(UTC),
             ),
             uses_stale_data=not bought_offer_ids.isdisjoint(problem.stale_offer_ids),
+            deadline=problem.deadline,
         )
 
 
@@ -502,6 +557,7 @@ def _needed_items_and_extras(
                         quantity=Quantity(needed_units),
                         unit_price=unit_price,
                         refs=line.refs,
+                        expected_arrival=offer.expected_arrival,
                     )
                 )
         extra_units = allocation.units.units - needed_units
@@ -515,6 +571,7 @@ def _needed_items_and_extras(
                     payment_method=allocation.payment_method,
                     quantity=Quantity(extra_units),
                     unit_price=unit_price,
+                    expected_arrival=offer.expected_arrival,
                 )
             )
     return items, extras

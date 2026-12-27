@@ -31,12 +31,14 @@ scenarios(
     "cashback.feature",
     "extras.feature",
     "condition_and_staleness.feature",
+    "deadline.feature",
 )
 
 type FixtureDocument = dict[str, Any]
 
 CODE = r"(?P<code>[A-Z0-9]+)"
 AMOUNT = r"[\d,.]+"
+DAY = r"\d{2}/\d{2}/\d{4}"
 MOMENT = r"\d{2}/\d{2}/\d{4} \d{2}:\d{2}"
 
 DEFAULT_PORTAL = "Méliuz"
@@ -540,6 +542,35 @@ def offer_seen_at(fixture_document: FixtureDocument, source: str, label: str, pr
     _add_offer(fixture_document, source, _product_of(label), price, seen_at=_moment(moment).isoformat())
 
 
+@given(parsers.re(rf"the deadline is (?P<day>{DAY})"))
+def deadline_is(fixture_document: FixtureDocument, day: str) -> None:
+    fixture_document["shopping_list"]["deadline"] = _day(day).isoformat()
+
+
+@given(
+    parsers.re(
+        rf'(?P<source>\w+) offers "(?P<label>[^"]+)" at R\$ (?P<price>{AMOUNT}) with free shipping, '
+        rf"arriving (?P<day>{DAY})"
+    )
+)
+def offer_arriving_on(fixture_document: FixtureDocument, source: str, label: str, price: str, day: str) -> None:
+    _add_order_group(fixture_document, source, "0.00")
+    _add_offer(fixture_document, source, _product_of(label), price, expected_arrival=_day(day).isoformat())
+
+
+@given(
+    parsers.re(
+        rf'(?P<source>\w+) offers "(?P<label>[^"]+)" at R\$ (?P<price>{AMOUNT}) with free shipping, '
+        rf"stock (?P<stock>\d+), arriving (?P<day>{DAY})"
+    )
+)
+def offer_with_stock_arriving_on(
+    fixture_document: FixtureDocument, source: str, label: str, price: str, stock: str, day: str
+) -> None:
+    offer_arriving_on(fixture_document, source, label, price, day)
+    fixture_document["offers"][-1]["stock"] = int(stock)
+
+
 @when("fixture.json is planned with CreateBuyPlan", target_fixture="planned")
 def plan_the_fixture(fixture_document: FixtureDocument, tmp_path: Path, planning_instant: datetime) -> PlannedFixture:
     return _plan(fixture_document, tmp_path, planning_instant)
@@ -835,6 +866,35 @@ def plan_data_freshness(planned: PlannedFixture, usage: str, moment: str) -> Non
     assert (planned.view.uses_stale_data, planned.view.data_as_of) == (usage == "uses", _moment(moment))
 
 
+@then(parsers.re(r'(?P<units>\d+) units? of "(?P<label>[^"]+)" comes? from (?P<source>\w+)'))
+def units_of_a_line_from_a_source(planned: PlannedFixture, units: str, label: str, source: str) -> None:
+    bought = [
+        item.quantity
+        for order in planned.view.source_orders
+        if order.source == source
+        for item in order.items
+        if item.line_label == label
+    ]
+    assert sum(bought) == int(units)
+
+
+@then(parsers.re(rf"the real total is R\$ (?P<real_total>{AMOUNT})"))
+def plan_real_total(planned: PlannedFixture, real_total: str) -> None:
+    assert planned.view.real_total == _money(real_total)
+
+
+@then("the deadline is met with no late items")
+def deadline_met(planned: PlannedFixture) -> None:
+    assert planned.view.deadline_met is planned.created.deadline_met is True
+    assert planned.view.late_items == ()
+
+
+@then(parsers.re(r'the deadline is missed with late items "(?P<late_items>[^"]+)"'))
+def deadline_missed(planned: PlannedFixture, late_items: str) -> None:
+    assert planned.view.deadline_met is planned.created.deadline_met is False
+    assert ", ".join(f"{late.label}: {late.days_late} days" for late in planned.view.late_items) == late_items
+
+
 @then("the ListPlans query returns it with its total and creation time")
 def list_plans_returns_the_plan(planned: PlannedFixture) -> None:
     # A fresh engine and mediator prove the plan was read back from the database file, not from memory.
@@ -950,6 +1010,7 @@ def _add_offer(
     seller: str | None = None,
     condition: str | None = None,
     seen_at: str = OFFERS_SEEN_AT,
+    expected_arrival: str | None = None,
 ) -> None:
     """unit_prices, keyed by payment method, replaces the default card-only price."""
     offer: FixtureDocument = {
@@ -964,6 +1025,7 @@ def _add_offer(
         "stock": stock,
         "per_customer_limit": per_customer_limit,
         "seen_at": seen_at,
+        "expected_arrival": expected_arrival,
     }
     if condition is not None:
         offer["condition"] = condition
@@ -1042,6 +1104,10 @@ def _money(us_formatted_amount: str) -> Money:
 def _moment(day_first_text: str) -> datetime:
     """The Gherkin writes business-time moments as "20/12/2026 10:00"."""
     return datetime.strptime(day_first_text, "%d/%m/%Y %H:%M").replace(tzinfo=BUSINESS_TIME_ZONE)
+
+
+def _day(day_first_text: str) -> date:
+    return datetime.strptime(day_first_text, "%d/%m/%Y").date()
 
 
 def _fixture_money(us_formatted_amount: str) -> str:

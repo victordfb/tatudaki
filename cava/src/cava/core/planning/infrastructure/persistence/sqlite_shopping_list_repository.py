@@ -5,7 +5,12 @@ from sqlalchemy import Connection, Engine, Row, insert, select
 
 from cava.core.planning.domain.shopping_list import Line, ShoppingList, ShoppingListId, UsefulExtra
 from cava.core.planning.domain.values import PlanningMode, ProductId, Quantity
-from cava.core.planning.infrastructure.persistence.sqlite_values import instant_to_text, text_to_instant
+from cava.core.planning.infrastructure.persistence.sqlite_values import (
+    instant_to_text,
+    optional_date_to_text,
+    text_to_instant,
+    text_to_optional_date,
+)
 from cava.core.planning.infrastructure.persistence.tables import (
     shopping_list_lines,
     shopping_list_useful_extras,
@@ -26,6 +31,7 @@ class SqliteShoppingListRepository:
                     name=shopping_list.name,
                     mode=shopping_list.mode.value,
                     created_at=instant_to_text(shopping_list.created_at),
+                    deadline=optional_date_to_text(shopping_list.deadline),
                 )
             )
             connection.execute(
@@ -70,6 +76,7 @@ class SqliteShoppingListRepository:
                 lines=_load_lines(connection, list_row.id),
                 created_at=text_to_instant(list_row.created_at),
                 useful_extras=_load_useful_extras(connection, list_row.id),
+                deadline=text_to_optional_date(list_row.deadline),
             )
 
 

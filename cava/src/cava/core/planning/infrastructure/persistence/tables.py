@@ -10,6 +10,7 @@ shopping_lists = sa.Table(
     sa.Column("name", sa.Text, nullable=False),
     sa.Column("mode", sa.Text, nullable=False),
     sa.Column("created_at", sa.Text, nullable=False),
+    sa.Column("deadline", sa.Text, nullable=True),
 )
 
 shopping_list_lines = sa.Table(
@@ -47,6 +48,7 @@ buy_plans = sa.Table(
     sa.Column("created_at", sa.Text, nullable=False),
     sa.Column("data_as_of", sa.Text, nullable=True),
     sa.Column("uses_stale_data", sa.Boolean, nullable=False, server_default=sa.text("0")),
+    sa.Column("deadline", sa.Text, nullable=True),
     sa.Index("ix_buy_plans_created_at", "created_at"),
 )
 
@@ -77,6 +79,7 @@ planned_items = sa.Table(
     sa.Column("quantity", sa.Integer, nullable=False),
     sa.Column("unit_price", sa.Text, nullable=False),
     sa.Column("refs", sa.JSON, nullable=False),
+    sa.Column("expected_arrival", sa.Text, nullable=True),
     sa.ForeignKeyConstraint(
         ["buy_plan_id", "order_number"],
         ["source_orders.buy_plan_id", "source_orders.order_number"],
@@ -97,6 +100,7 @@ order_extras = sa.Table(
     sa.Column("payment_method", sa.Text, nullable=False),
     sa.Column("quantity", sa.Integer, nullable=False),
     sa.Column("unit_price", sa.Text, nullable=False),
+    sa.Column("expected_arrival", sa.Text, nullable=True),
     sa.ForeignKeyConstraint(
         ["buy_plan_id", "order_number"],
         ["source_orders.buy_plan_id", "source_orders.order_number"],

@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 
 import pytest
 
@@ -287,3 +287,28 @@ def test_direct_construction_of_invalid_useful_extras_raises() -> None:
     pasta = UsefulExtra("Pasta", (ProductId("pasta"),))
     with pytest.raises(ValueError, match="two useful extras"):
         ShoppingList(ShoppingListId.new(), "Upgrade", PlanningMode.QUOTE, (a_line(),), CREATED_AT, (pasta, pasta))
+
+
+@pytest.mark.parametrize("mode", list(PlanningMode))
+@pytest.mark.parametrize(
+    "deadline", [date(2027, 1, 15), date(2020, 1, 1), None], ids=["future", "already past", "no deadline"]
+)
+def test_a_list_of_either_mode_keeps_its_deadline(mode: PlanningMode, deadline: date | None) -> None:
+    created = ShoppingList.create(ShoppingListId.new(), "Upgrade", mode, [a_draft()], CREATED_AT, deadline=deadline)
+
+    assert isinstance(created, Ok)
+    assert created.value.deadline == deadline
+
+
+def test_a_list_has_no_deadline_by_default() -> None:
+    shopping_list = create("Upgrade", a_draft())
+
+    assert isinstance(shopping_list, ShoppingList)
+    assert shopping_list.deadline is None
+
+
+def test_the_deadline_cannot_be_a_datetime() -> None:
+    with pytest.raises(TypeError, match="calendar date"):
+        ShoppingList.create(
+            ShoppingListId.new(), "Upgrade", PlanningMode.PURCHASE, [a_draft()], CREATED_AT, deadline=CREATED_AT
+        )

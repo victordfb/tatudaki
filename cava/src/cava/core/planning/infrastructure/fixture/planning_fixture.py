@@ -156,7 +156,8 @@ def _failing_sources_from(fixture: _JsonObject, where: str) -> tuple[str, ...]:
 
 
 def _create_buy_plan_from(value: Any, where: str, *, include_stale: bool) -> CreateBuyPlan:
-    shopping_list = _object(value, where, required={"name", "lines"}, optional={"mode", "useful_extras"})
+    shopping_list = _object(value, where, required={"name", "lines"}, optional={"mode", "useful_extras", "deadline"})
+    deadline_text = _optional_str(shopping_list, "deadline", where)
     mode_text = _optional_str(shopping_list, "mode", where) or "purchase"
     if mode_text not in _PLANNING_MODES:
         raise _FixtureProblem(f"unknown mode '{mode_text}' in {where}")
@@ -172,6 +173,7 @@ def _create_buy_plan_from(value: Any, where: str, *, include_stale: bool) -> Cre
             for index, extra in enumerate(_optional_list(shopping_list, "useful_extras", where))
         ),
         include_stale=include_stale,
+        deadline=None if deadline_text is None else date.fromisoformat(deadline_text),
     )
 
 

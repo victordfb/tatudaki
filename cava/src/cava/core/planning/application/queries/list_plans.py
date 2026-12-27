@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Never
 from uuid import UUID
 
@@ -19,6 +19,8 @@ class BuyPlanSummary:
     real_total: Money
     data_as_of: datetime | None  # oldest price the plan buys at; None: unknown, saved before it was recorded
     uses_stale_data: bool
+    deadline: date | None
+    deadline_met: bool | None  # None: the plan has no deadline
 
 
 @dataclass(frozen=True, slots=True)

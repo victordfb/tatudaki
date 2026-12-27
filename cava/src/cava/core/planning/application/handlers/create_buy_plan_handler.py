@@ -61,6 +61,7 @@ class CreateBuyPlanHandler:
             ],
             now,
             useful_extras=[UsefulExtraDraft(extra.label, extra.accepted_products) for extra in request.useful_extras],
+            deadline=request.deadline,
         ):
             case Err(rejected):
                 return Err(InvalidShoppingList(rejected.problems))
@@ -88,9 +89,10 @@ class CreateBuyPlanHandler:
             useful_extras=shopping_list.useful_extras,
             failing_sources=failing_sources,
             include_stale=request.include_stale,
+            deadline=shopping_list.deadline,
         ):
-            case Err(LinesWithoutOffers(line_labels, stale_only_labels)):
-                return Err(NoOffersForLines(line_labels, stale_only_labels))
+            case Err(LinesWithoutOffers(line_labels, stale_only_labels, undated_only_labels)):
+                return Err(NoOffersForLines(line_labels, stale_only_labels, undated_only_labels))
             case Err(MissingShippingRules(groups_without_rules)):
                 return Err(MissingShippingFees(tuple(group.display_name for group in groups_without_rules)))
             case Ok(problem):
@@ -115,5 +117,6 @@ class CreateBuyPlanHandler:
                 buy_plan.pay_now,
                 buy_plan.cashback,
                 buy_plan.real_total,
+                buy_plan.deadline_met,
             )
         )

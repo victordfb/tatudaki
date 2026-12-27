@@ -1,7 +1,7 @@
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 
 from cava.core.planning.domain.offer import Offer
 from cava.core.planning.domain.values import PlanningMode, ProductId, Quantity
@@ -103,8 +103,11 @@ class ShoppingList:
     lines: tuple[Line, ...]
     created_at: datetime
     useful_extras: tuple[UsefulExtra, ...] = ()
+    deadline: date | None = None  # the last day the parts may reach the workshop; None: whenever (BR-BP-20)
 
     def __post_init__(self) -> None:
+        if isinstance(self.deadline, datetime):  # a datetime is also a date
+            raise TypeError(f"the shopping list deadline is a calendar date, got a datetime {self.deadline}")
         if not self.name.strip():
             raise ValueError("the shopping list name is blank")
         if not self.lines:
@@ -126,6 +129,7 @@ class ShoppingList:
         lines: Sequence[LineDraft],
         created_at: datetime,
         useful_extras: Sequence[UsefulExtraDraft] = (),
+        deadline: date | None = None,
     ) -> Result[ShoppingList, ShoppingListRejected]:
         problems: list[str] = []
         if not name.strip():
@@ -148,6 +152,7 @@ class ShoppingList:
                     UsefulExtra(extra.label, tuple(ProductId(product) for product in extra.accepted_products))
                     for extra in useful_extras
                 ),
+                deadline=deadline,
             )
         )
 

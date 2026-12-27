@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -84,6 +84,8 @@ def test_lists_summaries_newest_first() -> None:
                 real_total=Money.of("2108.00"),
                 data_as_of=MORNING,
                 uses_stale_data=False,
+                deadline=None,
+                deadline_met=None,
             ),
             BuyPlanSummary(
                 buy_plan_id=older.buy_plan_id.value,
@@ -96,6 +98,8 @@ def test_lists_summaries_newest_first() -> None:
                 real_total=Money.of("1059.00"),
                 data_as_of=MORNING,
                 uses_stale_data=False,
+                deadline=None,
+                deadline_met=None,
             ),
         )
     )
@@ -150,4 +154,27 @@ def test_a_summary_shows_the_stale_flag_and_the_as_of_even_when_unknown() -> Non
         plan.buy_plan_id.value: (MORNING, False),
         flagged.buy_plan_id.value: (yesterday, True),
         before_the_migration.buy_plan_id.value: (None, False),
+    }
+
+
+def test_a_summary_shows_the_deadline_and_whether_it_is_met() -> None:
+    shopping_lists = InMemoryShoppingListRepository()
+    buy_plans = InMemoryBuyPlanRepository()
+    plan = a_saved_plan(shopping_lists, buy_plans, "Ryzen", 1, MORNING)
+    [order] = plan.source_orders
+    [item] = order.items
+    arrival = date(2027, 1, 18)
+    dated = replace(plan, source_orders=(replace(order, items=(replace(item, expected_arrival=arrival),)),))
+    met = replace(dated, buy_plan_id=BuyPlanId.new(), deadline=arrival)
+    missed = replace(dated, buy_plan_id=BuyPlanId.new(), deadline=date(2027, 1, 15))
+    buy_plans.add(met)
+    buy_plans.add(missed)
+
+    result = ListPlansHandler(buy_plans, shopping_lists).handle(ListPlans())
+
+    assert isinstance(result, Ok)
+    assert {summary.buy_plan_id: (summary.deadline, summary.deadline_met) for summary in result.value} == {
+        plan.buy_plan_id.value: (None, None),
+        met.buy_plan_id.value: (arrival, True),
+        missed.buy_plan_id.value: (date(2027, 1, 15), False),
     }
