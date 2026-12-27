@@ -1,0 +1,27 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permissions": [
+    { "action": "edit", "resource": "*", "effect": "allow" },
+    { "action": "webfetch", "resource": "*", "effect": "ask" },
+    { "action": "shell", "resource": "*", "effect": "ask" },
+    { "action": "shell", "resource": "ls *", "effect": "allow" },
+    { "action": "shell", "resource": "cat *", "effect": "allow" },
+    { "action": "shell", "resource": "head *", "effect": "allow" },
+    { "action": "shell", "resource": "tail *", "effect": "allow" },
+    { "action": "shell", "resource": "grep *", "effect": "allow" },
+    { "action": "shell", "resource": "rg *", "effect": "allow" },
+    { "action": "shell", "resource": "find *", "effect": "allow" },
+    { "action": "shell", "resource": "git *", "effect": "allow" },
+    { "action": "shell", "resource": "gh *", "effect": "allow" },
+    { "action": "shell", "resource": "GH_PAGER=cat gh *", "effect": "allow" },
+    { "action": "shell", "resource": "uv run pytest*", "effect": "allow" },
+    { "action": "shell", "resource": "uv run ruff*", "effect": "allow" },
+    { "action": "shell", "resource": "uv run mypy*", "effect": "allow" },
+    { "action": "shell", "resource": "uv run lint-imports*", "effect": "allow" },
+    { "action": "shell", "resource": "./gradlew build*", "effect": "allow" },
+    { "action": "shell", "resource": "./gradlew test*", "effect": "allow" },
+    { "action": "shell", "resource": "buf lint*", "effect": "allow" },
+    { "action": "shell", "resource": "buf breaking*", "effect": "allow" },
+    { "action": "shell", "resource": "buf generate*", "effect": "allow" }
+  ]
+}
