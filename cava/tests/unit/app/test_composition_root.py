@@ -7,6 +7,12 @@ import pytest
 
 from cava.app.composition_root import build_mediator
 from cava.app.database import create_database_engine, upgrade_database
+from cava.core.collection.application.commands.collect_offers import (
+    CollectOffers,
+    InvalidCollectionRequest,
+    OffersCollected,
+)
+from cava.core.collection.infrastructure.in_memory import InMemorySourceConnectors
 from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan, InvalidShoppingList
 from cava.core.planning.application.queries.get_plan import GetPlan, PlanNotFound
 from cava.core.planning.application.queries.list_plans import ListPlans
@@ -35,6 +41,7 @@ def mediator(tmp_path: Path) -> Mediator:
         offer_catalog=InMemoryOfferCatalog((), ()),
         coupon_catalog=InMemoryCouponCatalog(),
         cashback_catalog=InMemoryCashbackCatalog(),
+        source_connectors=InMemorySourceConnectors({}),
     )
 
 
@@ -56,3 +63,8 @@ def test_create_buy_plan_is_registered(mediator: Mediator) -> None:
     assert mediator.send(CreateBuyPlan(" ", ())) == Err(
         InvalidShoppingList(("the shopping list name is blank", "the shopping list has no lines"))
     )
+
+
+def test_collect_offers_is_registered(mediator: Mediator) -> None:
+    assert mediator.send(CollectOffers()) == Ok(OffersCollected(()))
+    assert mediator.send(CollectOffers(sources=("kabum",))) == Err(InvalidCollectionRequest(("unknown source kabum",)))

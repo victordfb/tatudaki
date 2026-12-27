@@ -46,5 +46,8 @@ jobs:
       - name: Check architecture contracts
         run: uv run lint-imports
 
+      - name: Install Chromium
+        run: uv run playwright install chromium
+
       - name: Test
         run: uv run pytest

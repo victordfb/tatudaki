@@ -11,6 +11,7 @@ from pytest_bdd import given, parsers, scenarios, then, when
 
 from cava.app.composition_root import build_mediator
 from cava.app.database import create_database_engine, upgrade_database
+from cava.core.collection.infrastructure.in_memory import InMemorySourceConnectors
 from cava.core.planning.application.commands.create_buy_plan import BuyPlanCreated
 from cava.core.planning.application.queries.get_plan import AppliedCouponView, BuyPlanView, ExtraItemView, GetPlan
 from cava.core.planning.application.queries.list_plans import ListPlans
@@ -1002,6 +1003,7 @@ def list_plans_returns_the_plan(planned: PlannedFixture) -> None:
             offer_catalog=InMemoryOfferCatalog((), ()),
             coupon_catalog=InMemoryCouponCatalog(),
             cashback_catalog=InMemoryCashbackCatalog(),
+            source_connectors=InMemorySourceConnectors({}),
         )
         summaries = _value_of(mediator.send(ListPlans()))
     finally:
@@ -1028,6 +1030,7 @@ def _plan(fixture_document: FixtureDocument, tmp_path: Path, planning_instant: d
             offer_catalog=fixture.offer_catalog,
             coupon_catalog=fixture.coupon_catalog,
             cashback_catalog=fixture.cashback_catalog,
+            source_connectors=InMemorySourceConnectors({}),
         )
         created = _value_of(mediator.send(fixture.create_buy_plan))
         view = _value_of(mediator.send(GetPlan(created.buy_plan_id)))

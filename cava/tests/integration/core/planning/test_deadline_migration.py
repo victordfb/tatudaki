@@ -22,9 +22,9 @@ from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, Sho
 from cava.core.planning.domain.values import OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
 from cava.core.planning.infrastructure.persistence.sqlite_buy_plan_repository import SqliteBuyPlanRepository
 from cava.core.planning.infrastructure.persistence.sqlite_shopping_list_repository import SqliteShoppingListRepository
-from cava.core.planning.infrastructure.persistence.sqlite_values import instant_to_text
 from cava.core.shared_kernel.money import Money
 from cava.core.shared_kernel.result import Ok
+from cava.core.shared_kernel.stored_values import instant_to_text
 
 BEFORE_DEADLINE, WITH_DEADLINE = "planning_0006", "planning_0007"
 NOW = datetime(2026, 12, 20, 17, 0, tzinfo=UTC)

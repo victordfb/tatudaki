@@ -1,0 +1,28 @@
+from typing import Protocol
+
+from cava.core.collection.domain.listing import Listing, ListingId
+from cava.core.collection.domain.listing_details import ListingKey
+from cava.core.collection.domain.price_snapshot import PriceSnapshot
+from cava.core.collection.domain.source import SourceId
+
+
+class ListingRepository(Protocol):
+    """Snapshots are append-only (BR-COL-2), so nothing here updates or deletes one."""
+
+    def find(self, key: ListingKey) -> Listing | None: ...
+
+    def open_listings_of(self, source_id: SourceId) -> tuple[Listing, ...]:
+        """Oldest listing first."""
+        ...
+
+    def record(self, listing: Listing, snapshot: PriceSnapshot) -> None:
+        """Stores the listing, its seller's latest public data and the snapshot, all or nothing."""
+        ...
+
+    def save(self, listing: Listing) -> None:
+        """Stores the listing alone; a seller already known keeps its data, which only `record` refreshes."""
+        ...
+
+    def snapshots_of(self, listing_id: ListingId) -> tuple[PriceSnapshot, ...]:
+        """Oldest first."""
+        ...

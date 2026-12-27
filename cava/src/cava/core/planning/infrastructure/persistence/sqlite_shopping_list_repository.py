@@ -5,16 +5,16 @@ from sqlalchemy import Connection, Engine, Row, insert, select
 
 from cava.core.planning.domain.shopping_list import Line, ShoppingList, ShoppingListId, UsefulExtra
 from cava.core.planning.domain.values import PlanningMode, ProductId, Quantity
-from cava.core.planning.infrastructure.persistence.sqlite_values import (
-    instant_to_text,
-    optional_date_to_text,
-    text_to_instant,
-    text_to_optional_date,
-)
 from cava.core.planning.infrastructure.persistence.tables import (
     shopping_list_lines,
     shopping_list_useful_extras,
     shopping_lists,
+)
+from cava.core.shared_kernel.stored_values import (
+    instant_to_text,
+    optional_date_to_text,
+    text_to_instant,
+    text_to_optional_date,
 )
 
 

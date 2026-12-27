@@ -1,6 +1,13 @@
 from sqlalchemy import Engine
 
 from cava.app.mediation import MediatrMediator
+from cava.core.collection.application.commands.collect_offers import CollectOffers
+from cava.core.collection.application.handlers.collect_offers_handler import CollectOffersHandler
+from cava.core.collection.application.ports.source_connectors import SourceConnectors
+from cava.core.collection.infrastructure.persistence.sqlite_collection_run_repository import (
+    SqliteCollectionRunRepository,
+)
+from cava.core.collection.infrastructure.persistence.sqlite_listing_repository import SqliteListingRepository
 from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan
 from cava.core.planning.application.handlers.create_buy_plan_handler import CreateBuyPlanHandler
 from cava.core.planning.application.handlers.get_plan_handler import GetPlanHandler
@@ -26,10 +33,12 @@ def build_mediator(
     offer_catalog: OfferCatalog,
     coupon_catalog: CouponCatalog,
     cashback_catalog: CashbackCatalog,
+    source_connectors: SourceConnectors,
 ) -> Mediator:
     mediator = MediatrMediator()
     # Each bounded context registers its handlers here as it arrives.
     _register_buy_planning(mediator, engine, clock, offer_catalog, coupon_catalog, cashback_catalog)
+    _register_offer_collection(mediator, engine, clock, source_connectors)
     return mediator
 
 
@@ -51,3 +60,14 @@ def _register_buy_planning(
     )
     mediator.register(ListPlans, ListPlansHandler(buy_plans, shopping_lists))
     mediator.register(GetPlan, GetPlanHandler(buy_plans, shopping_lists))
+
+
+def _register_offer_collection(
+    mediator: MediatrMediator, engine: Engine, clock: Clock, source_connectors: SourceConnectors
+) -> None:
+    mediator.register(
+        CollectOffers,
+        CollectOffersHandler(
+            source_connectors, SqliteListingRepository(engine), SqliteCollectionRunRepository(engine), clock
+        ),
+    )

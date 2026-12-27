@@ -1,0 +1,159 @@
+import dataclasses
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+
+from cava.core.collection.application.ports.source_connector import SourceConnector
+from cava.core.collection.domain.collection_run import CollectionRun, CollectionRunId
+from cava.core.collection.domain.connector_failure import ConnectorFailure
+from cava.core.collection.domain.connector_health import ConnectorHealth
+from cava.core.collection.domain.listing import Listing, ListingId
+from cava.core.collection.domain.listing_details import ListingKey, Seller
+from cava.core.collection.domain.observation import ListingGone, ObservedListing
+from cava.core.collection.domain.price_snapshot import PriceSnapshot
+from cava.core.collection.domain.product_query import ProductQuery
+from cava.core.collection.domain.shipping import BasketItem, Cep, ShippingQuote
+from cava.core.collection.domain.source import Source, SourceId
+from cava.core.shared_kernel.result import Ok, Result
+
+
+class InMemoryCollectionRunRepository:
+    def __init__(self) -> None:
+        self._runs: dict[CollectionRunId, CollectionRun] = {}
+
+    def add(self, run: CollectionRun) -> None:
+        if run.run_id in self._runs:
+            raise ValueError(f"run {run.run_id.value} was already added")
+        self._runs[run.run_id] = run
+
+    def save(self, run: CollectionRun) -> None:
+        if run.run_id not in self._runs:
+            raise ValueError(f"run {run.run_id.value} was never added")
+        self._runs[run.run_id] = run
+
+    def get(self, run_id: CollectionRunId) -> CollectionRun | None:
+        return self._runs.get(run_id)
+
+
+class InMemoryListingRepository:
+    def __init__(self) -> None:
+        self._listings: dict[ListingKey, Listing] = {}
+        self._sellers: dict[tuple[SourceId, str], Seller] = {}
+        self._snapshots: dict[tuple[ListingId, CollectionRunId], PriceSnapshot] = {}
+
+    def find(self, key: ListingKey) -> Listing | None:
+        listing = self._listings.get(key)
+        return None if listing is None else self._with_latest_seller(listing)
+
+    def open_listings_of(self, source_id: SourceId) -> tuple[Listing, ...]:
+        open_listings = [
+            self._with_latest_seller(listing)
+            for listing in self._listings.values()
+            if listing.source_id == source_id and listing.is_open
+        ]
+        return tuple(sorted(open_listings, key=lambda listing: listing.listing_id.value))
+
+    def record(self, listing: Listing, snapshot: PriceSnapshot) -> None:
+        snapshot_key = (snapshot.listing_id, snapshot.run_id)
+        if snapshot.listing_id != listing.listing_id:
+            raise ValueError(f"the snapshot belongs to listing {snapshot.listing_id.value}")
+        if snapshot_key in self._snapshots:
+            raise ValueError(f"listing {listing.listing_id.value} already has a snapshot of this run")
+        self._sellers[(listing.source_id, listing.seller.external_id)] = listing.seller
+        self._listings[listing.key] = listing
+        self._snapshots[snapshot_key] = snapshot
+
+    def save(self, listing: Listing) -> None:
+        self._sellers.setdefault((listing.source_id, listing.seller.external_id), listing.seller)
+        self._listings[listing.key] = listing
+
+    def snapshots_of(self, listing_id: ListingId) -> tuple[PriceSnapshot, ...]:
+        snapshots = [snapshot for snapshot in self._snapshots.values() if snapshot.listing_id == listing_id]
+        return tuple(sorted(snapshots, key=lambda snapshot: (snapshot.seen_at, snapshot.run_id.value)))
+
+    def _with_latest_seller(self, listing: Listing) -> Listing:
+        seller = self._sellers[(listing.source_id, listing.seller.external_id)]
+        return dataclasses.replace(listing, seller=seller)
+
+
+type SearchAnswer = Result[tuple[ObservedListing, ...], ConnectorFailure] | Exception
+type RefreshAnswer = Result[ObservedListing | ListingGone, ConnectorFailure] | Exception
+
+
+class FakeSourceConnector:
+    """A connector with scripted answers; an exception as an answer is raised. It records its calls in order.
+
+    A search without a script finds nothing; a refresh without one raises, because the script forgot a listing.
+    """
+
+    def __init__(
+        self,
+        searches: Mapping[str, SearchAnswer] | None = None,
+        refreshes: Mapping[ListingKey, RefreshAnswer] | None = None,
+        health: ConnectorHealth = ConnectorHealth.HEALTHY,
+    ) -> None:
+        self._searches = dict(searches or {})
+        self._refreshes = dict(refreshes or {})
+        self._health = health
+        self.calls: list[ProductQuery | ListingKey] = []
+
+    def answer_search(self, text: str, answer: SearchAnswer) -> None:
+        self._searches[text] = answer
+
+    def answer_refresh(self, key: ListingKey, answer: RefreshAnswer) -> None:
+        self._refreshes[key] = answer
+
+    def search(self, query: ProductQuery) -> Result[tuple[ObservedListing, ...], ConnectorFailure]:
+        self.calls.append(query)
+        answer = self._searches.get(query.text, Ok(()))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def refresh(self, listing: Listing) -> Result[ObservedListing | ListingGone, ConnectorFailure]:
+        self.calls.append(listing.key)
+        answer = self._refreshes.get(listing.key)
+        if answer is None:
+            raise LookupError(f"no scripted answer for listing {listing.external_id}")
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def shipping_quote(
+        self, basket: tuple[BasketItem, ...], cep: Cep
+    ) -> Result[ShippingQuote | None, ConnectorFailure]:
+        return Ok(None)
+
+    def health(self) -> ConnectorHealth:
+        return self._health
+
+
+class InMemorySourceConnectors:
+    """Hands out ready connectors and records which sources were opened and closed."""
+
+    def __init__(
+        self,
+        connectors: Mapping[Source, SourceConnector],
+        open_errors: Mapping[SourceId, Exception] | None = None,
+        close_errors: Mapping[SourceId, Exception] | None = None,
+    ) -> None:
+        self._sources = tuple(connectors)
+        self._connector_by_id = {source.source_id: connector for source, connector in connectors.items()}
+        self._open_errors = dict(open_errors or {})
+        self._close_errors = dict(close_errors or {})
+        self.opened: list[SourceId] = []
+        self.closed: list[SourceId] = []
+
+    def sources(self) -> tuple[Source, ...]:
+        return self._sources
+
+    @contextmanager
+    def open(self, source_id: SourceId) -> Iterator[SourceConnector]:
+        if source_id in self._open_errors:
+            raise self._open_errors[source_id]
+        self.opened.append(source_id)
+        try:
+            yield self._connector_by_id[source_id]
+        finally:
+            self.closed.append(source_id)
+            if source_id in self._close_errors:
+                raise self._close_errors[source_id]
