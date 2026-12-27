@@ -14,6 +14,7 @@ from cava.core.shared_kernel.result import Err, Ok, Result
 _KABUM_PAGES = Path(__file__).parent / "fixtures" / "kabum"
 _PICHAU_PAGES = Path(__file__).parent / "fixtures" / "pichau"
 _TERABYTE_PAGES = Path(__file__).parent / "fixtures" / "terabyte"
+_MERCADO_LIVRE_PAGES = Path(__file__).parent / "fixtures" / "mercado_livre"
 
 
 @pytest.fixture(autouse=True)
@@ -51,6 +52,10 @@ def pichau_page(name: str) -> str:
 
 def terabyte_page(name: str) -> str:
     return (_TERABYTE_PAGES / f"{name}.html").read_text(encoding="utf-8")
+
+
+def mercado_livre_page(name: str) -> str:
+    return (_MERCADO_LIVRE_PAGES / f"{name}.html").read_text(encoding="utf-8")
 
 
 def changed(html: str, old: str, new: str) -> str:

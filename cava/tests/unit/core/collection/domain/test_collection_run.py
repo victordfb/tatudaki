@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -59,6 +60,49 @@ def test_the_reads_decide_how_a_run_finishes(reads: str, status: RunStatus) -> N
     assert finished.failed_reads == reads.count("f")
     assert finished.finished_at == END
     assert finished.failure == (TIMEOUT if status is RunStatus.FAILED else None)
+
+
+def run_with_pages(reads: str) -> CollectionRun:
+    """One character per read: s for succeeded, - for a failure with no page, any other for the page that failed."""
+    run = CollectionRun.start(SOURCE, START)
+    for read in reads:
+        page = None if read == "-" else read
+        run = run.read_succeeded() if read == "s" else run.read_failed(replace(UNREADABLE, page=page))
+    return run
+
+
+@pytest.mark.parametrize(
+    ("reads", "must_stop"),
+    [
+        ("aaa", False),
+        ("aaaaaaa", False),
+        ("aab", False),
+        ("aabbcc", True),
+        ("abc", True),
+        ("asbc", False),
+        ("aasaab", False),  # after a success, the page counts again, once
+        ("absbcd", True),
+        ("---", True),
+        ("aa--", True),
+        ("a-a", True),  # a failure with no page always counts
+    ],
+)
+def test_the_same_page_failing_again_is_not_a_new_sign(reads: str, must_stop: bool) -> None:
+    run = run_with_pages(reads)
+
+    assert run.must_stop is must_stop
+    assert run.failed_reads == len(reads.replace("s", ""))
+
+
+def test_a_run_whose_only_page_failed_fails() -> None:
+    finished = run_with_pages("aaaa").finish(END)
+
+    assert (finished.status, finished.failed_reads) == (RunStatus.FAILED, 4)
+
+
+def test_the_page_of_a_failure_is_not_compared() -> None:
+    assert replace(TIMEOUT, page="a") == TIMEOUT
+    assert TIMEOUT.page is None
 
 
 def test_a_failed_run_names_its_last_failed_read() -> None:

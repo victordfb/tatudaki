@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 
 MAX_DETAIL_LENGTH = 500
@@ -18,6 +18,8 @@ class ConnectorFailure:
 
     kind: FailureKind
     detail: str
+    # The address that failed, when several reads can depend on it. Neither stored nor compared.
+    page: str | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         single_line = " ".join(self.detail.split())
