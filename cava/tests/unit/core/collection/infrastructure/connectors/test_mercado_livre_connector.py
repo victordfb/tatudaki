@@ -7,7 +7,6 @@ from typing import Any
 import pytest
 
 from cava.core.collection.domain.connector_failure import ConnectorFailure, FailureKind
-from cava.core.collection.domain.connector_health import ConnectorHealth
 from cava.core.collection.domain.listing import Listing
 from cava.core.collection.domain.listing_details import Condition, ListingIdentifiers, Seller
 from cava.core.collection.domain.observation import ListingGone, ObservedListing
@@ -585,6 +584,41 @@ def test_half_an_emoji_in_the_visible_text_is_not_kept() -> None:
         assert_no_damage_escapes(ITEM_URL, showing(ITEM_USED.replace("<tr><th>Modelo", "<tr><th>Outro"), text))
 
 
+HUMAN_CHECK = ConnectorFailure(FailureKind.HUMAN_CHECK, "asked for a human check")
+
+
+@pytest.mark.parametrize("checked_url", [product_url(2), f"{product_url(2)}/s"], ids=["product", "sellers"])
+def test_a_human_check_at_the_second_result_ends_the_search_at_once(pages: SavedPages, checked_url: str) -> None:
+    has_products(pages, 1, 2, 3)
+    pages.fail(checked_url, HUMAN_CHECK)
+
+    result = MercadoLivreConnector(pages).search(QUERY)
+
+    assert result == Err(HUMAN_CHECK)
+    assert pages.reads[:3] == [SEARCH_URL, product_url(1), f"{product_url(1)}/s"]
+    assert pages.reads[-1] == checked_url
+    assert product_url(3) not in pages.reads
+
+
+def test_a_human_check_on_a_later_sellers_page_reads_no_further_one(pages: SavedPages) -> None:
+    pages.serve(SELLERS_URL, sellers_page(offer(1), offer(2), total=9))
+    second = f"{SELLERS_URL}?page=2"
+    pages.fail(second, HUMAN_CHECK)
+    connector = MercadoLivreConnector(pages)
+
+    assert connector.search(QUERY) == Err(HUMAN_CHECK)
+    assert pages.reads == [SEARCH_URL, PRODUCT_URL, SELLERS_URL, second]
+
+
+@pytest.mark.parametrize("known", [listing(4000000001), ITEM_LISTING], ids=["catalog", "item"])
+def test_a_human_check_in_a_refresh_is_passed_on(pages: SavedPages, known: Listing) -> None:
+    for url in (SELLERS_URL, ITEM_URL):
+        pages.fail(url, HUMAN_CHECK)
+
+    assert MercadoLivreConnector(pages).refresh(known) == Err(HUMAN_CHECK)
+    assert len(pages.reads) == 1
+
+
 # Port methods that read nothing
 
 
@@ -596,20 +630,3 @@ def test_shipping_quotes_are_refused_without_reading_a_page(pages: SavedPages) -
     assert isinstance(result, Err)
     assert result.error.detail == "Mercado Livre shipping quotes are not available yet"
     assert pages.reads == []
-    assert connector.health() is ConnectorHealth.HEALTHY
-
-
-def test_health_follows_the_last_answer(pages: SavedPages) -> None:
-    pages.fail(ITEM_URL, TIMEOUT)
-    connector = MercadoLivreConnector(pages)
-    assert connector.health() is ConnectorHealth.HEALTHY
-
-    connector.refresh(ITEM_LISTING)
-    assert connector.health() is ConnectorHealth.FAILING
-
-    connector.refresh(listing(4000000001))
-    assert connector.health() is ConnectorHealth.HEALTHY
-
-    connector.refresh(ITEM_LISTING)
-    connector.search(QUERY)
-    assert connector.health() is ConnectorHealth.HEALTHY

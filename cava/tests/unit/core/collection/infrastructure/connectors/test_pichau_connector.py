@@ -3,7 +3,6 @@ import logging
 import pytest
 
 from cava.core.collection.domain.connector_failure import ConnectorFailure, FailureKind
-from cava.core.collection.domain.connector_health import ConnectorHealth
 from cava.core.collection.domain.listing import Listing
 from cava.core.collection.domain.listing_details import Condition, Seller
 from cava.core.collection.domain.observation import ListingGone, ObservedListing
@@ -155,15 +154,3 @@ def test_shipping_quotes_are_refused_without_reading_a_page(connector: PichauCon
     assert isinstance(result, Err)
     assert result.error.detail == "Pichau shipping quotes are not available yet"
     assert pages.reads == []
-    assert connector.health() is ConnectorHealth.HEALTHY
-
-
-def test_health_follows_the_last_answer(connector: PichauConnector, pages: SavedPages) -> None:
-    assert connector.health() is ConnectorHealth.HEALTHY
-
-    pages.fail(RYZEN_URL, TIMEOUT)
-    connector.refresh(LISTING)
-    assert connector.health() is ConnectorHealth.FAILING
-
-    connector.search(QUERY)  # the other products are still read
-    assert connector.health() is ConnectorHealth.HEALTHY

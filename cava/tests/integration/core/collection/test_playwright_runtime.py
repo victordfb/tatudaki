@@ -15,11 +15,10 @@ import pytest
 from playwright.sync_api import BrowserContext, BrowserType, sync_playwright
 from playwright.sync_api import Error as PlaywrightError
 
-from cava.app.composition_root import build_mediator
+from cava.app.composition_root import build_mediator, build_source_connectors
 from cava.app.database import create_database_engine, upgrade_database
 from cava.core.collection.application.commands.collect_offers import CollectOffers, SourceRunOutcome
 from cava.core.collection.domain.connector_failure import ConnectorFailure, FailureKind
-from cava.core.collection.domain.connector_health import ConnectorHealth
 from cava.core.collection.domain.listing import Listing
 from cava.core.collection.domain.listing_details import Condition, ListingKey, Seller
 from cava.core.collection.domain.observation import ListingGone, ObservedListing
@@ -30,6 +29,7 @@ from cava.core.collection.infrastructure.browser.browser_settings import Browser
 from cava.core.collection.infrastructure.browser.page_reader import LoadedPage, PageReader
 from cava.core.collection.infrastructure.browser.playwright_page_loader import PlaywrightPageLoader, open_page_loader
 from cava.core.collection.infrastructure.browser.playwright_source_connectors import PlaywrightSourceConnectors
+from cava.core.collection.infrastructure.connectors.mercado_livre.mercado_livre_connector import MERCADO_LIVRE
 from cava.core.collection.infrastructure.in_memory import FakeSourceConnector
 from cava.core.collection.infrastructure.persistence.sqlite_listing_repository import SqliteListingRepository
 from cava.core.planning.infrastructure.in_memory import (
@@ -40,6 +40,7 @@ from cava.core.planning.infrastructure.in_memory import (
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE, FakeClock
 from cava.core.shared_kernel.money import Money
 from cava.core.shared_kernel.result import Err, Ok, Result
+from tests.conftest import mercado_livre_page
 
 KABUM, PICHAU = Source(SourceId("kabum"), "Kabum"), Source(SourceId("pichau"), "Pichau")
 NOW = datetime(2026, 12, 27, 8, 0, tzinfo=BUSINESS_TIME_ZONE)
@@ -407,9 +408,6 @@ class ShopConnector:
     ) -> Result[ShippingQuote | None, ConnectorFailure]:
         return Ok(None)
 
-    def health(self) -> ConnectorHealth:
-        return ConnectorHealth.HEALTHY
-
     def _listings_on(self, page: LoadedPage) -> tuple[ObservedListing, ...]:
         source_id = self._source.source_id
         return tuple(
@@ -548,3 +546,31 @@ def test_two_sources_cannot_share_an_id(settings: BrowserSettings) -> None:
         PlaywrightSourceConnectors(
             settings, FakeClock(NOW), {KABUM: lambda _: FakeSourceConnector(), same_id: lambda _: FakeSourceConnector()}
         )
+
+
+def test_a_redirect_to_a_human_check_is_recognized_and_loaded_once(site: Site, settings: BrowserSettings) -> None:
+    sellers_path, check_path = "/p/MLB21621/s", "/gz/account-verification"
+    site.answers["/robots.txt"] = Answer("User-agent: *\nDisallow: /gz/\n")
+    site.answers[sellers_path] = Answer("", 302, {"Location": f"{check_path}?go=back"})
+    site.answers[f"{check_path}?go=back"] = Answer(mercado_livre_page("verification"), 403)
+    listing = Listing.first_seen(
+        ObservedListing(
+            source_id=MERCADO_LIVRE.source_id,
+            external_id="MLB4000000002",
+            seller=Seller("1002", "XYZ"),
+            url=f"{site.url}/p/MLB21621?pdp_filters=item_id:MLB4000000002",
+            title="Ryzen 5 7600",
+            condition=Condition.NEW,
+            card_price=Money.of("1035.00"),
+            pix_price=None,
+            stock=None,
+            seen_at=NOW,
+        )
+    )
+
+    with build_source_connectors(settings, FakeClock(NOW)).open(MERCADO_LIVRE.source_id) as connector:
+        result = connector.refresh(listing)
+
+    detail = f"{site.url}{sellers_path} asked for a human check"
+    assert result == Err(ConnectorFailure(FailureKind.HUMAN_CHECK, detail))
+    assert site.paths() == ["/robots.txt", sellers_path, f"{check_path}?go=back"]

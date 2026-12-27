@@ -100,3 +100,28 @@ def test_very_deep_nesting_does_not_raise() -> None:
     depth = 5_000
 
     assert blocks("<div>" * depth + "deep" + "</div>" * depth) == ("deep",)
+
+
+def test_the_title_and_the_headings_are_found_with_their_text() -> None:
+    document = HtmlDocument.parse(
+        "<head><title>Fan &amp; more</title></head><h1>One <b>two</b></h1><h3>no</h3><div><h2> three\n</h2></div>"
+    )
+
+    assert document.title == "Fan & more"
+    assert document.headings() == ("One two", "three")
+    assert HtmlDocument.parse("<p>x</p>").title is None
+
+
+@pytest.mark.parametrize("tag", ["script", "style", "noscript", "template"])
+def test_headings_and_ids_that_are_not_shown_are_left_out(tag: str) -> None:
+    document = HtmlDocument.parse(f'<{tag} id="a"><h1 id="b">hidden</h1></{tag}><h1 id="c">seen</h1><p id="d">x</p>')
+
+    assert document.headings() == ("seen",)
+    assert document.element_ids() == {"c", "d"}
+
+
+def test_content_misplaced_in_the_head_still_counts() -> None:
+    document = HtmlDocument.parse('<head><h1 id="a">seen</h1>')
+
+    assert document.headings() == ("seen",)
+    assert document.element_ids() == {"a"}

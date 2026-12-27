@@ -4,17 +4,18 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from cava.core.collection.domain.collection_run import CollectionRun, CollectionRunId
-from cava.core.collection.domain.connector_health import ConnectorHealth
 from cava.core.collection.domain.listing import Listing, ListingId
 from cava.core.collection.domain.listing_details import Condition, Seller
 from cava.core.collection.domain.price_snapshot import PriceSnapshot
 from cava.core.collection.domain.product_query import ProductQuery
 from cava.core.collection.domain.shipping import Cep
 from cava.core.collection.domain.source import SourceId
+from cava.core.collection.domain.source_health import SourceHealth
 from cava.core.collection.infrastructure.in_memory import (
     FakeSourceConnector,
     InMemoryCollectionRunRepository,
     InMemoryListingRepository,
+    InMemorySourceHealthRepository,
 )
 from cava.core.shared_kernel.money import Money
 from cava.core.shared_kernel.result import Ok
@@ -74,12 +75,42 @@ def test_the_latest_seller_data_is_shared_by_its_listings() -> None:
 
 
 def test_the_fake_connector_answers_its_script_and_records_its_calls() -> None:
-    connector, listing = FakeSourceConnector(health=ConnectorHealth.BLOCKED), a_listing()
+    connector, listing = FakeSourceConnector(), a_listing()
 
     assert connector.search(ProductQuery("fan")) == Ok(())
     with pytest.raises(LookupError, match="no scripted answer"):
         connector.refresh(listing)
 
     assert connector.calls == [ProductQuery("fan"), listing.key]
-    assert connector.health() is ConnectorHealth.BLOCKED
     assert connector.shipping_quote((), Cep("01310100")) == Ok(None)
+
+
+def test_the_last_valid_snapshot_has_a_price_and_is_not_suspect() -> None:
+    listings, listing = InMemoryListingRepository(), a_listing()
+    assert listings.last_valid_snapshot_of(listing.listing_id) is None
+    valid = a_snapshot(listing, CollectionRunId.new())
+    suspect = dataclasses.replace(a_snapshot(listing, CollectionRunId.new(), NOW + timedelta(hours=1)), suspect=True)
+    no_price = PriceSnapshot(listing.listing_id, CollectionRunId.new(), None, None, 0, NOW + timedelta(hours=2))
+    for snapshot in (no_price, suspect, valid):
+        listings.record(listing, snapshot)
+
+    assert listings.last_valid_snapshot_of(listing.listing_id) == valid
+
+
+def test_the_health_of_a_source_is_replaced_and_listed_by_source_id() -> None:
+    stored = InMemorySourceHealthRepository()
+    health = {
+        name: SourceHealth.after(CollectionRun.start(SourceId(name), NOW).read_succeeded().finish(NOW), 1, None)
+        for name in ("terabyte", "kabum")
+    }
+    terabyte, kabum = health["terabyte"], health["kabum"]
+    assert terabyte is not None
+    assert kabum is not None
+    changed = dataclasses.replace(kabum, last_run_results=2)
+
+    for each in (terabyte, kabum, changed):
+        stored.save(each)
+
+    assert stored.get(KABUM) == changed
+    assert stored.get(SourceId("pichau")) is None
+    assert stored.list_all() == (changed, terabyte)

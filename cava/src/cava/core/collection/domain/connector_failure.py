@@ -10,6 +10,7 @@ class FailureKind(StrEnum):
     DISALLOWED = "disallowed"
     UNREADABLE = "unreadable"
     UNEXPECTED = "unexpected"
+    HUMAN_CHECK = "human_check"  # the site asks for a person, such as with a captcha
 
 
 @dataclass(frozen=True, slots=True)

@@ -26,3 +26,7 @@ class ListingRepository(Protocol):
     def snapshots_of(self, listing_id: ListingId) -> tuple[PriceSnapshot, ...]:
         """Oldest first."""
         ...
+
+    def last_valid_snapshot_of(self, listing_id: ListingId) -> PriceSnapshot | None:
+        """The newest one that has a price and is not suspect."""
+        ...

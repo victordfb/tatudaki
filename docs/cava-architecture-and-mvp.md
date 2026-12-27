@@ -86,11 +86,12 @@ Plus, per source, its **shipping rules** (§7).
 - Headless by default, visible window for debugging. When a site asks for a human check, the run stops (Blocked, below); captchas are never bypassed.
 
 **Connector health (B5):**
-- **Healthy:** the last run gave plausible data.
-- **Failing:** the site changed or its data looks wrong, for example zero results where the previous healthy run had some. Its offers are stale at once and an alert is raised, instead of the optimizer using bad data.
-- **Blocked:** a captcha or block stopped the run. An alert is raised and the next run tries again. Its last offers stay usable until they are 24 h old.
+Decided at the end of each run:
+- **Healthy:** the last run gave plausible data, at least one result.
+- **Failing:** the site changed or its data looks wrong, for example zero results where the last healthy run had some, or a run that failed without any. Its offers are stale at once and an alert is raised, instead of the optimizer using bad data.
+- **Blocked:** a human check (captcha) stopped the run. An alert is raised and the next run tries again. Its last offers stay usable until they are 24 h old, unless the source was Failing before: then they stay stale.
 
-A single price off by 10× marks only that listing as suspect, not the source.
+A single price off by 10× or more from the last valid one marks only that listing as suspect, not the source. The listing gives no offer until a normal price is seen.
 
 **Why connectors stay:** every connector implements the same interface, so the rest of Cava doesn't know *how* data was fetched. Later a connector can be replaced by an official API or affiliate feed without touching the optimizer.
 
@@ -470,7 +471,6 @@ class SourceConnector(Protocol):
     def search(self, query: ProductQuery) -> Result[tuple[ObservedListing, ...], ConnectorFailure]: ...
     def refresh(self, listing: Listing) -> Result[ObservedListing | ListingGone, ConnectorFailure]: ...
     def shipping_quote(self, basket: tuple[BasketItem, ...], cep: Cep) -> Result[ShippingQuote | None, ConnectorFailure]: ...
-    def health(self) -> ConnectorHealth: ...
 
 class SourceConnectors(Protocol):
     def sources(self) -> tuple[Source, ...]: ...
@@ -506,7 +506,8 @@ Domain objects are plain dataclasses with no imports from adapters. Money is alw
 
 | Use case | In | Out |
 |---|---|---|
-| `CollectOffers` | sources, product/watchlist | new price snapshots, health status |
+| `CollectOffers` | sources, product/watchlist | new price snapshots (suspect ones marked), health status |
+| `ListSourcesHealth` | nothing | per source: health, reason, since when, last run and last healthy run, whether its offers are stale |
 | `IdentifyProduct` | raw offer | linked product or review item |
 | `CreateBuyPlan` | shopping list (mode, deadline, refs), options | `BuyPlan` (orders, coupons, payment, shipping, cashback, extras, expected arrivals, deadline met, unfulfillable lines, saving); published if it came from Kafka |
 | `MonitorWatchlists` | schedule tick | collections run, plans refreshed, alerts raised |

@@ -3,7 +3,9 @@ from sqlalchemy import Engine
 from cava.app.mediation import MediatrMediator
 from cava.core.collection.application.commands.collect_offers import CollectOffers
 from cava.core.collection.application.handlers.collect_offers_handler import CollectOffersHandler
+from cava.core.collection.application.handlers.list_sources_health_handler import ListSourcesHealthHandler
 from cava.core.collection.application.ports.source_connectors import SourceConnectors
+from cava.core.collection.application.queries.list_sources_health import ListSourcesHealth
 from cava.core.collection.infrastructure.browser.browser_settings import BrowserSettings
 from cava.core.collection.infrastructure.browser.playwright_source_connectors import PlaywrightSourceConnectors
 from cava.core.collection.infrastructure.connectors.kabum.kabum_connector import KABUM, KabumConnector
@@ -17,6 +19,9 @@ from cava.core.collection.infrastructure.persistence.sqlite_collection_run_repos
     SqliteCollectionRunRepository,
 )
 from cava.core.collection.infrastructure.persistence.sqlite_listing_repository import SqliteListingRepository
+from cava.core.collection.infrastructure.persistence.sqlite_source_health_repository import (
+    SqliteSourceHealthRepository,
+)
 from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan
 from cava.core.planning.application.handlers.create_buy_plan_handler import CreateBuyPlanHandler
 from cava.core.planning.application.handlers.get_plan_handler import GetPlanHandler
@@ -85,9 +90,10 @@ def _register_buy_planning(
 def _register_offer_collection(
     mediator: MediatrMediator, engine: Engine, clock: Clock, source_connectors: SourceConnectors
 ) -> None:
+    runs = SqliteCollectionRunRepository(engine)
+    source_health = SqliteSourceHealthRepository(engine)
     mediator.register(
         CollectOffers,
-        CollectOffersHandler(
-            source_connectors, SqliteListingRepository(engine), SqliteCollectionRunRepository(engine), clock
-        ),
+        CollectOffersHandler(source_connectors, SqliteListingRepository(engine), runs, source_health, clock),
     )
+    mediator.register(ListSourcesHealth, ListSourcesHealthHandler(source_connectors, source_health, runs))

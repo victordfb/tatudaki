@@ -23,6 +23,7 @@ from cava.core.collection.infrastructure.in_memory import (
     FakeSourceConnector,
     InMemoryCollectionRunRepository,
     InMemoryListingRepository,
+    InMemorySourceHealthRepository,
 )
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE, FakeClock
 from cava.core.shared_kernel.money import Money
@@ -119,7 +120,13 @@ def handler_over(web: FakeWeb) -> CollectOffersHandler:
         monotonic=lambda: web.now,
         sleep=web.sleep,
     )
-    return CollectOffersHandler(connectors, InMemoryListingRepository(), InMemoryCollectionRunRepository(), clock)
+    return CollectOffersHandler(
+        connectors,
+        InMemoryListingRepository(),
+        InMemoryCollectionRunRepository(),
+        InMemorySourceHealthRepository(),
+        clock,
+    )
 
 
 def collect(handler: CollectOffersHandler, *searches: str, source: Source | None = None) -> list[SourceRunOutcome]:

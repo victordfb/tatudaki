@@ -13,10 +13,14 @@ from cava.core.collection.domain.listing import Listing, ListingId
 from cava.core.collection.domain.listing_details import Condition, ListingIdentifiers, Seller
 from cava.core.collection.domain.price_snapshot import PriceSnapshot
 from cava.core.collection.domain.source import SourceId
+from cava.core.collection.domain.source_health import SourceHealth
 from cava.core.collection.infrastructure.persistence.sqlite_collection_run_repository import (
     SqliteCollectionRunRepository,
 )
 from cava.core.collection.infrastructure.persistence.sqlite_listing_repository import SqliteListingRepository
+from cava.core.collection.infrastructure.persistence.sqlite_source_health_repository import (
+    SqliteSourceHealthRepository,
+)
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
 from cava.core.shared_kernel.money import Money
 
@@ -259,3 +263,123 @@ def test_money_and_instants_are_stored_as_text(
         row = connection.execute(text("SELECT card_price, pix_price, seen_at FROM price_snapshots")).one()
 
     assert tuple(row) == ("1099.90", "989.91", "2026-12-27T11:00:00+00:00")
+
+
+# The base of the suspect price rule
+
+
+def test_a_listing_without_snapshots_has_no_valid_one(listings: SqliteListingRepository) -> None:
+    assert listings.last_valid_snapshot_of(ListingId.new()) is None
+
+
+def test_the_last_valid_snapshot_is_the_newest_with_a_price_that_is_not_suspect(
+    listings: SqliteListingRepository, runs: SqliteCollectionRunRepository
+) -> None:
+    listing, other = a_listing("1"), a_listing("2")
+    hours = [NOW + timedelta(hours=hour) for hour in range(5)]
+    old = a_snapshot(listing, a_run(runs), hours[0])
+    only_pix = PriceSnapshot(listing.listing_id, a_run(runs), None, Money.of("980.00"), 0, hours[1])
+    suspect = dataclasses.replace(a_snapshot(listing, a_run(runs), hours[2]), suspect=True)
+    without_price = PriceSnapshot(listing.listing_id, a_run(runs), None, None, 0, hours[3])
+    listings.record(other, a_snapshot(other, a_run(runs), hours[4]))
+
+    listings.record(listing, suspect)
+    listings.record(listing, without_price)
+    assert listings.last_valid_snapshot_of(listing.listing_id) is None
+
+    listings.record(listing, only_pix)
+    listings.record(listing, old)
+    assert listings.last_valid_snapshot_of(listing.listing_id) == only_pix
+
+
+def test_a_valid_snapshot_with_only_a_card_price_counts(
+    listings: SqliteListingRepository, runs: SqliteCollectionRunRepository
+) -> None:
+    listing = a_listing()
+    only_card = PriceSnapshot(listing.listing_id, a_run(runs), Money.of("980.00"), None, None, NOW)
+    listings.record(listing, only_card)
+
+    assert listings.last_valid_snapshot_of(listing.listing_id) == only_card
+
+
+# Source health
+
+
+def health_after(
+    runs: SqliteCollectionRunRepository,
+    source_id: SourceId,
+    results: int,
+    kind: FailureKind | None = None,
+    previous: SourceHealth | None = None,
+) -> SourceHealth:
+    """The health after a stored run that was read well, or that failed with `kind`."""
+    run = CollectionRun.start(source_id, NOW)
+    read = run.read_succeeded() if kind is None else run.read_failed(ConnectorFailure(kind, "why"))
+    finished = read.finish(NOW + timedelta(minutes=5))
+    runs.add(finished)
+    health = SourceHealth.after(finished, results, previous)
+    assert health is not None
+    return health
+
+
+def test_health_survives_closing_and_reopening_the_database(tmp_path: Path) -> None:
+    engine = create_database_engine(tmp_path / "cava.db")
+    upgrade_database(engine)
+    runs = SqliteCollectionRunRepository(engine)
+    healthy = health_after(runs, SourceId("pichau"), 48)
+    failing = health_after(runs, KABUM, 0, FailureKind.TIMEOUT)
+    was_healthy = health_after(runs, TERABYTE, 48)
+    blocked = health_after(runs, TERABYTE, 2, FailureKind.HUMAN_CHECK, was_healthy)
+    for health in (healthy, blocked, failing):
+        SqliteSourceHealthRepository(engine).save(health)
+    engine.dispose()
+
+    reopened = create_database_engine(tmp_path / "cava.db")
+    upgrade_database(reopened)
+    stored = SqliteSourceHealthRepository(reopened)
+
+    assert stored.list_all() == (failing, healthy, blocked)
+    assert [stored.get(health.source_id) for health in (healthy, failing, blocked)] == [healthy, failing, blocked]
+    loaded = stored.get(TERABYTE)
+    assert loaded is not None
+    assert loaded.since.tzinfo is BUSINESS_TIME_ZONE
+    assert loaded.offers_are_stale is False
+
+
+def test_saving_the_health_of_a_source_replaces_every_field(
+    engine: Engine, runs: SqliteCollectionRunRepository
+) -> None:
+    stored = SqliteSourceHealthRepository(engine)
+    healthy, failing = health_after(runs, KABUM, 48), health_after(runs, KABUM, 0, FailureKind.TIMEOUT)
+
+    for health in (healthy, failing, healthy):  # back and forth, so that empty fields replace full ones too
+        stored.save(health)
+        assert stored.list_all() == (health,)
+
+
+def test_a_source_without_health_is_not_found(engine: Engine) -> None:
+    stored = SqliteSourceHealthRepository(engine)
+
+    assert stored.get(KABUM) is None
+    assert stored.list_all() == ()
+
+
+def test_health_needs_a_stored_run(engine: Engine) -> None:
+    run = CollectionRun.start(KABUM, NOW).read_succeeded().finish(NOW)
+    health = SourceHealth.after(run, 1, None)
+    assert health is not None
+
+    with pytest.raises(IntegrityError):
+        SqliteSourceHealthRepository(engine).save(health)
+
+
+def test_a_run_ended_by_a_human_check_is_read_back(runs: SqliteCollectionRunRepository) -> None:
+    failure = ConnectorFailure(FailureKind.HUMAN_CHECK, "asked for a human check")
+    run = CollectionRun.start(KABUM, NOW).read_failed(failure).finish(NOW)
+    runs.add(run)
+
+    loaded = runs.get(run.run_id)
+
+    assert loaded == run
+    assert loaded is not None
+    assert loaded.met_human_check

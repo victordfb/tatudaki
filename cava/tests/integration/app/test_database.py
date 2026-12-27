@@ -23,8 +23,8 @@ PLANNING_TABLES = {
     "order_cashback",
     "optimistic_order_cashback",
 }
-COLLECTION_TABLES = {"sellers", "listings", "collection_runs", "price_snapshots"}
-HEADS = {"planning_0008", "collection_0001"}
+COLLECTION_TABLES = {"sellers", "listings", "collection_runs", "price_snapshots", "source_health"}
+HEADS = {"planning_0008", "collection_0002"}
 
 
 @pytest.fixture

@@ -10,6 +10,7 @@ _INLINE_TAGS = frozenset(
     | {"small", "span", "strike", "strong", "sub", "sup", "time", "u", "var", "wbr"}
 )
 _NOT_CONTENT_TAGS = frozenset({"head", "noscript", "script", "style", "template"})
+_NOT_RENDERED_TAGS = _NOT_CONTENT_TAGS - {"head"}  # a damaged page can have its content inside `<head>`
 
 
 @dataclass(slots=True, eq=False)
@@ -18,9 +19,9 @@ class HtmlElement:
     attributes: Mapping[str, str] = field(default_factory=dict)
     children: list[HtmlElement | str] = field(default_factory=list)
 
-    def descendants(self) -> Iterator[HtmlElement]:
-        """This element and every one below it, in document order."""
-        return self._elements(lambda _: False)
+    def descendants(self, excluding: Callable[[HtmlElement], bool] = lambda _: False) -> Iterator[HtmlElement]:
+        """This element and every one below it, in document order; `excluding` leaves out whole branches."""
+        return self._elements(excluding)
 
     def links(
         self,
@@ -77,7 +78,7 @@ class HtmlElement:
 
 
 class HtmlDocument:
-    """What connectors need from a page: script contents, links and text. It accepts any text, however damaged."""
+    """What is read from a page: script contents, links, texts and element ids. It accepts any text, however damaged."""
 
     def __init__(self, root: HtmlElement) -> None:
         self._root = root
@@ -94,6 +95,17 @@ class HtmlDocument:
         """`<main>`, or everything when the page has none."""
         return next((element for element in self._root.descendants() if element.tag == "main"), self._root)
 
+    @property
+    def title(self) -> str | None:
+        return next((_raw_text(element) for element in self._root.descendants() if element.tag == "title"), None)
+
+    def headings(self) -> tuple[str, ...]:
+        """The text of each `<h1>` and `<h2>`, in document order."""
+        return tuple(" ".join(element.text_blocks()) for element in self._rendered() if element.tag in ("h1", "h2"))
+
+    def element_ids(self) -> frozenset[str]:
+        return frozenset(element.attributes["id"] for element in self._rendered() if "id" in element.attributes)
+
     def script_by_id(self, script_id: str) -> str | None:
         return next(
             (_raw_text(script) for script in self._scripts() if script.attributes.get("id") == script_id),
@@ -106,6 +118,9 @@ class HtmlDocument:
             for script in self._scripts()
             if script.attributes.get("type", "").strip().lower() == script_type
         )
+
+    def _rendered(self) -> Iterator[HtmlElement]:
+        return self._root.descendants(excluding=lambda element: element.tag in _NOT_RENDERED_TAGS)
 
     def _scripts(self) -> Iterator[HtmlElement]:
         return (element for element in self._root.descendants() if element.tag == "script")

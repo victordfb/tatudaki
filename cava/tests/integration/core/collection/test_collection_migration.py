@@ -6,6 +6,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import Engine, inspect, text
+from sqlalchemy.exc import IntegrityError
 
 import cava.app.database as database
 from cava.app.database import MIGRATION_VERSION_LOCATIONS, create_database_engine, upgrade_database
@@ -15,17 +16,21 @@ from cava.core.collection.domain.listing_details import Condition, Seller
 from cava.core.collection.domain.observation import ObservedListing
 from cava.core.collection.domain.price_snapshot import PriceSnapshot
 from cava.core.collection.domain.source import SourceId
+from cava.core.collection.domain.source_health import SourceHealth
 from cava.core.collection.infrastructure.persistence.sqlite_collection_run_repository import (
     SqliteCollectionRunRepository,
 )
 from cava.core.collection.infrastructure.persistence.sqlite_listing_repository import SqliteListingRepository
+from cava.core.collection.infrastructure.persistence.sqlite_source_health_repository import (
+    SqliteSourceHealthRepository,
+)
 from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId
 from cava.core.planning.domain.values import PlanningMode
 from cava.core.planning.infrastructure.persistence.sqlite_shopping_list_repository import SqliteShoppingListRepository
 from cava.core.shared_kernel.money import Money
 from cava.core.shared_kernel.result import Ok
 
-COLLECTION_TABLES = {"sellers", "listings", "collection_runs", "price_snapshots"}
+COLLECTION_TABLES = {"sellers", "listings", "collection_runs", "price_snapshots", "source_health"}
 NOW = datetime(2026, 12, 27, 11, 0, tzinfo=UTC)
 
 
@@ -90,3 +95,48 @@ def test_downgrading_the_collection_branch_leaves_the_planning_data_intact(engin
     upgrade_database(engine)
 
     store_a_price(engine)
+
+
+def rows_of(engine: Engine) -> dict[str, list[tuple[object, ...]]]:
+    """Everything in the tables that exist since `collection_0001`."""
+    with engine.connect() as connection:
+        return {
+            table: [tuple(row) for row in connection.execute(text(f"SELECT * FROM {table}"))]
+            for table in sorted(COLLECTION_TABLES - {"source_health"})
+        }
+
+
+def assert_snapshots_are_protected(engine: Engine) -> None:
+    for statement in ("UPDATE price_snapshots SET suspect = 1", "DELETE FROM price_snapshots"):
+        with pytest.raises(IntegrityError, match="append-only"), engine.begin() as connection:
+            connection.execute(text(statement))
+
+
+def test_the_health_table_is_added_and_removed_without_touching_the_collected_data(engine: Engine) -> None:
+    migrate(engine, "planning_0008")
+    migrate(engine, "collection_0001")
+    store_a_price(engine)
+    before = rows_of(engine)
+    tables = set(inspect(engine).get_table_names())
+    assert all(before.values())
+    assert "source_health" not in tables
+
+    upgrade_database(engine)
+
+    assert set(inspect(engine).get_table_names()) == tables | {"source_health"}
+    assert rows_of(engine) == before
+    assert_snapshots_are_protected(engine)
+    assert SqliteSourceHealthRepository(engine).list_all() == ()  # earlier runs give no health
+
+    run = CollectionRun.start(SourceId("kabum"), NOW).read_succeeded().finish(NOW)
+    SqliteCollectionRunRepository(engine).add(run)
+    health = SourceHealth.after(run, 1, None)
+    assert health is not None
+    SqliteSourceHealthRepository(engine).save(health)
+    before = rows_of(engine)
+
+    migrate(engine, "collection_0001", down=True)
+
+    assert set(inspect(engine).get_table_names()) == tables
+    assert rows_of(engine) == before
+    assert_snapshots_are_protected(engine)

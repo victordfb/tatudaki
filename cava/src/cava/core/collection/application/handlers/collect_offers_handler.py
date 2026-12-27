@@ -12,6 +12,7 @@ from cava.core.collection.application.ports.collection_run_repository import Col
 from cava.core.collection.application.ports.listing_repository import ListingRepository
 from cava.core.collection.application.ports.source_connector import SourceConnector
 from cava.core.collection.application.ports.source_connectors import SourceConnectors
+from cava.core.collection.application.ports.source_health_repository import SourceHealthRepository
 from cava.core.collection.domain.collection_run import CollectionRun, RunStatus
 from cava.core.collection.domain.connector_failure import ConnectorFailure, FailureKind
 from cava.core.collection.domain.listing import Listing
@@ -20,6 +21,7 @@ from cava.core.collection.domain.observation import ListingGone, ObservedListing
 from cava.core.collection.domain.price_snapshot import PriceSnapshot
 from cava.core.collection.domain.product_query import ProductQuery
 from cava.core.collection.domain.source import Source, SourceId
+from cava.core.collection.domain.source_health import SourceHealth
 from cava.core.shared_kernel.clock import Clock
 from cava.core.shared_kernel.result import Err, Ok, Result
 
@@ -34,11 +36,13 @@ class CollectOffersHandler:
         connectors: SourceConnectors,
         listings: ListingRepository,
         runs: CollectionRunRepository,
+        source_health: SourceHealthRepository,
         clock: Clock,
     ) -> None:
         self._connectors = connectors
         self._listings = listings
         self._runs = runs
+        self._source_health = source_health
         self._clock = clock
 
     def handle(self, request: CollectOffers) -> Result[OffersCollected, InvalidCollectionRequest]:
@@ -60,11 +64,21 @@ class CollectOffersHandler:
                     source_run.read(connector, queries)
                 case Err(failure):
                     source_run.abort(failure)
-        outcome = source_run.finish()
+        source_run.finish()
+        # Before the run: if the app dies in between, the source is already marked.
+        health = self._update_health(source_run)
         self._runs.save(source_run.run)
+        outcome = source_run.outcome(health)
         if outcome.status == "failed":
             _logger.warning("Collection from %s failed: %s", source.name, outcome.failure_detail)
         return outcome
+
+    def _update_health(self, source_run: _SourceRun) -> SourceHealth | None:
+        previous = self._source_health.get(source_run.run.source_id)
+        health = SourceHealth.after(source_run.run, source_run.results, previous)
+        if health is not None and health is not previous:
+            self._source_health.save(health)
+        return health
 
     @contextmanager
     def _opened(self, source_id: SourceId) -> Iterator[Result[SourceConnector, ConnectorFailure]]:
@@ -95,6 +109,7 @@ class _SourceRun:
         self._abort_failure: ConnectorFailure | None = None
         self._recorded_keys: set[ListingKey] = set()
         self._closed_listings = 0
+        self._suspect_snapshots = 0
 
     def read(self, connector: SourceConnector, queries: tuple[ProductQuery, ...]) -> None:
         # Taken before the searches, so that listings they discover are not read a second time.
@@ -112,19 +127,27 @@ class _SourceRun:
     def abort(self, failure: ConnectorFailure) -> None:
         self._abort_failure = failure
 
-    def finish(self) -> SourceRunOutcome:
+    def finish(self) -> None:
         now = self._clock.now()
         self.run = self.run.finish(now) if self._abort_failure is None else self.run.fail(self._abort_failure, now)
+
+    @property
+    def results(self) -> int:
+        return len(self._recorded_keys)
+
+    def outcome(self, health: SourceHealth | None) -> SourceRunOutcome:
         failure = self.run.failure
         return SourceRunOutcome(
             run_id=self.run.run_id.value,
             source=self.run.source_id.value,
             status="failed" if self.run.status is RunStatus.FAILED else "completed",
-            snapshots=len(self._recorded_keys),
+            snapshots=self.results,
+            suspect_snapshots=self._suspect_snapshots,
             closed_listings=self._closed_listings,
             failed_reads=self.run.failed_reads,
             failure_kind=None if failure is None else failure.kind.value,
             failure_detail=None if failure is None else failure.detail,
+            health=None if health is None else health.health.value,
         )
 
     @property
@@ -170,7 +193,12 @@ class _SourceRun:
             return
         known = self._listings.find(observation.key)
         listing = Listing.first_seen(observation) if known is None else known.updated_from(observation)
-        self._listings.record(listing, PriceSnapshot.of(observation, listing.listing_id, self.run.run_id))
+        last_valid = None if known is None else self._listings.last_valid_snapshot_of(known.listing_id)
+        snapshot = PriceSnapshot.of(observation, listing.listing_id, self.run.run_id, last_valid)
+        self._listings.record(listing, snapshot)
+        if snapshot.suspect:
+            self._suspect_snapshots += 1
+            _logger.warning("Suspect price at %s, far off the last valid one", listing.url)
         self._recorded_keys.add(observation.key)
 
     def _close(self, listing: Listing) -> None:

@@ -59,3 +59,18 @@ price_snapshots = sa.Table(
     sa.Column("suspect", sa.Boolean, nullable=False),
     sa.Index("ix_price_snapshots_listing_id_seen_at", "listing_id", "seen_at"),
 )
+
+source_health = sa.Table(
+    "source_health",
+    collection_metadata,
+    sa.Column("source_id", sa.Text, primary_key=True),
+    sa.Column("health", sa.Text, nullable=False),
+    sa.Column("reason", sa.Text, nullable=True),
+    sa.Column("offers_are_stale", sa.Boolean, nullable=False),
+    sa.Column("since", sa.Text, nullable=False),
+    sa.Column("checked_at", sa.Text, nullable=False),
+    sa.Column("last_run_id", sa.Text, sa.ForeignKey("collection_runs.id"), nullable=False),
+    sa.Column("last_run_results", sa.Integer, nullable=False),
+    sa.Column("last_healthy_at", sa.Text, nullable=True),
+    sa.Column("last_healthy_results", sa.Integer, nullable=True),
+)

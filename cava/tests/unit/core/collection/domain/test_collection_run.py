@@ -156,3 +156,31 @@ def test_contradictory_runs_are_rejected(
 def test_a_naive_start_is_rejected() -> None:
     with pytest.raises(ValueError, match="naive"):
         CollectionRun.start(SOURCE, datetime(2026, 12, 27, 8, 0))
+
+
+HUMAN_CHECK = ConnectorFailure(FailureKind.HUMAN_CHECK, "asked for a human check")
+
+
+@pytest.mark.parametrize("reads", ["", "s", "ss", "f", "ff", "sf", "fs"])
+def test_the_first_human_check_ends_the_run_as_failed(reads: str) -> None:
+    before = run_with(reads)
+    assert (before.must_stop, before.met_human_check) == (False, False)
+
+    run = before.read_failed(HUMAN_CHECK)
+
+    assert (run.must_stop, run.met_human_check) == (True, True)
+    finished = run.finish(END)
+    assert (finished.status, finished.failure, finished.met_human_check) == (RunStatus.FAILED, HUMAN_CHECK, True)
+    assert finished.failed_reads == reads.count("f") + 1
+
+
+@pytest.mark.parametrize("reads", ["s", "sf", "f", "fff"])
+def test_a_run_without_a_human_check_did_not_meet_one(reads: str) -> None:
+    assert not run_with(reads).met_human_check
+    assert not run_with(reads).finish(END).met_human_check
+
+
+@pytest.mark.parametrize(("reads", "read_anything"), [("", False), ("s", True), ("f", True), ("sf", True)])
+def test_a_run_knows_whether_it_read_anything(reads: str, read_anything: bool) -> None:
+    assert run_with(reads).read_anything is read_anything
+    assert run_with(reads).finish(END).read_anything is read_anything
