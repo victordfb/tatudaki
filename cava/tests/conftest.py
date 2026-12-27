@@ -12,6 +12,7 @@ from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
 from cava.core.shared_kernel.result import Err, Ok, Result
 
 _KABUM_PAGES = Path(__file__).parent / "fixtures" / "kabum"
+_PICHAU_PAGES = Path(__file__).parent / "fixtures" / "pichau"
 
 
 @pytest.fixture(autouse=True)
@@ -41,6 +42,10 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
 def kabum_page(name: str) -> str:
     return (_KABUM_PAGES / f"{name}.html").read_text(encoding="utf-8")
+
+
+def pichau_page(name: str) -> str:
+    return (_PICHAU_PAGES / f"{name}.html").read_text(encoding="utf-8")
 
 
 def changed(html: str, old: str, new: str) -> str:
