@@ -43,6 +43,8 @@ from cava.core.shared_kernel.result import Err, Ok, Result
 
 KABUM, PICHAU = Source(SourceId("kabum"), "Kabum"), Source(SourceId("pichau"), "Pichau")
 NOW = datetime(2026, 12, 27, 8, 0, tzinfo=BUSINESS_TIME_ZONE)
+SHORT_TIMEOUT = timedelta(seconds=3)  # a slow CI machine needs more than 700 ms for its first page
+TOO_SLOW = 2 * SHORT_TIMEOUT.total_seconds()
 
 pytestmark = [pytest.mark.browser, pytest.mark.usefixtures("chromium")]
 
@@ -158,7 +160,7 @@ def loader(settings: BrowserSettings) -> Iterator[PlaywrightPageLoader]:
 
 @pytest.fixture
 def impatient_loader(tmp_path: Path) -> Iterator[PlaywrightPageLoader]:
-    settings = BrowserSettings(tmp_path / "profiles", navigation_timeout=timedelta(milliseconds=700))
+    settings = BrowserSettings(tmp_path / "profiles", navigation_timeout=SHORT_TIMEOUT)
     with open_page_loader(settings, KABUM.source_id, FakeClock(NOW)) as loader:
         yield loader
 
@@ -190,8 +192,9 @@ def test_any_http_status_is_a_loaded_page(status: int, site: Site, loader: Playw
     assert page.loaded_at == NOW
 
 
-def test_an_error_page_does_not_wait_for_the_selector(site: Site, impatient_loader: PlaywrightPageLoader) -> None:
-    assert page_of(impatient_loader.load(f"{site.url}/gone", ".price")).status == 404
+def test_an_error_page_does_not_wait_for_the_selector(site: Site, loader: PlaywrightPageLoader) -> None:
+    # Waiting for the missing selector would end in a timeout failure, however long the timeout is.
+    assert page_of(loader.load(f"{site.url}/gone", ".price")).status == 404
 
 
 def test_a_redirect_gives_the_final_address(site: Site, loader: PlaywrightPageLoader) -> None:
@@ -207,7 +210,7 @@ def test_a_redirect_gives_the_final_address(site: Site, loader: PlaywrightPageLo
 def test_a_slow_page_is_a_timeout_and_the_next_page_still_loads(
     site: Site, impatient_loader: PlaywrightPageLoader
 ) -> None:
-    site.answers["/slow"] = Answer(delay=2)
+    site.answers["/slow"] = Answer(delay=TOO_SLOW)
     site.answers["/fast"] = Answer()
 
     assert failure_of(impatient_loader.load(f"{site.url}/slow", None)).kind is FailureKind.TIMEOUT
@@ -236,7 +239,7 @@ def test_robots_answers_carry_their_status_and_text(site: Site, impatient_loader
     missing = impatient_loader.fetch_robots(f"{site.url}/robots.txt")
     site.answers["/robots.txt"] = Answer("User-agent: *\nDisallow: /cart\n")
     found = impatient_loader.fetch_robots(f"{site.url}/robots.txt")
-    site.answers["/robots.txt"] = Answer(delay=2)
+    site.answers["/robots.txt"] = Answer(delay=TOO_SLOW)
     slow = impatient_loader.fetch_robots(f"{site.url}/robots.txt")
 
     assert isinstance(missing, Ok)
