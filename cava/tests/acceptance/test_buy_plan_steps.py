@@ -1,9 +1,11 @@
 import json
 from dataclasses import dataclass
 from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import highspy
 import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 
@@ -32,6 +34,7 @@ scenarios(
     "extras.feature",
     "condition_and_staleness.feature",
     "deadline.feature",
+    "plan_quality.feature",
 )
 
 type FixtureDocument = dict[str, Any]
@@ -571,6 +574,28 @@ def offer_with_stock_arriving_on(
     fixture_document["offers"][-1]["stock"] = int(stock)
 
 
+@given("50 lines with 500 offers")
+def fifty_lines_with_five_hundred_offers(fixture_document: FixtureDocument) -> None:
+    for number in range(1, 51):
+        product = _add_line(fixture_document, f"Item {number}", 1)
+        for source_number in range(10):
+            source = f"Fonte{source_number}"
+            _add_order_group(fixture_document, source, "20.00", free_shipping_threshold="900.00")
+            price = 50 + number + (number * 7 + source_number * 13) % 40
+            _add_offer(fixture_document, source, product, f"{price}.00")
+
+
+@given("the solver reaches its time limit")
+def solver_reaches_its_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    class HighsAtItsTimeLimit(highspy.Highs):
+        """Solves as usual but reports that the time limit ended the search, so no machine has to be slow."""
+
+        def getModelStatus(self) -> highspy.HighsModelStatus:  # noqa: N802  # highspy's name
+            return highspy.HighsModelStatus.kTimeLimit
+
+    monkeypatch.setattr(highspy, "Highs", HighsAtItsTimeLimit)
+
+
 @when("fixture.json is planned with CreateBuyPlan", target_fixture="planned")
 def plan_the_fixture(fixture_document: FixtureDocument, tmp_path: Path, planning_instant: datetime) -> PlannedFixture:
     return _plan(fixture_document, tmp_path, planning_instant)
@@ -893,6 +918,77 @@ def deadline_met(planned: PlannedFixture) -> None:
 def deadline_missed(planned: PlannedFixture, late_items: str) -> None:
     assert planned.view.deadline_met is planned.created.deadline_met is False
     assert ", ".join(f"{late.label}: {late.days_late} days" for late in planned.view.late_items) == late_items
+
+
+@then(parsers.re(r'"(?P<label>[^"]+)" is unfulfillable with "(?P<description>[^"]+)"'))
+def line_is_unfulfillable(planned: PlannedFixture, label: str, description: str) -> None:
+    assert [(line.label, line.description) for line in planned.view.unfulfillable_lines] == [(label, description)]
+
+
+@then("the plan is incomplete")
+def plan_is_incomplete(planned: PlannedFixture) -> None:
+    assert planned.view.is_complete is planned.created.is_complete is False
+
+
+@then("the plan is complete and proven optimal")
+def plan_is_complete_and_proven_optimal(planned: PlannedFixture) -> None:
+    assert planned.view.is_complete is planned.created.is_complete is True
+    assert planned.view.proven_optimal is planned.created.proven_optimal is True
+    assert planned.view.unfulfillable_lines == ()
+
+
+@then(
+    parsers.re(
+        rf"the cheapest single store is (?P<source>\w+) at R\$ (?P<total>{AMOUNT}), "
+        rf"saving R\$ (?P<saving>{AMOUNT}) \((?P<percent>[\d.]+)%\)"
+    )
+)
+def cheapest_single_store(planned: PlannedFixture, source: str, total: str, saving: str, percent: str) -> None:
+    store = planned.view.single_store
+    assert store is not None
+    assert (store.source, store.display_name, store.total) == (source, source, _money(total))
+    assert (store.saving, store.saving_percent) == (_money(saving), Decimal(percent))
+
+
+@then("the cheapest single store is n/a")
+def no_single_store(planned: PlannedFixture) -> None:
+    assert planned.view.single_store is None
+
+
+@then(
+    parsers.re(
+        rf"the cheapest offer per item totals R\$ (?P<total>{AMOUNT}), "
+        rf"saving R\$ (?P<saving>{AMOUNT}) \((?P<percent>[\d.]+)%\)"
+    )
+)
+def cheapest_offer_per_item(planned: PlannedFixture, total: str, saving: str, percent: str) -> None:
+    baseline = planned.view.cheapest_per_item
+    assert baseline is not None
+    assert baseline.total == _money(total)
+    assert (baseline.saving, baseline.saving_percent) == (_money(saving), Decimal(percent))
+
+
+@then(parsers.re(r"every item comes from (?P<source>\w+) in 1 order"))
+def every_item_comes_from_one_source(planned: PlannedFixture, fixture_document: FixtureDocument, source: str) -> None:
+    [order] = planned.view.source_orders
+    assert order.source == source
+    assert len(order.items) == len(fixture_document["shopping_list"]["lines"])
+
+
+@then("the plan buys all 50 lines and is not proven optimal")
+def plan_of_every_line_without_proof(planned: PlannedFixture, fixture_document: FixtureDocument) -> None:
+    assert len(fixture_document["offers"]) == 500
+    bought_lines = {item.line_number for order in planned.view.source_orders for item in order.items}
+    assert bought_lines == set(range(1, 51))
+    assert planned.view.proven_optimal is planned.created.proven_optimal is False
+    assert planned.view.single_store is None
+
+
+@then(parsers.re(r'every planned item of "(?P<label>[^"]+)" has exactly the refs "(?P<refs>[^"]+)"'))
+def every_planned_item_echoes_its_refs(planned: PlannedFixture, label: str, refs: str) -> None:
+    items = [item for order in planned.view.source_orders for item in order.items if item.line_label == label]
+    assert items
+    assert all(item.refs == tuple(refs.split(", ")) for item in items)
 
 
 @then("the ListPlans query returns it with its total and creation time")

@@ -4,6 +4,7 @@ from uuid import UUID
 
 from sqlalchemy import Connection, Engine, Row, Table, insert, select
 
+from cava.core.planning.domain.baselines import SingleStoreBaseline
 from cava.core.planning.domain.buy_plan import (
     AppliedCoupon,
     BuyPlan,
@@ -16,6 +17,7 @@ from cava.core.planning.domain.buy_plan import (
 from cava.core.planning.domain.cashback import CashbackKind, EarnedCashback
 from cava.core.planning.domain.coupon import CouponCode
 from cava.core.planning.domain.offer import OfferId
+from cava.core.planning.domain.plan_problem import UnfulfillableLine, UnfulfillableReason
 from cava.core.planning.domain.shopping_list import ShoppingListId
 from cava.core.planning.domain.values import OrderGroup, PaymentMethod, ProductId, Quantity
 from cava.core.planning.infrastructure.persistence.sqlite_values import (
@@ -35,6 +37,7 @@ from cava.core.planning.infrastructure.persistence.tables import (
     order_extras,
     planned_items,
     source_orders,
+    unfulfillable_lines,
 )
 
 
@@ -44,6 +47,7 @@ class SqliteBuyPlanRepository:
 
     def add(self, buy_plan: BuyPlan) -> None:
         buy_plan_id = str(buy_plan.buy_plan_id.value)
+        single_store = buy_plan.single_store
         numbered_orders = list(enumerate(buy_plan.source_orders, start=1))
         with self._engine.begin() as connection:
             connection.execute(
@@ -54,28 +58,17 @@ class SqliteBuyPlanRepository:
                     data_as_of=None if buy_plan.data_as_of is None else instant_to_text(buy_plan.data_as_of),
                     uses_stale_data=buy_plan.uses_stale_data,
                     deadline=optional_date_to_text(buy_plan.deadline),
+                    proven_optimal=buy_plan.proven_optimal,
+                    single_store_source=None if single_store is None else single_store.order_group.source,
+                    single_store_seller=None if single_store is None else single_store.order_group.seller,
+                    single_store_total=None if single_store is None else money_to_text(single_store.total),
+                    cheapest_per_item_total=None
+                    if buy_plan.cheapest_per_item_total is None
+                    else money_to_text(buy_plan.cheapest_per_item_total),
                 )
             )
-            connection.execute(
-                insert(source_orders),
-                [
-                    {
-                        "buy_plan_id": buy_plan_id,
-                        "order_number": order_number,
-                        "source": source_order.order_group.source,
-                        "seller": source_order.order_group.seller,
-                        "shipping": money_to_text(source_order.shipping),
-                        "free_shipping_coupon": _code_text(source_order.free_shipping_coupon),
-                        "optimistic_shipping": None
-                        if source_order.optimistic_outcome is None
-                        else money_to_text(source_order.optimistic_outcome.shipping),
-                        "optimistic_free_shipping_coupon": None
-                        if source_order.optimistic_outcome is None
-                        else _code_text(source_order.optimistic_outcome.free_shipping_coupon),
-                    }
-                    for order_number, source_order in numbered_orders
-                ],
-            )
+            _insert_unfulfillable_lines(connection, buy_plan_id, buy_plan.unfulfillable_lines)
+            _insert_orders(connection, buy_plan_id, numbered_orders)
             _insert_items(connection, buy_plan_id, numbered_orders)
             _insert_extras(connection, buy_plan_id, numbered_orders)
             _insert_coupons(
@@ -150,6 +143,11 @@ def _load_buy_plan(connection: Connection, plan_row: Row[Any]) -> BuyPlan:
     cashback_by_order_number = _cashback_by_order_number(connection, order_cashback, plan_row.id)
     optimistic_cashback_by_order_number = _cashback_by_order_number(connection, optimistic_order_cashback, plan_row.id)
 
+    unfulfillable_rows = connection.execute(
+        select(unfulfillable_lines)
+        .where(unfulfillable_lines.c.buy_plan_id == plan_row.id)
+        .order_by(unfulfillable_lines.c.line_number)
+    )
     order_rows = connection.execute(
         select(source_orders).where(source_orders.c.buy_plan_id == plan_row.id).order_by(source_orders.c.order_number)
     )
@@ -180,7 +178,57 @@ def _load_buy_plan(connection: Connection, plan_row: Row[Any]) -> BuyPlan:
         data_as_of=None if plan_row.data_as_of is None else text_to_instant(plan_row.data_as_of),
         uses_stale_data=plan_row.uses_stale_data,
         deadline=text_to_optional_date(plan_row.deadline),
+        unfulfillable_lines=tuple(_unfulfillable_line_from(line_row) for line_row in unfulfillable_rows),
+        proven_optimal=plan_row.proven_optimal,
+        single_store=None
+        if plan_row.single_store_total is None
+        else SingleStoreBaseline(
+            OrderGroup(plan_row.single_store_source, plan_row.single_store_seller),
+            text_to_money(plan_row.single_store_total),
+        ),
+        cheapest_per_item_total=None
+        if plan_row.cheapest_per_item_total is None
+        else text_to_money(plan_row.cheapest_per_item_total),
     )
+
+
+def _insert_unfulfillable_lines(connection: Connection, buy_plan_id: str, lines: tuple[UnfulfillableLine, ...]) -> None:
+    line_rows = [
+        {
+            "buy_plan_id": buy_plan_id,
+            "line_number": line.line_number,
+            "label": line.label,
+            "quantity": line.quantity.units,
+            "reason": line.reason.value,
+            "available_units": line.available_units,
+            "refs": list(line.refs),
+        }
+        for line in lines
+    ]
+    if line_rows:  # SQLAlchemy rejects an executemany without parameters
+        connection.execute(insert(unfulfillable_lines), line_rows)
+
+
+def _insert_orders(connection: Connection, buy_plan_id: str, numbered_orders: list[tuple[int, SourceOrder]]) -> None:
+    order_rows = [
+        {
+            "buy_plan_id": buy_plan_id,
+            "order_number": order_number,
+            "source": source_order.order_group.source,
+            "seller": source_order.order_group.seller,
+            "shipping": money_to_text(source_order.shipping),
+            "free_shipping_coupon": _code_text(source_order.free_shipping_coupon),
+            "optimistic_shipping": None
+            if source_order.optimistic_outcome is None
+            else money_to_text(source_order.optimistic_outcome.shipping),
+            "optimistic_free_shipping_coupon": None
+            if source_order.optimistic_outcome is None
+            else _code_text(source_order.optimistic_outcome.free_shipping_coupon),
+        }
+        for order_number, source_order in numbered_orders
+    ]
+    if order_rows:  # SQLAlchemy rejects an executemany without parameters
+        connection.execute(insert(source_orders), order_rows)
 
 
 def _insert_items(connection: Connection, buy_plan_id: str, numbered_orders: list[tuple[int, SourceOrder]]) -> None:
@@ -335,4 +383,15 @@ def _extra_item_from(extra_row: Row[Any]) -> ExtraItem:
         quantity=Quantity(extra_row.quantity),
         unit_price=text_to_money(extra_row.unit_price),
         expected_arrival=text_to_optional_date(extra_row.expected_arrival),
+    )
+
+
+def _unfulfillable_line_from(line_row: Row[Any]) -> UnfulfillableLine:
+    return UnfulfillableLine(
+        line_number=line_row.line_number,
+        label=line_row.label,
+        quantity=Quantity(line_row.quantity),
+        reason=UnfulfillableReason(line_row.reason),
+        refs=tuple(line_row.refs),
+        available_units=line_row.available_units,
     )

@@ -3,20 +3,18 @@ from cava.core.planning.application.commands.create_buy_plan import (
     BuyPlanCreated,
     CreateBuyPlan,
     CreateBuyPlanError,
-    DemandCannotBeMet,
     InvalidShoppingList,
     MissingShippingFees,
-    NoOffersForLines,
     PlanningFailed,
 )
 from cava.core.planning.application.ports.buy_plan_repository import BuyPlanRepository
 from cava.core.planning.application.ports.cashback_catalog import CashbackCatalog
 from cava.core.planning.application.ports.coupon_catalog import CouponCatalog
 from cava.core.planning.application.ports.offer_catalog import OfferCatalog
-from cava.core.planning.application.ports.plan_solver import NoFeasiblePlan, PlanSolver, SolverGaveUp
+from cava.core.planning.application.ports.plan_solver import PlanSolver, SolverGaveUp
 from cava.core.planning.application.ports.shopping_list_repository import ShoppingListRepository
 from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId
-from cava.core.planning.domain.plan_problem import LinesWithoutOffers, MissingShippingRules, PlanProblem
+from cava.core.planning.domain.plan_problem import MissingShippingRules, PlanProblem, PlanSolution
 from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId, UsefulExtraDraft
 from cava.core.planning.domain.values import PlanningMode
 from cava.core.shared_kernel.clock import Clock
@@ -91,22 +89,19 @@ class CreateBuyPlanHandler:
             include_stale=request.include_stale,
             deadline=shopping_list.deadline,
         ):
-            case Err(LinesWithoutOffers(line_labels, stale_only_labels, undated_only_labels)):
-                return Err(NoOffersForLines(line_labels, stale_only_labels, undated_only_labels))
             case Err(MissingShippingRules(groups_without_rules)):
                 return Err(MissingShippingFees(tuple(group.display_name for group in groups_without_rules)))
             case Ok(problem):
                 pass
 
-        match self._plan_solver.solve(problem, SOLVER_TIME_LIMIT):
-            case Err(NoFeasiblePlan()):
-                return Err(DemandCannotBeMet())
+        match self._solve(problem):
             case Err(SolverGaveUp(status)):
                 return Err(PlanningFailed(status))
             case Ok(solution):
                 pass
 
-        # Saved only after a successful solve, the list then the plan; no unit of work until the outbox (M7).
+        # Saved only after a successful solve, even when nothing can be bought: the list, then the plan. There is no
+        # unit of work until the outbox (M7).
         buy_plan = BuyPlan.from_solution(BuyPlanId.new(), shopping_list, problem, solution, now)
         self._shopping_lists.add(shopping_list)
         self._buy_plans.add(buy_plan)
@@ -118,5 +113,12 @@ class CreateBuyPlanHandler:
                 buy_plan.cashback,
                 buy_plan.real_total,
                 buy_plan.deadline_met,
+                buy_plan.is_complete,
+                solution.proven_optimal,
             )
         )
+
+    def _solve(self, problem: PlanProblem) -> Result[PlanSolution, SolverGaveUp]:
+        if not problem.lines:
+            return Ok(PlanSolution((), proven_optimal=True))
+        return self._plan_solver.solve(problem, SOLVER_TIME_LIMIT)

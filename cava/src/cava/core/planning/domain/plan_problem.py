@@ -1,7 +1,8 @@
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Sequence, Set
+from dataclasses import dataclass, replace
 from datetime import date, datetime
+from enum import StrEnum
 
 from cava.core.planning.domain.cashback import CashbackKind, CashbackRule
 from cava.core.planning.domain.coupon import Coupon, CouponCode, CouponPriceBase, CouponPriceBaseRule
@@ -12,20 +13,51 @@ from cava.core.shared_kernel.money import Money
 from cava.core.shared_kernel.result import Err, Ok, Result
 
 
+class UnfulfillableReason(StrEnum):
+    """Why a line cannot be bought; the first one that applies is used, in this order."""
+
+    ONLY_STALE_OFFERS = "only_stale_offers"
+    ONLY_UNDATED_OFFERS = "only_undated_offers"
+    NO_OFFERS = "no_offers"
+    INSUFFICIENT_STOCK = "insufficient_stock"
+    NO_VALID_COMBINATION = "no_valid_combination"
+
+
 @dataclass(frozen=True, slots=True)
-class LinesWithoutOffers:
-    line_labels: tuple[str, ...]
-    stale_only_labels: tuple[str, ...] = ()  # the lines above that including stale offers would give candidates to
-    undated_only_labels: tuple[str, ...] = ()  # the lines above that offers without an arrival date would serve
+class UnfulfillableLine:
+    """A requested line the plan leaves out: a line is bought in full or not at all (BR-BP-23)."""
+
+    line_number: int
+    label: str
+    quantity: Quantity
+    reason: UnfulfillableReason
+    refs: tuple[str, ...]
+    available_units: int | None = None  # set only for INSUFFICIENT_STOCK
+
+    def __post_init__(self) -> None:
+        if (self.available_units is not None) != (self.reason is UnfulfillableReason.INSUFFICIENT_STOCK):
+            raise ValueError(
+                f"unfulfillable line {self.line_number}: available units belong to insufficient stock only, "
+                f"got {self.available_units} for {self.reason}"
+            )
+
+    @classmethod
+    def of(cls, line: Line, reason: UnfulfillableReason, available_units: int | None = None) -> UnfulfillableLine:
+        return cls(line.line_number, line.label, line.quantity, reason, line.refs, available_units)
 
     @property
-    def message(self) -> str:
-        message = "no offers for: " + ", ".join(self.line_labels)
-        if self.stale_only_labels:
-            message += f" (only stale offers for: {', '.join(self.stale_only_labels)})"
-        if self.undated_only_labels:
-            message += f" (only offers without an arrival date for: {', '.join(self.undated_only_labels)})"
-        return message
+    def description(self) -> str:
+        match self.reason:
+            case UnfulfillableReason.ONLY_STALE_OFFERS:
+                return "only stale offers"
+            case UnfulfillableReason.ONLY_UNDATED_OFFERS:
+                return "only offers without an arrival date"
+            case UnfulfillableReason.NO_OFFERS:
+                return "no offers"
+            case UnfulfillableReason.INSUFFICIENT_STOCK:
+                return f"insufficient stock ({self.available_units} of {self.quantity.units})"
+            case UnfulfillableReason.NO_VALID_COMBINATION:
+                return "no valid combination of offers"
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,13 +69,10 @@ class MissingShippingRules:
         return "no shipping fee for: " + ", ".join(group.display_name for group in self.order_groups)
 
 
-type PlanProblemRejected = LinesWithoutOffers | MissingShippingRules
-
-
 @dataclass(frozen=True, slots=True)
 class PlanProblem:
-    """The lines to cover, the offers that can cover them (valid pairs, §8), the shipping of their groups and the
-    coupons usable on them.
+    """The lines that can be bought, the offers that can cover them (valid pairs, §8), the shipping of their groups
+    and the coupons usable on them.
 
     Offers carry their resolved prices: source PIX rules are already applied (BR-DSC-10). Coupons are the usable ones
     only: not failed, not expired at the planning instant and with an eligible candidate offer in their group; verified
@@ -58,6 +87,9 @@ class PlanProblem:
     With a deadline, offers without an expected arrival are left out, because their lateness cannot be stated. Late
     offers stay candidates for the lines, for when buying on time is impossible, but never for useful extras
     (BR-BP-20, BR-BP-21).
+
+    Lines whose own offers cannot serve them are set apart as unfulfillable and influence nothing else, except that
+    their products are never bought as useful extras (BR-BP-23). There may be no line left.
     """
 
     lines: tuple[Line, ...]
@@ -69,6 +101,8 @@ class PlanProblem:
     useful_extras: tuple[UsefulExtra, ...] = ()
     stale_offer_ids: frozenset[OfferId] = frozenset()  # the stale offers kept because the request includes them
     deadline: date | None = None
+    unfulfillable_lines: tuple[UnfulfillableLine, ...] = ()
+    requested_products: frozenset[ProductId] = frozenset()  # of every requested line, unfulfillable ones included
 
     @classmethod
     def build(
@@ -86,7 +120,7 @@ class PlanProblem:
         failing_sources: frozenset[str] = frozenset(),
         include_stale: bool = False,
         deadline: date | None = None,
-    ) -> Result[PlanProblem, PlanProblemRejected]:
+    ) -> Result[PlanProblem, MissingShippingRules]:
         if planned_at.tzinfo is None or planned_at.utcoffset() is None:
             raise ValueError(f"the planning instant is a naive datetime {planned_at.isoformat()}")
         all_coupons = tuple(coupons)
@@ -120,21 +154,21 @@ class PlanProblem:
             else frozenset(offer.offer_id for offer in all_offers if offer.expected_arrival is None)
         )
         allowed_offers = tuple(offer for offer in accepted_age_offers if offer.offer_id not in undated_ids)
-        candidates_by_line = {line.line_number: _candidates(line, allowed_offers) for line in lines}
-        lines_without_offers = tuple(line for line in lines if not candidates_by_line[line.line_number])
-        if lines_without_offers:
-            # Each label group names lines that one remedy alone would serve: including stale offers, or no deadline.
-            dated_stale_offers = [offer for offer in stale_offers if offer.offer_id not in undated_ids]
-            undated_offers = [offer for offer in accepted_age_offers if offer.offer_id in undated_ids]
-            return Err(
-                LinesWithoutOffers(
-                    tuple(line.label for line in lines_without_offers),
-                    tuple(line.label for line in lines_without_offers if _candidates(line, dated_stale_offers)),
-                    tuple(line.label for line in lines_without_offers if _candidates(line, undated_offers)),
-                )
-            )
+        # Each list below holds the offers that one remedy alone would add: including stale offers, or no deadline.
+        dated_stale_offers = [offer for offer in stale_offers if offer.offer_id not in undated_ids]
+        undated_offers = [offer for offer in accepted_age_offers if offer.offer_id in undated_ids]
+        unfulfillable_lines: list[UnfulfillableLine] = []
+        covered_lines: list[Line] = []
+        line_offer_ids: set[OfferId] = set()
+        for line in lines:
+            candidates = _candidates(line, allowed_offers)
+            unfulfillable = _unfulfillable(line, candidates, dated_stale_offers, undated_offers)
+            if unfulfillable is not None:
+                unfulfillable_lines.append(unfulfillable)
+                continue
+            covered_lines.append(line)
+            line_offer_ids.update(offer.offer_id for offer in candidates)
 
-        line_offer_ids = {offer.offer_id for candidates in candidates_by_line.values() for offer in candidates}
         line_offers = tuple(offer for offer in allowed_offers if offer.offer_id in line_offer_ids)
         rules_by_group = {rule.order_group: rule for rule in shipping_rules}
         groups_without_rules = sorted(
@@ -146,12 +180,12 @@ class PlanProblem:
 
         used_groups = {offer.order_group for offer in line_offers}
         all_useful_extras = tuple(useful_extras)
-        line_products = _products_of(lines)
+        requested_products = _products_of(lines)
         on_time_offers = [offer for offer in allowed_offers if deadline is None or offer.days_late(deadline) == 0]
         extra_offer_ids = {
             offer.offer_id
             for extra in all_useful_extras
-            for offer in _extra_candidates(extra, on_time_offers, line_products)
+            for offer in _extra_candidates(extra, on_time_offers, requested_products)
             if offer.order_group in used_groups
         }
         candidate_offers = tuple(
@@ -160,13 +194,8 @@ class PlanProblem:
         usable_coupons = sorted(
             (
                 coupon
-                for coupon in all_coupons
-                if not coupon.is_failed
-                and not coupon.is_expired_at(planned_at)
-                and any(
-                    offer.order_group == coupon.order_group and coupon.covers(offer.product_id)
-                    for offer in candidate_offers
-                )
+                for coupon in _with_eligible_offer(all_coupons, candidate_offers)
+                if not coupon.is_failed and not coupon.is_expired_at(planned_at)
             ),
             key=lambda coupon: (coupon.order_group.sort_key, coupon.code.value),
         )
@@ -181,7 +210,7 @@ class PlanProblem:
         )
         return Ok(
             cls(
-                lines=tuple(lines),
+                lines=tuple(covered_lines),
                 offers=candidate_offers,
                 shipping_rules=tuple(rule for group, rule in rules_by_group.items() if group in used_groups),
                 coupons=tuple(usable_coupons),
@@ -190,14 +219,30 @@ class PlanProblem:
                 useful_extras=all_useful_extras,
                 stale_offer_ids=frozenset(offer.offer_id for offer in candidate_offers if offer.offer_id in stale_ids),
                 deadline=deadline,
+                unfulfillable_lines=tuple(unfulfillable_lines),
+                requested_products=requested_products,
             )
         )
+
+    def without_lines(self, line_numbers: Set[int]) -> PlanProblem:
+        """The same problem without some of its lines, and without the offers and coupons that only they could use."""
+        lines = tuple(line for line in self.lines if line.line_number not in line_numbers)
+        line_offers = [offer for offer in self.offers if any(line.accepts(offer) for line in lines)]
+        used_groups = {offer.order_group for offer in line_offers}
+        offer_ids = {offer.offer_id for offer in line_offers} | {
+            offer.offer_id
+            for useful_extra in self.useful_extras
+            for offer in self.candidate_offers_for_extra(useful_extra)
+            if offer.order_group in used_groups
+        }
+        offers = tuple(offer for offer in self.offers if offer.offer_id in offer_ids)
+        return replace(self, lines=lines, offers=offers, coupons=_with_eligible_offer(self.coupons, offers))
 
     def candidate_offers_for(self, line: Line) -> tuple[Offer, ...]:
         return _candidates(line, self.offers)
 
     def candidate_offers_for_extra(self, useful_extra: UsefulExtra) -> tuple[Offer, ...]:
-        return _extra_candidates(useful_extra, self.offers, _products_of(self.lines))
+        return _extra_candidates(useful_extra, self.offers, self.requested_products)
 
     def days_late(self, offer: Offer) -> int:
         """0 without a deadline: nothing is late then."""
@@ -304,6 +349,30 @@ def _validate_cashback_rules(rules: tuple[CashbackRule, ...]) -> None:
             raise ValueError(f"cashback provider {provider} is both enabled and disabled")
 
 
+def _with_eligible_offer(coupons: Iterable[Coupon], offers: Sequence[Offer]) -> tuple[Coupon, ...]:
+    return tuple(
+        coupon
+        for coupon in coupons
+        if any(offer.order_group == coupon.order_group and coupon.covers(offer.product_id) for offer in offers)
+    )
+
+
+def _unfulfillable(
+    line: Line, candidates: Sequence[Offer], dated_stale_offers: Iterable[Offer], undated_offers: Iterable[Offer]
+) -> UnfulfillableLine | None:
+    """The line with its reason when its own candidates cannot serve it, else None."""
+    if not candidates:
+        if _candidates(line, dated_stale_offers):
+            return UnfulfillableLine.of(line, UnfulfillableReason.ONLY_STALE_OFFERS)
+        if _candidates(line, undated_offers):
+            return UnfulfillableLine.of(line, UnfulfillableReason.ONLY_UNDATED_OFFERS)
+        return UnfulfillableLine.of(line, UnfulfillableReason.NO_OFFERS)
+    known_units = [offer.available_units for offer in candidates if offer.available_units is not None]
+    if len(known_units) == len(candidates) and sum(known_units) < line.quantity.units:
+        return UnfulfillableLine.of(line, UnfulfillableReason.INSUFFICIENT_STOCK, sum(known_units))
+    return None
+
+
 def _candidates(entry: Line | UsefulExtra, offers: Iterable[Offer]) -> tuple[Offer, ...]:
     return tuple(
         sorted(
@@ -314,9 +383,9 @@ def _candidates(entry: Line | UsefulExtra, offers: Iterable[Offer]) -> tuple[Off
 
 
 def _extra_candidates(
-    useful_extra: UsefulExtra, offers: Iterable[Offer], line_products: frozenset[ProductId]
+    useful_extra: UsefulExtra, offers: Iterable[Offer], requested_products: frozenset[ProductId]
 ) -> tuple[Offer, ...]:
-    return _candidates(useful_extra, (offer for offer in offers if offer.product_id not in line_products))
+    return _candidates(useful_extra, (offer for offer in offers if offer.product_id not in requested_products))
 
 
 def _products_of(lines: Iterable[Line]) -> frozenset[ProductId]:
@@ -340,8 +409,18 @@ class CouponUse:
 
 
 @dataclass(frozen=True, slots=True)
+class SingleStoreSolution:
+    """The cheapest way to buy every covered line in one order (BR-BP-26)."""
+
+    allocations: tuple[Allocation, ...]
+    coupon_uses: tuple[CouponUse, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class PlanSolution:
     allocations: tuple[Allocation, ...]
-    proven_optimal: bool
+    proven_optimal: bool  # of coverage, lateness and real total, not of the tie-breaks or the single store
     coupon_uses: tuple[CouponUse, ...] = ()
     optimistic_coupon_uses: tuple[CouponUse, ...] | None = None  # None: unverified coupons change nothing
+    uncovered_lines: frozenset[int] = frozenset()  # lines that cannot be bought together with the others
+    single_store: SingleStoreSolution | None = None  # None: no order group sells every covered line, or none is proven

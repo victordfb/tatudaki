@@ -28,7 +28,15 @@ from cava.core.planning.domain.coupon import (
     PercentOff,
 )
 from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
-from cava.core.planning.domain.plan_problem import Allocation, CouponUse, PlanProblem, PlanSolution
+from cava.core.planning.domain.plan_problem import (
+    Allocation,
+    CouponUse,
+    PlanProblem,
+    PlanSolution,
+    SingleStoreSolution,
+    UnfulfillableLine,
+    UnfulfillableReason,
+)
 from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId, UsefulExtraDraft
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
@@ -1624,3 +1632,204 @@ def test_a_plan_with_a_deadline_cannot_hold_an_undated_item(
     with pytest.raises(ValueError, match=f"{offer_without_arrival}, which has no expected arrival"):
         BuyPlan(BuyPlanId.new(), ShoppingListId.new(), NOW, (order,), NOW, deadline=DEADLINE)
     assert BuyPlan(BuyPlanId.new(), ShoppingListId.new(), NOW, (order,), NOW).deadline_met is None
+
+
+TDK_REFS = ("TDK-000101", "TDK-000104")
+
+
+def test_a_line_split_over_two_sources_keeps_its_exact_refs_on_every_item_and_late_item() -> None:
+    shopping_list = a_list_with_extras(PASTA_DRAFT, lines=(LineDraft("Fan", 2, ("fan",), False, TDK_REFS),))
+    offers = [
+        an_offer("kabum-fan", "fan", KABUM, {CARD: "20.00"}, stock=1, expected_arrival=DEADLINE),
+        an_offer("pichau-fan", "fan", PICHAU, {CARD: "30.00"}, expected_arrival=MONDAY_AFTER),
+        an_offer("kabum-pasta", "pasta", KABUM, {CARD: "25.00"}, expected_arrival=DEADLINE),
+    ]
+    problem = a_deadline_problem(shopping_list, offers, DEADLINE)
+
+    plan = plan_of(
+        shopping_list,
+        problem,
+        allocate(1, "kabum-fan", 1),
+        allocate(1, "pichau-fan", 1),
+        allocate_extra("kabum-pasta"),
+    )
+
+    assert [item.refs for order in plan.source_orders for item in order.items] == [TDK_REFS, TDK_REFS]
+    assert [(late.offer_id.value, late.refs) for late in plan.late_items] == [("pichau-fan", TDK_REFS)]
+
+
+def test_a_late_extra_unit_has_no_refs_although_its_line_has() -> None:
+    shopping_list = a_shopping_list(LineDraft("Fan", 1, ("fan",), False, TDK_REFS))
+    offers = [an_offer("kabum-fan", "fan", KABUM, {CARD: "20.00"}, expected_arrival=MONDAY_AFTER)]
+    problem = a_deadline_problem(shopping_list, offers, DEADLINE)
+
+    plan = plan_of(shopping_list, problem, allocate(1, "kabum-fan", 2))
+
+    assert sorted(late.refs for late in plan.late_items) == [(), TDK_REFS]
+
+
+RTX_DRAFT = LineDraft("RTX 5070", 3, ("rtx",), False, TDK_REFS)
+FAN_DRAFT = LineDraft("Fan", 1, ("fan",), False, ("TDK-000200",))
+
+
+def rtx_short_of_stock(*more_offers: Offer) -> tuple[ShoppingList, PlanProblem]:
+    shopping_list = a_shopping_list(RTX_DRAFT, FAN_DRAFT)
+    rtx = an_offer("kabum-rtx", "rtx", KABUM, {CARD: "4000.00"}, stock=2, seen_at=EIGHT)
+    fan = an_offer("kabum-fan", "fan", KABUM, {CARD: "20.00"}, seen_at=NINE)
+    return shopping_list, a_problem(shopping_list, [rtx, fan, *more_offers], FREE_AT_BOTH)
+
+
+def test_an_incomplete_plan_buys_the_rest_and_ignores_the_offers_of_its_unfulfillable_line() -> None:
+    shopping_list, problem = rtx_short_of_stock()
+
+    plan = plan_of(shopping_list, problem, allocate(2, "kabum-fan", 1))
+
+    assert plan.unfulfillable_lines == (
+        UnfulfillableLine(1, "RTX 5070", Quantity(3), UnfulfillableReason.INSUFFICIENT_STOCK, TDK_REFS, 2),
+    )
+    assert plan.unfulfillable_lines[0].description == "insufficient stock (2 of 3)"
+    assert plan.is_complete is False
+    assert [item.line_number for item in plan.source_orders[0].items] == [2]
+    assert plan.data_as_of == NINE
+    assert plan.cheapest_per_item_total == plan.real_total == Money.of("20.00")
+
+
+def test_the_lines_left_out_by_the_solver_join_the_others_in_line_order() -> None:
+    shopping_list = a_shopping_list(FAN_DRAFT, RTX_DRAFT, LineDraft("SSD", 1, ("ssd",), False, ()))
+    offers = [
+        an_offer("kabum-fan", "fan", KABUM, {CARD: "20.00"}),
+        an_offer("kabum-ssd", "ssd", KABUM, {PIX: "400.00"}),
+    ]
+    problem = a_problem(shopping_list, offers, FREE_AT_BOTH)
+    solution = PlanSolution((allocate(3, "kabum-ssd", 1, PIX),), True, uncovered_lines=frozenset({1}))
+
+    plan = BuyPlan.from_solution(BuyPlanId.new(), shopping_list, problem, solution, NOW)
+
+    assert [(line.line_number, line.reason, line.refs) for line in plan.unfulfillable_lines] == [
+        (1, UnfulfillableReason.NO_VALID_COMBINATION, ("TDK-000200",)),
+        (2, UnfulfillableReason.NO_OFFERS, TDK_REFS),
+    ]
+    assert plan.cheapest_per_item_total == Money.of("400.00")
+
+
+@pytest.mark.parametrize("deadline", [None, DEADLINE])
+def test_a_plan_that_buys_nothing_has_zero_totals_and_no_as_of(deadline: date | None) -> None:
+    shopping_list = a_shopping_list(RTX_DRAFT)
+    problem = a_deadline_problem(shopping_list, [], deadline)
+
+    plan = plan_of(shopping_list, problem)
+
+    assert plan.source_orders == ()
+    assert plan.pay_now == plan.cashback == plan.real_total == plan.optimistic_real_total == Money.zero()
+    assert (plan.data_as_of, plan.uses_stale_data) == (None, False)
+    assert (plan.deadline, plan.deadline_met, plan.late_items) == (deadline, None, ())
+    assert (plan.is_complete, plan.proven_optimal, plan.single_store) == (False, True, None)
+    assert plan.cheapest_per_item_saving is not None
+    assert (plan.cheapest_per_item_saving.amount, plan.cheapest_per_item_saving.percent) == (Money.zero(), Decimal(0))
+
+
+def test_an_incomplete_plan_whose_items_arrive_on_time_meets_its_deadline() -> None:
+    shopping_list = a_shopping_list(RTX_DRAFT, FAN_DRAFT)
+    offers = [an_offer("kabum-fan", "fan", KABUM, {CARD: "20.00"}, expected_arrival=DEADLINE)]
+    problem = a_deadline_problem(shopping_list, offers, DEADLINE)
+
+    plan = plan_of(shopping_list, problem, allocate(2, "kabum-fan", 1))
+
+    assert (plan.deadline_met, plan.is_complete) == (True, False)
+
+
+def test_a_plan_needs_an_order_or_an_unfulfillable_line() -> None:
+    with pytest.raises(ValueError, match="needs an order or an unfulfillable line"):
+        BuyPlan(BuyPlanId.new(), ShoppingListId.new(), NOW, ())
+
+
+def test_a_line_cannot_be_both_bought_and_unfulfillable() -> None:
+    order = SourceOrder(KABUM, (a_planned_item("kabum-ssd", CARD),), Money.zero())
+    ssd = UnfulfillableLine(1, "SSD", Quantity(1), UnfulfillableReason.NO_OFFERS, ())
+
+    with pytest.raises(ValueError, match="line 1 is both bought and unfulfillable"):
+        BuyPlan(BuyPlanId.new(), ShoppingListId.new(), NOW, (order,), unfulfillable_lines=(ssd,))
+
+
+@pytest.mark.parametrize(
+    ("allocations", "uncovered_lines", "message"),
+    [
+        ((("kabum-fan", 2),), frozenset({2}), "for unfulfillable line 2"),
+        ((), frozenset({1, 2}), r"unknown lines \[1\]"),
+        ((), frozenset({7}), r"unknown lines \[7\]"),
+        ((), frozenset[int](), "line 2 needs 1 units"),
+    ],
+    ids=["buys a line left out", "leaves out a line already set apart", "unknown line", "forgets a line"],
+)
+def test_a_solution_that_contradicts_its_uncovered_lines_is_rejected(
+    allocations: tuple[tuple[str, int], ...], uncovered_lines: frozenset[int], message: str
+) -> None:
+    shopping_list, problem = rtx_short_of_stock()
+    bought = tuple(allocate(line_number, offer_id, 1) for offer_id, line_number in allocations)
+    solution = PlanSolution(bought, True, uncovered_lines=uncovered_lines)
+
+    with pytest.raises(ValueError, match=message):
+        BuyPlan.from_solution(BuyPlanId.new(), shopping_list, problem, solution, NOW)
+
+
+def two_items_and_their_single_store() -> tuple[ShoppingList, PlanProblem, PlanSolution]:
+    """The issue's savings: R$ 18,022.10 over two orders against R$ 19,980.00 at Kabum alone."""
+    shopping_list = a_shopping_list(
+        LineDraft("RTX 5070", 1, ("rtx",), False, ()), LineDraft("Ryzen 9", 1, ("ryzen",), False, ())
+    )
+    offers = [
+        an_offer("kabum-rtx", "rtx", KABUM, {CARD: "10000.00"}, seen_at=EIGHT),
+        an_offer("pichau-rtx", "rtx", PICHAU, {CARD: "8042.10"}, seen_at=NINE),
+        an_offer("kabum-ryzen", "ryzen", KABUM, {CARD: "9980.00"}, seen_at=NINE),
+    ]
+    kabum_alone = SingleStoreSolution((allocate(1, "kabum-rtx", 1), allocate(2, "kabum-ryzen", 1)))
+    solution = PlanSolution(
+        (allocate(1, "pichau-rtx", 1), allocate(2, "kabum-ryzen", 1)), True, single_store=kabum_alone
+    )
+    return shopping_list, a_problem(shopping_list, offers, FREE_AT_BOTH), solution
+
+
+def test_the_saving_against_the_single_store_names_the_store() -> None:
+    plan = BuyPlan.from_solution(BuyPlanId.new(), *two_items_and_their_single_store(), NOW)
+
+    assert plan.real_total == Money.of("18022.10")
+    assert plan.single_store is not None
+    assert (plan.single_store.order_group, plan.single_store.total) == (KABUM, Money.of("19980.00"))
+    assert plan.single_store_saving is not None
+    assert plan.single_store_saving.amount == Money.of("1957.90")
+    assert plan.single_store_saving.percent == Decimal("9.8")
+
+
+def test_an_older_offer_used_only_by_a_baseline_does_not_change_the_as_of() -> None:
+    plan = BuyPlan.from_solution(BuyPlanId.new(), *two_items_and_their_single_store(), NOW)
+
+    assert plan.data_as_of == NINE
+
+
+def test_a_single_store_solution_over_two_orders_is_rejected() -> None:
+    shopping_list, problem, solution = two_items_and_their_single_store()
+    two_orders = PlanSolution(solution.allocations, True, single_store=SingleStoreSolution(solution.allocations))
+
+    with pytest.raises(ValueError, match="has 2 orders"):
+        BuyPlan.from_solution(BuyPlanId.new(), shopping_list, problem, two_orders, NOW)
+
+
+@pytest.mark.parametrize(
+    ("bought", "expected_baseline"),
+    [("kabum-ssd", "480.00"), ("pichau-ssd", "300.00")],
+    ids=["on-time plan", "plan three days late"],
+)
+def test_the_cheapest_offer_per_item_may_be_as_late_as_the_plan_but_not_later(
+    bought: str, expected_baseline: str
+) -> None:
+    shopping_list = a_shopping_list(SSD_DRAFT)
+    offers = [
+        an_offer("kabum-ssd", "ssd-1tb", KABUM, {CARD: "480.00"}, expected_arrival=DEADLINE),
+        an_offer("pichau-ssd", "ssd-1tb", PICHAU, {CARD: "300.00"}, expected_arrival=MONDAY_AFTER),
+        an_offer("pichau-ssd-2", "ssd-1tb", PICHAU, {CARD: "100.00"}, expected_arrival=date(2027, 1, 19)),
+    ]
+    problem = a_deadline_problem(shopping_list, offers, DEADLINE)
+
+    plan = plan_of(shopping_list, problem, allocate(1, bought, 1))
+
+    assert plan.cheapest_per_item_total == Money.of(expected_baseline)

@@ -2,17 +2,21 @@ from cava.core.planning.application.ports.shopping_list_repository import Shoppi
 from cava.core.planning.application.queries.get_plan import (
     AppliedCouponView,
     BuyPlanView,
+    CheapestPerItemView,
     EarnedCashbackView,
     ExtraItemView,
     LateItemView,
     OptimisticOrderView,
     PlannedItemView,
+    SingleStoreView,
     SourceOrderView,
+    UnfulfillableLineView,
 )
 from cava.core.planning.application.queries.list_plans import BuyPlanSummary
 from cava.core.planning.domain.buy_plan import AppliedCoupon, BuyPlan, ExtraItem, LateItem, PlannedItem, SourceOrder
 from cava.core.planning.domain.cashback import EarnedCashback
 from cava.core.planning.domain.coupon import CouponCode
+from cava.core.planning.domain.plan_problem import UnfulfillableLine
 from cava.core.planning.domain.shopping_list import ShoppingList
 
 
@@ -34,6 +38,11 @@ def to_buy_plan_view(plan: BuyPlan, shopping_list_name: str) -> BuyPlanView:
         deadline=plan.deadline,
         deadline_met=plan.deadline_met,
         late_items=tuple(_to_late_item_view(late) for late in plan.late_items),
+        is_complete=plan.is_complete,
+        unfulfillable_lines=tuple(_to_unfulfillable_line_view(line) for line in plan.unfulfillable_lines),
+        proven_optimal=plan.proven_optimal,
+        single_store=_to_single_store_view(plan),
+        cheapest_per_item=_to_cheapest_per_item_view(plan),
     )
 
 
@@ -51,6 +60,8 @@ def to_buy_plan_summary(plan: BuyPlan, shopping_list_name: str) -> BuyPlanSummar
         uses_stale_data=plan.uses_stale_data,
         deadline=plan.deadline,
         deadline_met=plan.deadline_met,
+        is_complete=plan.is_complete,
+        proven_optimal=plan.proven_optimal,
     )
 
 
@@ -143,4 +154,41 @@ def _to_late_item_view(late: LateItem) -> LateItemView:
         quantity=late.quantity.units,
         expected_arrival=late.expected_arrival,
         days_late=late.days_late,
+        refs=late.refs,
+    )
+
+
+def _to_unfulfillable_line_view(line: UnfulfillableLine) -> UnfulfillableLineView:
+    return UnfulfillableLineView(
+        line_number=line.line_number,
+        label=line.label,
+        quantity=line.quantity.units,
+        reason=line.reason.value,
+        available_units=line.available_units,
+        description=line.description,
+        refs=line.refs,
+    )
+
+
+def _to_single_store_view(plan: BuyPlan) -> SingleStoreView | None:
+    if plan.single_store is None or plan.single_store_saving is None:
+        return None
+    order_group = plan.single_store.order_group
+    return SingleStoreView(
+        source=order_group.source,
+        seller=order_group.seller,
+        display_name=order_group.display_name,
+        total=plan.single_store.total,
+        saving=plan.single_store_saving.amount,
+        saving_percent=plan.single_store_saving.percent,
+    )
+
+
+def _to_cheapest_per_item_view(plan: BuyPlan) -> CheapestPerItemView | None:
+    if plan.cheapest_per_item_total is None or plan.cheapest_per_item_saving is None:
+        return None
+    return CheapestPerItemView(
+        total=plan.cheapest_per_item_total,
+        saving=plan.cheapest_per_item_saving.amount,
+        saving_percent=plan.cheapest_per_item_saving.percent,
     )

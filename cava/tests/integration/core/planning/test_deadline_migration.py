@@ -26,7 +26,7 @@ from cava.core.planning.infrastructure.persistence.sqlite_values import instant_
 from cava.core.shared_kernel.money import Money
 from cava.core.shared_kernel.result import Ok
 
-BEFORE_DEADLINE = "planning_0006"
+BEFORE_DEADLINE, WITH_DEADLINE = "planning_0006", "planning_0007"
 NOW = datetime(2026, 12, 20, 17, 0, tzinfo=UTC)
 CARD = PaymentMethod.CARD
 NEW_COLUMNS = {
@@ -133,6 +133,7 @@ def test_downgrading_drops_the_deadline_and_keeps_every_list_order_and_item(engi
     buy_plans, shopping_lists = SqliteBuyPlanRepository(engine), SqliteShoppingListRepository(engine)
     shopping_lists.add(created.value)
     buy_plans.add(plan)
+    migrate(engine, WITH_DEADLINE, down=True)  # so that only the columns of this migration differ below
     saved_rows = rows_without_the_new_columns(engine)
     assert all(len(rows) == 1 for rows in saved_rows.values())
 

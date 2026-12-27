@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
@@ -13,7 +14,12 @@ from cava.core.planning.domain.coupon import (
     CouponVerification,
 )
 from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
-from cava.core.planning.domain.plan_problem import LinesWithoutOffers, MissingShippingRules, PlanProblem
+from cava.core.planning.domain.plan_problem import (
+    MissingShippingRules,
+    PlanProblem,
+    UnfulfillableLine,
+    UnfulfillableReason,
+)
 from cava.core.planning.domain.shopping_list import Line, UsefulExtra
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, ProductId, Quantity
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
@@ -65,32 +71,44 @@ def built(lines: list[Line], offers: list[Offer], rules: tuple[ShippingRule, ...
             pytest.fail(f"unexpected rejection: {rejected.message}")
 
 
-def test_lines_without_any_candidate_offer_are_rejected_in_line_order() -> None:
-    lines = [a_line(1, "Ryzen", "ryzen"), a_line(2, "SSD", "ssd"), a_line(3, "Cabo", "cabo")]
-    offers = [an_offer("kabum-ssd", "ssd", KABUM)]
+ONLY_STALE = UnfulfillableReason.ONLY_STALE_OFFERS
+ONLY_UNDATED = UnfulfillableReason.ONLY_UNDATED_OFFERS
+NO_OFFERS = UnfulfillableReason.NO_OFFERS
+INSUFFICIENT_STOCK = UnfulfillableReason.INSUFFICIENT_STOCK
 
-    assert PlanProblem.build(lines, offers, free_shipping(KABUM), planned_at=PLANNED_AT) == Err(
-        LinesWithoutOffers(("Ryzen", "Cabo"))
-    )
+
+def left_out(line: Line, reason: UnfulfillableReason, available_units: int | None = None) -> UnfulfillableLine:
+    return UnfulfillableLine(line.line_number, line.label, line.quantity, reason, line.refs, available_units)
+
+
+def test_lines_without_any_candidate_offer_are_unfulfillable_in_line_order() -> None:
+    ryzen, ssd, cabo = a_line(1, "Ryzen", "ryzen"), a_line(2, "SSD", "ssd"), a_line(3, "Cabo", "cabo")
+
+    problem = built([ryzen, ssd, cabo], [an_offer("kabum-ssd", "ssd", KABUM)], free_shipping(KABUM))
+
+    assert problem.unfulfillable_lines == (left_out(ryzen, NO_OFFERS), left_out(cabo, NO_OFFERS))
+    assert problem.lines == (ssd,)
 
 
 def test_a_line_whose_only_offer_has_zero_stock_has_no_offers() -> None:
-    result = PlanProblem.build(
-        [a_line(1, "SSD", "ssd")], [an_offer("kabum-ssd", "ssd", KABUM, stock=0)], (), planned_at=PLANNED_AT
-    )
+    line = a_line(1, "SSD", "ssd")
 
-    assert result == Err(LinesWithoutOffers(("SSD",)))
+    problem = built([line], [an_offer("kabum-ssd", "ssd", KABUM, stock=0)], ())
+
+    assert problem.unfulfillable_lines == (left_out(line, NO_OFFERS),)
+    assert (problem.lines, problem.offers) == ((), ())
 
 
 def test_a_used_offer_is_not_a_candidate_for_a_new_only_line() -> None:
-    offers = [an_offer("kabum-ssd", "ssd", KABUM, condition=Condition.USED)]
+    line = a_line(1, "SSD", "ssd")
 
-    assert PlanProblem.build([a_line(1, "SSD", "ssd")], offers, free_shipping(KABUM), planned_at=PLANNED_AT) == Err(
-        LinesWithoutOffers(("SSD",))
-    )
+    problem = built([line], [an_offer("kabum-ssd", "ssd", KABUM, condition=Condition.USED)], free_shipping(KABUM))
+
+    assert problem.unfulfillable_lines == (left_out(line, NO_OFFERS),)
+    assert problem.offers == ()
 
 
-def test_lines_without_offers_are_reported_before_missing_shipping_rules() -> None:
+def test_an_unfulfillable_line_does_not_hide_the_missing_shipping_rule_of_another_line() -> None:
     result = PlanProblem.build(
         [a_line(1, "SSD", "ssd"), a_line(2, "Cabo", "cabo")],
         [an_offer("kabum-ssd", "ssd", KABUM)],
@@ -98,7 +116,7 @@ def test_lines_without_offers_are_reported_before_missing_shipping_rules() -> No
         planned_at=PLANNED_AT,
     )
 
-    assert result == Err(LinesWithoutOffers(("Cabo",)))
+    assert result == Err(MissingShippingRules((KABUM,)))
 
 
 def test_missing_shipping_rules_are_reported_only_for_groups_of_candidate_offers_sorted() -> None:
@@ -379,7 +397,7 @@ def test_the_planning_instant_cannot_be_naive() -> None:
         )
 
 
-def test_coupon_input_is_validated_even_when_the_problem_is_rejected() -> None:
+def test_coupon_input_is_validated_even_when_no_line_can_be_bought() -> None:
     with pytest.raises(ValueError, match="two coupons TATU10 at Kabum"):
         PlanProblem.build(
             [a_line(1, "SSD", "ssd")],
@@ -390,10 +408,14 @@ def test_coupon_input_is_validated_even_when_the_problem_is_rejected() -> None:
         )
 
 
-def test_valid_coupons_do_not_change_a_rejection() -> None:
-    result = PlanProblem.build([a_line(1, "SSD", "ssd")], [], (), coupons=[a_coupon("TATU10")], planned_at=PLANNED_AT)
+def test_coupons_without_a_line_to_buy_are_dropped() -> None:
+    line = a_line(1, "SSD", "ssd")
 
-    assert result == Err(LinesWithoutOffers(("SSD",)))
+    result = PlanProblem.build([line], [], (), coupons=[a_coupon("TATU10")], planned_at=PLANNED_AT)
+
+    assert isinstance(result, Ok)
+    assert result.value.unfulfillable_lines == (left_out(line, NO_OFFERS),)
+    assert result.value.coupons == ()
 
 
 @pytest.mark.parametrize(
@@ -645,15 +667,12 @@ def test_a_useful_extra_that_cannot_be_bought_is_left_out(pasta_offers: list[Off
 
 
 def test_a_useful_extra_offer_never_covers_a_line_without_offers() -> None:
-    result = PlanProblem.build(
-        [a_line(1, "SSD", "ssd")],
-        [an_offer("kabum-pasta", "pasta", KABUM)],
-        free_shipping(KABUM),
-        useful_extras=(PASTA,),
-        planned_at=PLANNED_AT,
-    )
+    line = a_line(1, "SSD", "ssd")
 
-    assert result == Err(LinesWithoutOffers(("SSD",)))
+    problem = built_with_extras([line], [an_offer("kabum-pasta", "pasta", KABUM)], PASTA)
+
+    assert problem.unfulfillable_lines == (left_out(line, NO_OFFERS),)
+    assert (problem.lines, problem.offers, problem.candidate_offers_for_extra(PASTA)) == ((), (), ())
 
 
 def test_a_coupon_eligible_only_for_a_useful_extra_is_usable() -> None:
@@ -762,23 +781,17 @@ def test_a_failing_source_without_offers_changes_nothing() -> None:
     [(STALE_PICHAU_SSD, frozenset[str]()), (RECENT_PICHAU_SSD, frozenset({"Pichau"}))],
     ids=["too old", "failing source"],
 )
-def test_a_line_with_only_stale_offers_is_rejected_and_named_as_such(
+def test_a_line_with_only_stale_offers_is_unfulfillable_for_that_reason(
     pichau_ssd: Offer, failing: frozenset[str]
 ) -> None:
-    lines = [SSD_LINE, a_line(2, "Cabo", "cabo"), a_line(3, "Fan", "fan")]
+    cabo, fan = a_line(2, "Cabo", "cabo"), a_line(3, "Fan", "fan")
     offers = [pichau_ssd, an_offer("kabum-fan", "fan", KABUM)]
 
-    result = PlanProblem.build(
-        lines, offers, free_shipping(KABUM, PICHAU), planned_at=PLANNED_AT, failing_sources=failing
-    )
+    problem = built_with_staleness(offers, lines=(SSD_LINE, cabo, fan), failing=tuple(failing))
 
-    assert result == Err(LinesWithoutOffers(("SSD", "Cabo"), stale_only_labels=("SSD",)))
-    assert isinstance(result, Err)
-    assert result.error.message == "no offers for: SSD, Cabo (only stale offers for: SSD)"
-
-
-def test_the_rejection_does_not_mention_stale_offers_when_there_are_none() -> None:
-    assert LinesWithoutOffers(("SSD", "Cabo")).message == "no offers for: SSD, Cabo"
+    assert problem.unfulfillable_lines == (left_out(SSD_LINE, ONLY_STALE), left_out(cabo, NO_OFFERS))
+    assert [line.description for line in problem.unfulfillable_lines] == ["only stale offers", "no offers"]
+    assert problem.lines == (fan,)
 
 
 @pytest.mark.parametrize(
@@ -794,19 +807,17 @@ def test_the_rejection_does_not_mention_stale_offers_when_there_are_none() -> No
 )
 @pytest.mark.parametrize("include_stale", [False, True])
 def test_including_stale_offers_relaxes_neither_condition_nor_stock(useless_offer: Offer, include_stale: bool) -> None:
-    result = PlanProblem.build(
-        [SSD_LINE], [useless_offer], free_shipping(PICHAU), planned_at=PLANNED_AT, include_stale=include_stale
-    )
+    problem = built_with_staleness([useless_offer], include_stale=include_stale)
 
-    assert result == Err(LinesWithoutOffers(("SSD",), stale_only_labels=()))
+    assert problem.unfulfillable_lines == (left_out(SSD_LINE, NO_OFFERS),)
 
 
 def test_a_stale_used_offer_is_named_when_the_line_allows_used() -> None:
     used_ssd = an_offer("pichau-ssd", "ssd", PICHAU, seen_at=STALE_SEEN_AT, condition=Condition.USED)
 
-    result = PlanProblem.build([USED_SSD_LINE], [used_ssd], free_shipping(PICHAU), planned_at=PLANNED_AT)
+    problem = built_with_staleness([used_ssd], lines=(USED_SSD_LINE,))
 
-    assert result == Err(LinesWithoutOffers(("SSD",), stale_only_labels=("SSD",)))
+    assert problem.unfulfillable_lines == (left_out(USED_SSD_LINE, ONLY_STALE),)
 
 
 def test_a_source_with_only_stale_offers_needs_a_shipping_fee_only_when_they_are_included() -> None:
@@ -902,7 +913,7 @@ def build_for_deadline(
     rules: tuple[ShippingRule, ...] = free_shipping(KABUM, PICHAU),
     include_stale: bool = False,
     useful_extras: tuple[UsefulExtra, ...] = (),
-) -> Result[PlanProblem, LinesWithoutOffers | MissingShippingRules]:
+) -> Result[PlanProblem, MissingShippingRules]:
     return PlanProblem.build(
         lines,
         offers,
@@ -943,40 +954,51 @@ def test_with_a_deadline_offers_without_an_arrival_are_left_out() -> None:
     assert result.value.order_groups() == (KABUM,)
 
 
-def test_a_line_with_only_undated_offers_is_rejected_and_named_as_such() -> None:
-    lines = (SSD_LINE, a_line(2, "Cabo", "cabo"), a_line(3, "Fan", "fan"))
+def reasons_for_deadline(
+    offers: list[Offer],
+    *,
+    lines: tuple[Line, ...] = (SSD_LINE,),
+    deadline: date | None = DEADLINE,
+    include_stale: bool = False,
+) -> tuple[UnfulfillableLine, ...]:
+    result = build_for_deadline(offers, lines=lines, deadline=deadline, include_stale=include_stale)
+    assert isinstance(result, Ok)
+    return result.value.unfulfillable_lines
+
+
+def test_a_line_with_only_undated_offers_is_unfulfillable_for_that_reason() -> None:
+    cabo, fan_line = a_line(2, "Cabo", "cabo"), a_line(3, "Fan", "fan")
     fan = an_offer("kabum-fan", "fan", KABUM, expected_arrival=DEADLINE)
 
-    result = build_for_deadline([UNDATED_SSD, fan], lines=lines)
+    unfulfillable = reasons_for_deadline([UNDATED_SSD, fan], lines=(SSD_LINE, cabo, fan_line))
 
-    assert result == Err(LinesWithoutOffers(("SSD", "Cabo"), undated_only_labels=("SSD",)))
-    assert isinstance(result, Err)
-    assert result.error.message == "no offers for: SSD, Cabo (only offers without an arrival date for: SSD)"
+    assert unfulfillable == (left_out(SSD_LINE, ONLY_UNDATED), left_out(cabo, NO_OFFERS))
+    assert unfulfillable[0].description == "only offers without an arrival date"
 
 
-def test_the_rejection_names_stale_lines_before_undated_ones() -> None:
+def test_each_line_gets_its_own_reason() -> None:
+    fan_line = a_line(2, "Fan", "fan")
     stale_ssd = an_offer("kabum-ssd", "ssd", KABUM, seen_at=STALE_SEEN_AT, expected_arrival=DEADLINE)
     undated_fan = an_offer("kabum-fan", "fan", KABUM)
 
-    result = build_for_deadline([stale_ssd, undated_fan], lines=(SSD_LINE, a_line(2, "Fan", "fan")))
-
-    assert result == Err(LinesWithoutOffers(("SSD", "Fan"), ("SSD",), ("Fan",)))
-    assert isinstance(result, Err)
-    assert result.error.message == (
-        "no offers for: SSD, Fan (only stale offers for: SSD) (only offers without an arrival date for: Fan)"
+    assert reasons_for_deadline([stale_ssd, undated_fan], lines=(SSD_LINE, fan_line)) == (
+        left_out(SSD_LINE, ONLY_STALE),
+        left_out(fan_line, ONLY_UNDATED),
     )
+
+
+def test_a_line_with_a_stale_offer_and_an_undated_one_has_only_stale_offers() -> None:
+    stale_ssd = an_offer("kabum-ssd", "ssd", KABUM, seen_at=STALE_SEEN_AT, expected_arrival=DEADLINE)
+
+    assert reasons_for_deadline([UNDATED_SSD, stale_ssd]) == (left_out(SSD_LINE, ONLY_STALE),)
 
 
 def test_a_line_whose_only_offer_is_stale_and_undated_is_reported_as_plainly_without_offers() -> None:
-    stale_and_undated = an_offer("kabum-ssd", "ssd", KABUM, seen_at=STALE_SEEN_AT)
+    offers = [an_offer("kabum-ssd", "ssd", KABUM, seen_at=STALE_SEEN_AT)]
 
-    assert build_for_deadline([stale_and_undated]) == Err(LinesWithoutOffers(("SSD",)))
-    assert build_for_deadline([stale_and_undated], include_stale=True) == Err(
-        LinesWithoutOffers(("SSD",), undated_only_labels=("SSD",))
-    )
-    assert build_for_deadline([stale_and_undated], deadline=None) == Err(
-        LinesWithoutOffers(("SSD",), stale_only_labels=("SSD",))
-    )
+    assert reasons_for_deadline(offers) == (left_out(SSD_LINE, NO_OFFERS),)
+    assert reasons_for_deadline(offers, include_stale=True) == (left_out(SSD_LINE, ONLY_UNDATED),)
+    assert reasons_for_deadline(offers, deadline=None) == (left_out(SSD_LINE, ONLY_STALE),)
 
 
 @pytest.mark.parametrize(
@@ -988,7 +1010,7 @@ def test_a_line_whose_only_offer_is_stale_and_undated_is_reported_as_plainly_wit
     ids=["used", "out of stock"],
 )
 def test_an_undated_offer_the_line_could_not_buy_anyway_is_not_named(useless_offer: Offer) -> None:
-    assert build_for_deadline([useless_offer]) == Err(LinesWithoutOffers(("SSD",)))
+    assert reasons_for_deadline([useless_offer]) == (left_out(SSD_LINE, NO_OFFERS),)
 
 
 def test_included_stale_offers_follow_the_deadline_rules() -> None:
@@ -1035,3 +1057,153 @@ def test_a_useful_extra_must_arrive_on_time(
 
     assert isinstance(result, Ok)
     assert result.value.candidate_offers_for_extra(PASTA) == ((pasta,) if is_candidate else ())
+
+
+def a_line_of(quantity: int, line_number: int = 1, label: str = "SSD", *, refs: tuple[str, ...] = ()) -> Line:
+    return Line(line_number, label, Quantity(quantity), (ProductId(label.lower()),), False, refs)
+
+
+def with_limit(offer: Offer, per_customer_limit: int) -> Offer:
+    return replace(offer, per_customer_limit=per_customer_limit)
+
+
+@pytest.mark.parametrize(
+    ("offers", "available_units"),
+    [
+        ([an_offer("kabum-ssd", "ssd", KABUM, stock=2)], 2),
+        ([an_offer("kabum-ssd", "ssd", KABUM, stock=1), an_offer("pichau-ssd", "ssd", PICHAU, stock=1)], 2),
+        ([with_limit(an_offer("kabum-ssd", "ssd", KABUM, stock=9), 1)], 1),
+        ([with_limit(an_offer("kabum-ssd", "ssd", KABUM), 2)], 2),
+        (
+            [
+                an_offer("kabum-ssd", "ssd", KABUM, stock=1),
+                an_offer("pichau-ssd", "ssd", PICHAU, seen_at=STALE_SEEN_AT),
+                an_offer("used-ssd", "ssd", PICHAU, condition=Condition.USED),
+                an_offer("gone-ssd", "ssd", PICHAU, stock=0),
+            ],
+            1,
+        ),
+    ],
+    ids=["one offer", "two offers", "limit below stock", "limit alone", "usable offers only"],
+)
+def test_a_line_whose_usable_offers_have_too_few_units_has_insufficient_stock(
+    offers: list[Offer], available_units: int
+) -> None:
+    line = a_line_of(3, refs=("TDK-000101", "TDK-000104"))
+
+    problem = built([line], offers, free_shipping(KABUM, PICHAU))
+
+    [unfulfillable] = problem.unfulfillable_lines
+    assert unfulfillable == left_out(line, INSUFFICIENT_STOCK, available_units)
+    assert unfulfillable.refs == ("TDK-000101", "TDK-000104")
+    assert unfulfillable.description == f"insufficient stock ({available_units} of 3)"
+    assert (problem.lines, problem.offers) == ((), ())
+
+
+@pytest.mark.parametrize(
+    "offers",
+    [
+        [an_offer("kabum-ssd", "ssd", KABUM, stock=3)],
+        [an_offer("kabum-ssd", "ssd", KABUM, stock=1), an_offer("pichau-ssd", "ssd", PICHAU)],
+    ],
+    ids=["exactly enough", "one offer without a known limit"],
+)
+def test_a_line_with_enough_units_can_be_bought(offers: list[Offer]) -> None:
+    line = a_line_of(3)
+
+    problem = built([line], offers, free_shipping(KABUM, PICHAU))
+
+    assert (problem.lines, problem.unfulfillable_lines) == ((line,), ())
+
+
+def test_units_without_an_arrival_do_not_count_towards_the_stock_of_a_line_with_a_deadline() -> None:
+    line = a_line_of(2)
+    dated = an_offer("kabum-ssd", "ssd", KABUM, stock=1, expected_arrival=DEADLINE)
+
+    assert reasons_for_deadline([dated, UNDATED_SSD], lines=(line,)) == (left_out(line, INSUFFICIENT_STOCK, 1),)
+
+
+def test_a_source_needed_only_by_an_unfulfillable_line_influences_nothing() -> None:
+    fan_line = a_line_of(1, 2, "Fan")
+    pasta_at_pichau = an_offer("pichau-pasta", "pasta", PICHAU)
+    offers = [an_offer("pichau-ssd", "ssd", PICHAU, stock=2), an_offer("kabum-fan", "fan", KABUM), pasta_at_pichau]
+
+    result = PlanProblem.build(
+        [a_line_of(3), fan_line],
+        offers,
+        free_shipping(KABUM),
+        planned_at=PLANNED_AT,
+        coupons=[a_coupon("PICHAU50", PICHAU)],
+        cashback_rules=[a_cashback_rule("Pichau")],
+        useful_extras=[PASTA],
+    )
+
+    assert isinstance(result, Ok)
+    problem = result.value
+    assert problem.lines == (fan_line,)
+    assert [offer.offer_id.value for offer in problem.offers] == ["kabum-fan"]
+    assert (problem.coupons, problem.cashback_rules, problem.order_groups()) == ((), (), (KABUM,))
+
+
+def test_a_coupon_only_for_an_unfulfillable_line_is_dropped_at_a_shared_source() -> None:
+    offers = [an_offer("kabum-ssd", "ssd", KABUM, stock=2), an_offer("kabum-fan", "fan", KABUM)]
+
+    problem = built_with_staleness(
+        offers, lines=(a_line_of(3), a_line_of(1, 2, "Fan")), coupons=(a_coupon("SSD50", eligible=("ssd",)),)
+    )
+
+    assert problem.coupons == ()
+
+
+def test_the_product_of_an_unfulfillable_line_is_never_a_useful_extra() -> None:
+    ssd_extra = UsefulExtra("SSD extra", (ProductId("ssd"),))
+    offers = [an_offer("kabum-ssd", "ssd", KABUM, stock=2), an_offer("kabum-fan", "fan", KABUM)]
+
+    problem = built_with_extras([a_line_of(3), a_line_of(1, 2, "Fan")], offers, ssd_extra)
+
+    assert [offer.offer_id.value for offer in problem.offers] == ["kabum-fan"]
+    assert problem.candidate_offers_for_extra(ssd_extra) == ()
+
+
+@pytest.mark.parametrize(("reason", "available_units"), [(NO_OFFERS, 2), (INSUFFICIENT_STOCK, None)])
+def test_available_units_belong_to_insufficient_stock_only(
+    reason: UnfulfillableReason, available_units: int | None
+) -> None:
+    with pytest.raises(ValueError, match="available units"):
+        left_out(SSD_LINE, reason, available_units)
+
+
+def test_the_reasons_have_stable_codes() -> None:
+    # Saved in the database and shown to other contexts (D5).
+    assert [reason.value for reason in UnfulfillableReason] == [
+        "only_stale_offers",
+        "only_undated_offers",
+        "no_offers",
+        "insufficient_stock",
+        "no_valid_combination",
+    ]
+    no_combination = left_out(SSD_LINE, UnfulfillableReason.NO_VALID_COMBINATION)
+    assert no_combination.description == "no valid combination of offers"
+
+
+def test_a_problem_without_some_lines_drops_what_only_they_could_use() -> None:
+    fan_line = a_line_of(1, 2, "Fan")
+    ssd_coupon, fan_coupon = a_coupon("SSD50", eligible=("ssd",)), a_coupon("FAN5", eligible=("fan",))
+    offers = [
+        an_offer("kabum-ssd", "ssd", KABUM),
+        an_offer("pichau-ssd", "ssd", PICHAU),
+        an_offer("kabum-fan", "fan", KABUM),
+        an_offer("kabum-pasta", "pasta", KABUM),
+        an_offer("pichau-pasta", "pasta", PICHAU),
+    ]
+    problem = built_with_staleness(
+        offers, lines=(SSD_LINE, fan_line), coupons=(ssd_coupon, fan_coupon), useful_extras=(PASTA,)
+    )
+
+    without_ssd = problem.without_lines({1})
+
+    assert len(problem.offers) == 5
+    assert without_ssd.lines == (fan_line,)
+    assert [offer.offer_id.value for offer in without_ssd.offers] == ["kabum-fan", "kabum-pasta"]
+    assert without_ssd.coupons == (fan_coupon,)
+    assert without_ssd.requested_products == problem.requested_products

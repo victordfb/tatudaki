@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from datetime import date, datetime
+from decimal import Decimal
 from uuid import UUID
 
 from cava.core.shared_kernel.messaging import Query
@@ -45,6 +46,42 @@ class LateItemView:
     quantity: int
     expected_arrival: date
     days_late: int  # calendar days
+    refs: tuple[str, ...] = ()  # the line's; none for extras
+
+
+@dataclass(frozen=True, slots=True)
+class UnfulfillableLineView:
+    """A requested line the plan does not buy at all."""
+
+    line_number: int
+    label: str
+    quantity: int
+    # "only_stale_offers" | "only_undated_offers" | "no_offers" | "insufficient_stock" | "no_valid_combination"
+    reason: str
+    available_units: int | None  # set only for "insufficient_stock"
+    description: str
+    refs: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SingleStoreView:
+    """The cheapest way to buy everything the plan covers in one order, and what the plan saves against it."""
+
+    source: str
+    seller: str | None
+    display_name: str
+    total: Money  # a real total: shipping, verified coupons and cashback included
+    saving: Money
+    saving_percent: Decimal  # of the total above, one decimal place
+
+
+@dataclass(frozen=True, slots=True)
+class CheapestPerItemView:
+    """Buying each item where its unit price is lowest, shipping included, and what the plan saves against it."""
+
+    total: Money
+    saving: Money  # negative when that choice breaks a rule the plan respects and costs less
+    saving_percent: Decimal  # of the total above, one decimal place
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,11 +144,16 @@ class BuyPlanView:
     real_total: Money
     optimistic_cashback: Money
     optimistic_real_total: Money
-    data_as_of: datetime | None  # oldest price the plan buys at; None: unknown, saved before it was recorded
+    data_as_of: datetime | None  # oldest price the plan buys at; None: nothing bought, or not recorded
     uses_stale_data: bool
     deadline: date | None
-    deadline_met: bool | None  # None: the plan has no deadline
+    deadline_met: bool | None  # None: the plan has no deadline, or buys nothing
     late_items: tuple[LateItemView, ...]  # the latest first
+    is_complete: bool  # False: some lines are unfulfillable
+    unfulfillable_lines: tuple[UnfulfillableLineView, ...]
+    proven_optimal: bool | None  # False: a cheaper plan may exist; None: saved before it was recorded
+    single_store: SingleStoreView | None  # None: no store sells everything, none was proven, or not recorded
+    cheapest_per_item: CheapestPerItemView | None  # None: saved before it was recorded
 
 
 @dataclass(frozen=True, slots=True)

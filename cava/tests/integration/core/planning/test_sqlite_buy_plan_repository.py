@@ -12,6 +12,7 @@ from cava.core.planning.application.handlers.get_plan_handler import GetPlanHand
 from cava.core.planning.application.handlers.list_plans_handler import ListPlansHandler
 from cava.core.planning.application.queries.get_plan import GetPlan
 from cava.core.planning.application.queries.list_plans import ListPlans
+from cava.core.planning.domain.baselines import SingleStoreBaseline
 from cava.core.planning.domain.buy_plan import (
     AppliedCoupon,
     BuyPlan,
@@ -24,6 +25,7 @@ from cava.core.planning.domain.buy_plan import (
 from cava.core.planning.domain.cashback import CashbackKind, EarnedCashback
 from cava.core.planning.domain.coupon import CouponCode
 from cava.core.planning.domain.offer import OfferId
+from cava.core.planning.domain.plan_problem import UnfulfillableLine, UnfulfillableReason
 from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId
 from cava.core.planning.domain.values import OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
 from cava.core.planning.infrastructure.persistence.sqlite_buy_plan_repository import SqliteBuyPlanRepository
@@ -518,3 +520,81 @@ def test_the_deadline_the_late_items_and_the_arrivals_are_the_same_after_saving(
     assert isinstance(summaries, Ok)
     [summary] = summaries.value
     assert (summary.deadline, summary.deadline_met) == (deadline, deadline_met)
+
+
+RTX = UnfulfillableLine(
+    3, "RTX 5070", Quantity(3), UnfulfillableReason.INSUFFICIENT_STOCK, ("TDK-000101", "TDK-000104"), 2
+)
+OTHER_REASONS = tuple(
+    UnfulfillableLine(number, f"line {number}", Quantity(1), reason, ())
+    for number, reason in enumerate(
+        (reason for reason in UnfulfillableReason if reason is not UnfulfillableReason.INSUFFICIENT_STOCK), start=10
+    )
+)
+
+
+def with_quality(plan: BuyPlan, case: str) -> BuyPlan:
+    cheapest = Money.of("4500.10")
+    if case == "complete":
+        kabum_alone = SingleStoreBaseline(KABUM, Money.of("4400.00"))
+        return replace(plan, proven_optimal=True, single_store=kabum_alone, cheapest_per_item_total=cheapest)
+    if case == "incomplete":
+        seller_alone = SingleStoreBaseline(MERCADO_LIVRE_XYZ, Money.of("4400.05"))
+        return replace(
+            plan,
+            proven_optimal=False,
+            single_store=seller_alone,
+            cheapest_per_item_total=cheapest,
+            unfulfillable_lines=(RTX, *OTHER_REASONS),
+        )
+    return replace(
+        plan,
+        source_orders=(),
+        proven_optimal=True,
+        cheapest_per_item_total=Money.zero(),
+        unfulfillable_lines=(replace(RTX, line_number=1), *OTHER_REASONS),
+    )
+
+
+@pytest.mark.parametrize("case", ["complete", "incomplete", "empty"])
+def test_the_plan_quality_is_the_same_after_saving_in_both_queries(
+    engine: Engine, saved_shopping_list: ShoppingList, case: str
+) -> None:
+    buy_plans, shopping_lists = SqliteBuyPlanRepository(engine), SqliteShoppingListRepository(engine)
+    plan = with_quality(a_buy_plan(saved_shopping_list.shopping_list_id), case)
+    untouched = a_buy_plan(saved_shopping_list.shopping_list_id, NOW - timedelta(hours=1))
+    buy_plans.add(untouched)
+
+    buy_plans.add(plan)
+
+    assert buy_plans.get(plan.buy_plan_id) == plan
+    assert buy_plans.get(untouched.buy_plan_id) == untouched
+    result = GetPlanHandler(buy_plans, shopping_lists).handle(GetPlan(plan.buy_plan_id.value))
+    assert isinstance(result, Ok)
+    view = result.value
+    assert (view.is_complete, view.proven_optimal) == (plan.is_complete, plan.proven_optimal)
+    assert [(line.line_number, line.reason, line.available_units, line.refs) for line in view.unfulfillable_lines] == [
+        (line.line_number, line.reason.value, line.available_units, line.refs) for line in plan.unfulfillable_lines
+    ]
+    assert (None if view.single_store is None else view.single_store.total) == (
+        None if plan.single_store is None else plan.single_store.total
+    )
+    assert view.cheapest_per_item is not None
+    assert view.cheapest_per_item.total == plan.cheapest_per_item_total
+    summaries = ListPlansHandler(buy_plans, shopping_lists).handle(ListPlans())
+    assert isinstance(summaries, Ok)
+    assert [(each.is_complete, each.proven_optimal) for each in summaries.value] == [
+        (plan.is_complete, plan.proven_optimal),
+        (True, None),
+    ]
+
+
+def test_unfulfillable_lines_are_read_back_by_line_number(engine: Engine, saved_shopping_list: ShoppingList) -> None:
+    repository = SqliteBuyPlanRepository(engine)
+    plan = a_buy_plan(saved_shopping_list.shopping_list_id)
+
+    repository.add(replace(plan, unfulfillable_lines=(*reversed(OTHER_REASONS), RTX)))
+    loaded = repository.get(plan.buy_plan_id)
+
+    assert loaded is not None
+    assert loaded.unfulfillable_lines == (RTX, *OTHER_REASONS)

@@ -17,10 +17,12 @@ class BuyPlanSummary:
     pay_now: Money
     cashback: Money
     real_total: Money
-    data_as_of: datetime | None  # oldest price the plan buys at; None: unknown, saved before it was recorded
+    data_as_of: datetime | None  # oldest price the plan buys at; None: nothing bought, or not recorded
     uses_stale_data: bool
     deadline: date | None
-    deadline_met: bool | None  # None: the plan has no deadline
+    deadline_met: bool | None  # None: the plan has no deadline, or buys nothing
+    is_complete: bool  # False: some lines are unfulfillable
+    proven_optimal: bool | None  # False: a cheaper plan may exist; None: saved before it was recorded
 
 
 @dataclass(frozen=True, slots=True)

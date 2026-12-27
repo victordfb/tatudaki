@@ -9,17 +9,16 @@ from cava.core.planning.application.commands.create_buy_plan import (
     SOLVER_TIME_LIMIT,
     BuyPlanCreated,
     CreateBuyPlan,
-    DemandCannotBeMet,
+    CreateBuyPlanError,
     InvalidShoppingList,
     MissingShippingFees,
-    NoOffersForLines,
     PlanningFailed,
     ShoppingListLine,
     UsefulExtraItem,
 )
 from cava.core.planning.application.handlers.create_buy_plan_handler import CreateBuyPlanHandler
-from cava.core.planning.application.ports.plan_solver import NoFeasiblePlan, SolverFailure, SolverGaveUp
-from cava.core.planning.domain.buy_plan import AppliedCoupon, BuyPlanId, ExtraItem
+from cava.core.planning.application.ports.plan_solver import SolverGaveUp
+from cava.core.planning.domain.buy_plan import AppliedCoupon, BuyPlan, BuyPlanId, ExtraItem
 from cava.core.planning.domain.cashback import CashbackKind, CashbackRule, EarnedCashback
 from cava.core.planning.domain.coupon import (
     AmountOff,
@@ -30,7 +29,14 @@ from cava.core.planning.domain.coupon import (
     CouponVerification,
 )
 from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
-from cava.core.planning.domain.plan_problem import Allocation, CouponUse, PlanProblem, PlanSolution
+from cava.core.planning.domain.plan_problem import (
+    Allocation,
+    CouponUse,
+    PlanProblem,
+    PlanSolution,
+    SingleStoreSolution,
+    UnfulfillableReason,
+)
 from cava.core.planning.domain.shopping_list import DEFAULT_EXTRA_UNITS_CAP, ShoppingList, ShoppingListId, UsefulExtra
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
 from cava.core.planning.infrastructure.in_memory import (
@@ -73,11 +79,11 @@ FREE_SHIPPING = (ShippingRule(KABUM, Money.zero()), ShippingRule(PICHAU, Money.z
 
 
 class StubPlanSolver:
-    def __init__(self, outcome: Result[PlanSolution, SolverFailure]) -> None:
+    def __init__(self, outcome: Result[PlanSolution, SolverGaveUp]) -> None:
         self._outcome = outcome
         self.received: list[tuple[PlanProblem, timedelta]] = []
 
-    def solve(self, problem: PlanProblem, time_limit: timedelta) -> Result[PlanSolution, SolverFailure]:
+    def solve(self, problem: PlanProblem, time_limit: timedelta) -> Result[PlanSolution, SolverGaveUp]:
         self.received.append((problem, time_limit))
         return self._outcome
 
@@ -89,7 +95,7 @@ RYZEN_SPLIT = PlanSolution(
     ),
     proven_optimal=True,
 )
-RYZEN_SPLIT_SOLVED: Result[PlanSolution, SolverFailure] = Ok(RYZEN_SPLIT)
+RYZEN_SPLIT_SOLVED: Result[PlanSolution, SolverGaveUp] = Ok(RYZEN_SPLIT)
 
 
 class RecordingShoppingListRepository(InMemoryShoppingListRepository):
@@ -105,7 +111,7 @@ class RecordingShoppingListRepository(InMemoryShoppingListRepository):
 class HandlerFixture:
     def __init__(
         self,
-        solver_outcome: Result[PlanSolution, SolverFailure] = RYZEN_SPLIT_SOLVED,
+        solver_outcome: Result[PlanSolution, SolverGaveUp] = RYZEN_SPLIT_SOLVED,
         offers: tuple[Offer, ...] = RYZEN_OFFERS,
         shipping_rules: tuple[ShippingRule, ...] = FREE_SHIPPING,
         pix_rules: tuple[PixDiscountRule, ...] = (),
@@ -126,6 +132,14 @@ class HandlerFixture:
             self.solver,
             FakeClock(NOW),
         )
+
+    def saved_plan(self, result: Result[BuyPlanCreated, CreateBuyPlanError]) -> BuyPlan:
+        """The plan of a successful request, after checking that its list was saved too."""
+        assert isinstance(result, Ok)
+        buy_plan = self.buy_plans.get(BuyPlanId(result.value.buy_plan_id))
+        assert buy_plan is not None
+        assert [each.shopping_list_id for each in self.shopping_lists.added] == [buy_plan.shopping_list_id]
+        return buy_plan
 
     def nothing_persisted(self) -> bool:
         return self.shopping_lists.added == [] and self.buy_plans.list_all() == ()
@@ -174,14 +188,84 @@ def test_an_invalid_list_is_rejected_with_every_problem() -> None:
     assert fixture.solver.received == []
 
 
-def test_lines_without_offers_are_named() -> None:
+B650_LINE = ShoppingListLine("Placa-mãe B650", 1, ("b650",), refs=("ref-b",))
+
+
+def reasons_of(plan: BuyPlan) -> list[tuple[int, UnfulfillableReason, int | None]]:
+    return [(line.line_number, line.reason, line.available_units) for line in plan.unfulfillable_lines]
+
+
+def test_a_line_without_offers_makes_the_plan_incomplete_and_the_rest_is_bought() -> None:
     fixture = HandlerFixture()
-    lines = (RYZEN_LINE, ShoppingListLine("Placa-mãe B650", 1, ("b650",)))
 
-    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", lines))
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE, B650_LINE)))
 
-    assert result == Err(NoOffersForLines(("Placa-mãe B650",)))
-    assert fixture.nothing_persisted()
+    plan = fixture.saved_plan(result)
+    assert isinstance(result, Ok)
+    assert result.value.is_complete is plan.is_complete is False
+    assert reasons_of(plan) == [(2, UnfulfillableReason.NO_OFFERS, None)]
+    assert plan.unfulfillable_lines[0].refs == ("ref-b",)
+    assert result.value.real_total == Money.of("3177.00")
+    [(problem, _)] = fixture.solver.received
+    assert [line.line_number for line in problem.lines] == [1]
+
+
+def assert_an_empty_plan_is_saved_without_solving(
+    fixture: HandlerFixture, result: Result[BuyPlanCreated, CreateBuyPlanError]
+) -> BuyPlan:
+    plan = fixture.saved_plan(result)
+    assert isinstance(result, Ok)
+    created = result.value
+    assert (plan.source_orders, plan.data_as_of, plan.single_store) == ((), None, None)
+    assert created.pay_now == created.cashback == created.real_total == Money.zero()
+    assert (created.is_complete, created.proven_optimal, created.deadline_met) == (False, True, None)
+    assert fixture.solver.received == []
+    return plan
+
+
+def test_a_complete_plan_says_so() -> None:
+    fixture = HandlerFixture()
+
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,)))
+
+    plan = fixture.saved_plan(result)
+    assert isinstance(result, Ok)
+    assert result.value.is_complete is plan.is_complete is True
+    assert plan.unfulfillable_lines == ()
+
+
+@pytest.mark.parametrize("proven_optimal", [True, False])
+def test_the_plan_says_whether_the_solver_proved_it(proven_optimal: bool) -> None:
+    fixture = HandlerFixture(solver_outcome=Ok(replace(RYZEN_SPLIT, proven_optimal=proven_optimal)))
+
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,)))
+
+    plan = fixture.saved_plan(result)
+    assert isinstance(result, Ok)
+    assert result.value.proven_optimal is plan.proven_optimal is proven_optimal
+
+
+def test_the_lines_the_solver_leaves_out_have_no_valid_combination() -> None:
+    solution = replace(RYZEN_SPLIT, uncovered_lines=frozenset({2}))
+    fixture = HandlerFixture(
+        solver_outcome=Ok(solution), offers=(*RYZEN_OFFERS, an_offer("kabum-b650", "b650", KABUM, "900.00"))
+    )
+
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE, B650_LINE)))
+
+    assert reasons_of(fixture.saved_plan(result)) == [(2, UnfulfillableReason.NO_VALID_COMBINATION, None)]
+
+
+def test_the_saved_plan_has_both_baselines() -> None:
+    pichau_only = (Allocation(1, OfferId("pichau-ryzen-5-7600"), PaymentMethod.CARD, Quantity(3)),)
+    solution = replace(RYZEN_SPLIT, single_store=SingleStoreSolution(pichau_only))
+    fixture = HandlerFixture(solver_outcome=Ok(solution))
+
+    plan = fixture.saved_plan(fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,))))
+
+    assert plan.single_store is not None
+    assert (plan.single_store.order_group, plan.single_store.total) == (PICHAU, Money.of("3237.00"))
+    assert plan.cheapest_per_item_total == Money.of("3177.00")
 
 
 def test_groups_without_a_shipping_fee_are_named_by_display_name() -> None:
@@ -194,21 +278,12 @@ def test_groups_without_a_shipping_fee_are_named_by_display_name() -> None:
     assert fixture.nothing_persisted()
 
 
-@pytest.mark.parametrize(
-    ("solver_failure", "expected_error"),
-    [
-        (NoFeasiblePlan(), DemandCannotBeMet()),
-        (SolverGaveUp("Time limit reached"), PlanningFailed("Time limit reached")),
-    ],
-)
-def test_solver_failures_are_mapped_and_nothing_is_saved(
-    solver_failure: SolverFailure, expected_error: DemandCannotBeMet | PlanningFailed
-) -> None:
-    fixture = HandlerFixture(solver_outcome=Err(solver_failure))
+def test_a_solver_without_a_plan_fails_the_planning_and_nothing_is_saved() -> None:
+    fixture = HandlerFixture(solver_outcome=Err(SolverGaveUp("Time limit reached")))
 
     result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,)))
 
-    assert result == Err(expected_error)
+    assert result == Err(PlanningFailed("Time limit reached"))
     assert fixture.nothing_persisted()
 
 
@@ -410,23 +485,22 @@ def test_stale_offers_are_excluded_by_default() -> None:
     assert CreateBuyPlan("Ryzen split", (RYZEN_LINE,)).include_stale is False
 
 
-def test_only_stale_offers_reject_the_list_by_name_and_nothing_is_saved() -> None:
+def test_only_stale_offers_give_an_empty_plan_that_says_so() -> None:
     fixture = HandlerFixture(offers=STALE_RYZEN_OFFERS)
-    lines = (RYZEN_LINE, ShoppingListLine("Placa-mãe B650", 1, ("b650",)))
 
-    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", lines))
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE, B650_LINE)))
 
-    assert result == Err(NoOffersForLines(("Ryzen 5 7600", "Placa-mãe B650"), stale_only_labels=("Ryzen 5 7600",)))
-    assert isinstance(result, Err)
-    assert result.error.message == ("no offers for: Ryzen 5 7600, Placa-mãe B650 (only stale offers for: Ryzen 5 7600)")
-    assert fixture.nothing_persisted()
-    assert fixture.solver.received == []
+    plan = assert_an_empty_plan_is_saved_without_solving(fixture, result)
+    assert reasons_of(plan) == [
+        (1, UnfulfillableReason.ONLY_STALE_OFFERS, None),
+        (2, UnfulfillableReason.NO_OFFERS, None),
+    ]
 
 
 def test_the_failing_sources_of_the_catalog_make_their_offers_stale() -> None:
-    fixture = HandlerFixture(solver_outcome=Err(NoFeasiblePlan()), failing_sources=("Pichau", "Terabyte"))
+    fixture = HandlerFixture(solver_outcome=Err(SolverGaveUp("stub")), failing_sources=("Pichau", "Terabyte"))
 
-    fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,)))
+    fixture.handler.handle(CreateBuyPlan("Ryzen split", (replace(RYZEN_LINE, quantity=2),)))
 
     [(problem, _)] = fixture.solver.received
     assert [offer.offer_id.value for offer in problem.offers] == ["kabum-ryzen-5-7600"]
@@ -461,17 +535,14 @@ def test_a_plan_of_fresh_offers_has_an_as_of_and_no_flag() -> None:
     assert (buy_plan.data_as_of, buy_plan.uses_stale_data) == (NOW, False)
 
 
-def test_too_little_fresh_stock_cannot_meet_the_demand_even_when_stale_offers_exist() -> None:
+def test_stale_stock_does_not_count_towards_the_available_units() -> None:
     kabum, pichau = RYZEN_OFFERS
-    fixture = HandlerFixture(
-        solver_outcome=Err(NoFeasiblePlan()), offers=(kabum, replace(pichau, seen_at=STALE_SEEN_AT))
-    )
+    fixture = HandlerFixture(offers=(kabum, replace(pichau, seen_at=STALE_SEEN_AT)))
 
     result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,)))
 
-    assert result == Err(DemandCannotBeMet())
-    [(problem, _)] = fixture.solver.received
-    assert problem.offers == (kabum,)
+    plan = assert_an_empty_plan_is_saved_without_solving(fixture, result)
+    assert reasons_of(plan) == [(1, UnfulfillableReason.INSUFFICIENT_STOCK, 2)]
 
 
 DEADLINE = date(2027, 1, 15)
@@ -512,36 +583,26 @@ def test_a_command_has_no_deadline_by_default() -> None:
     assert CreateBuyPlan("Ryzen split", (RYZEN_LINE,)).deadline is None
 
 
-def test_only_undated_offers_reject_a_list_with_a_deadline_by_name_and_nothing_is_saved() -> None:
+def test_only_undated_offers_give_a_list_with_a_deadline_an_empty_plan_that_says_so() -> None:
     fixture = HandlerFixture()
-    lines = (RYZEN_LINE, ShoppingListLine("Placa-mãe B650", 1, ("b650",)))
 
-    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", lines, deadline=DEADLINE))
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE, B650_LINE), deadline=DEADLINE))
 
-    assert result == Err(NoOffersForLines(("Ryzen 5 7600", "Placa-mãe B650"), undated_only_labels=("Ryzen 5 7600",)))
-    assert isinstance(result, Err)
-    assert result.error.message == (
-        "no offers for: Ryzen 5 7600, Placa-mãe B650 (only offers without an arrival date for: Ryzen 5 7600)"
-    )
-    assert fixture.nothing_persisted()
-    assert fixture.solver.received == []
+    plan = assert_an_empty_plan_is_saved_without_solving(fixture, result)
+    assert plan.deadline == DEADLINE
+    assert reasons_of(plan) == [
+        (1, UnfulfillableReason.ONLY_UNDATED_OFFERS, None),
+        (2, UnfulfillableReason.NO_OFFERS, None),
+    ]
 
 
-def test_the_rejection_message_names_stale_lines_before_undated_ones() -> None:
-    assert NoOffersForLines(("SSD", "Fan"), ("SSD",), ("Fan",)).message == (
-        "no offers for: SSD, Fan (only stale offers for: SSD) (only offers without an arrival date for: Fan)"
-    )
-
-
-def test_a_demand_met_only_by_undated_offers_cannot_be_met_and_nothing_is_saved() -> None:
-    fixture = HandlerFixture(solver_outcome=Err(NoFeasiblePlan()), offers=(ON_TIME_KABUM, RYZEN_OFFERS[1]))
+def test_undated_stock_does_not_count_towards_the_available_units_of_a_list_with_a_deadline() -> None:
+    fixture = HandlerFixture(offers=(ON_TIME_KABUM, RYZEN_OFFERS[1]))
 
     result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,), deadline=DEADLINE))
 
-    assert result == Err(DemandCannotBeMet())
-    [(problem, _)] = fixture.solver.received
-    assert problem.offers == (ON_TIME_KABUM,)
-    assert fixture.nothing_persisted()
+    plan = assert_an_empty_plan_is_saved_without_solving(fixture, result)
+    assert reasons_of(plan) == [(1, UnfulfillableReason.INSUFFICIENT_STOCK, 2)]
 
 
 def test_a_late_only_source_without_a_shipping_fee_is_named() -> None:

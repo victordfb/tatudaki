@@ -5,10 +5,18 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from typing import Literal
 
+from cava.core.planning.domain.baselines import Saving, SingleStoreBaseline, cheapest_per_item_total
 from cava.core.planning.domain.cashback import CashbackKind, CashbackRule, EarnedCashback, earned_cashback
 from cava.core.planning.domain.coupon import Coupon, CouponCode
 from cava.core.planning.domain.offer import Offer, OfferId
-from cava.core.planning.domain.plan_problem import Allocation, CouponUse, PlanProblem, PlanSolution
+from cava.core.planning.domain.plan_problem import (
+    Allocation,
+    CouponUse,
+    PlanProblem,
+    PlanSolution,
+    UnfulfillableLine,
+    UnfulfillableReason,
+)
 from cava.core.planning.domain.shopping_list import ShoppingList, ShoppingListId
 from cava.core.planning.domain.values import OrderGroup, PaymentMethod, ProductId, Quantity
 from cava.core.shared_kernel.money import Money
@@ -71,6 +79,7 @@ class LateItem:
     quantity: Quantity
     expected_arrival: date
     days_late: int  # calendar days
+    refs: tuple[str, ...] = ()  # the line's; none for extras, which nobody ordered (BR-BP-27)
 
 
 @dataclass(frozen=True, slots=True)
@@ -273,11 +282,21 @@ class BuyPlan:
     shopping_list_id: ShoppingListId
     created_at: datetime
     source_orders: tuple[SourceOrder, ...]
-    data_as_of: datetime | None = None  # oldest seen_at among the bought offers; None: saved before it was recorded
+    data_as_of: datetime | None = None  # oldest seen_at bought; None: nothing bought, or saved before it was recorded
     uses_stale_data: bool = False  # it buys an offer that was stale when planned (BR-BP-4)
     deadline: date | None = None  # the shopping list's when planned; None: no deadline
+    unfulfillable_lines: tuple[UnfulfillableLine, ...] = ()  # by line number
+    proven_optimal: bool | None = None  # False: the time limit came first; None: saved before it was recorded
+    single_store: SingleStoreBaseline | None = None  # None: no store covers the lines, unproven, or not recorded
+    cheapest_per_item_total: Money | None = None  # None: saved before it was recorded
 
     def __post_init__(self) -> None:
+        if not self.source_orders and not self.unfulfillable_lines:
+            raise ValueError("a buy plan needs an order or an unfulfillable line")
+        bought_lines = {item.line_number for item in self._bought_items}
+        for unfulfillable in self.unfulfillable_lines:
+            if unfulfillable.line_number in bought_lines:
+                raise ValueError(f"line {unfulfillable.line_number} is both bought and unfulfillable (BR-BP-23)")
         if self.created_at.tzinfo is None or self.created_at.utcoffset() is None:
             raise ValueError(f"the buy plan was created at a naive datetime {self.created_at.isoformat()}")
         if self.data_as_of is None:
@@ -305,6 +324,7 @@ class BuyPlan:
                 quantity=item.quantity,
                 expected_arrival=item.expected_arrival,
                 days_late=(item.expected_arrival - self.deadline).days,
+                refs=item.refs if isinstance(item, PlannedItem) else (),
             )
             for item in self._bought_items
             if item.expected_arrival is not None and item.expected_arrival > self.deadline
@@ -318,8 +338,21 @@ class BuyPlan:
 
     @property
     def deadline_met(self) -> bool | None:
-        """None without a deadline."""
-        return None if self.deadline is None else not self.late_items
+        """None without a deadline, and when nothing is bought: nothing arrives then."""
+        return None if self.deadline is None or not self.source_orders else not self.late_items
+
+    @property
+    def is_complete(self) -> bool:
+        return not self.unfulfillable_lines
+
+    @property
+    def single_store_saving(self) -> Saving | None:
+        return None if self.single_store is None else Saving.against(self.single_store.total, self.real_total)
+
+    @property
+    def cheapest_per_item_saving(self) -> Saving | None:
+        total = self.cheapest_per_item_total
+        return None if total is None else Saving.against(total, self.real_total)
 
     @property
     def _bought_items(self) -> tuple[BoughtItem, ...]:
@@ -363,106 +396,160 @@ class BuyPlan:
         created_at: datetime,
     ) -> BuyPlan:
         """Builds the plan in exact Decimal from a solver solution, re-checking it against the problem."""
-        offers_by_id = {offer.offer_id: offer for offer in problem.offers}
-        _check_allocations(shopping_list, problem, solution.allocations, offers_by_id)
-        items, extras = _needed_items_and_extras(shopping_list, problem, solution.allocations, offers_by_id)
-        items_by_group: defaultdict[OrderGroup, list[PlannedItem]] = defaultdict(list)
-        for item in items:
-            items_by_group[offers_by_id[item.offer_id].order_group].append(item)
-        extras_by_group: defaultdict[OrderGroup, list[ExtraItem]] = defaultdict(list)
-        for extra in extras:
-            extras_by_group[offers_by_id[extra.offer_id].order_group].append(extra)
-        placed_groups = items_by_group.keys() | extras_by_group.keys()
-        coupons_by_group = _checked_coupons_by_group(problem, solution.coupon_uses, placed_groups)
-        for group, group_coupons in coupons_by_group.items():
-            for coupon in group_coupons:
-                if not coupon.is_verified:
-                    raise ValueError(
-                        f"the solution counts unverified coupon {coupon.code.value} at {group.display_name} "
-                        "in the primary total (BR-BP-13)"
-                    )
-        optimistic_coupons_by_group = (
-            coupons_by_group
-            if solution.optimistic_coupon_uses is None
-            else _checked_coupons_by_group(problem, solution.optimistic_coupon_uses, placed_groups)
+        source_orders = _source_orders_of(
+            shopping_list,
+            problem,
+            solution.allocations,
+            solution.coupon_uses,
+            solution.optimistic_coupon_uses,
+            solution.uncovered_lines,
         )
-
-        source_orders: list[SourceOrder] = []
-        for group in sorted(placed_groups, key=lambda group: group.sort_key):
-            order_items = tuple(
-                sorted(
-                    items_by_group[group],
-                    key=lambda item: (item.line_number, item.offer_id, item.payment_method.value),
-                )
-            )
-            order_extras = tuple(
-                sorted(
-                    extras_by_group[group],
-                    key=lambda extra: (
-                        extra.line_number is None,
-                        extra.line_number or 0,
-                        extra.offer_id,
-                        extra.payment_method.value,
-                    ),
-                )
-            )
-            bought_items: tuple[BoughtItem, ...] = (*order_items, *order_extras)
-            subtotal = Money.total(item.subtotal for item in bought_items)
-            shipping_before_coupons = problem.shipping_for(group, subtotal)
-            cashback_rules = problem.cashback_rules_for(group)
-            primary_coupons = coupons_by_group.get(group, [])
-            optimistic_coupons = optimistic_coupons_by_group.get(group, [])
-            primary = _with_cashback(
-                _coupon_outcome(problem, primary_coupons, bought_items, offers_by_id, shipping_before_coupons),
-                primary_coupons,
-                subtotal,
-                cashback_rules,
-            )
-            optimistic = _with_cashback(
-                _coupon_outcome(problem, optimistic_coupons, bought_items, offers_by_id, shipping_before_coupons),
-                optimistic_coupons,
-                subtotal,
-                cashback_rules,
-            )
-            # Only a time-limited optimistic solve can do worse; the optimistic real total is never above the primary
-            # one.
-            optimistic_is_worse = _real_total_of(subtotal, optimistic) > _real_total_of(subtotal, primary)
-            source_orders.append(
-                SourceOrder(
-                    group,
-                    order_items,
-                    primary.shipping,
-                    primary.coupons,
-                    primary.free_shipping_coupon,
-                    None if optimistic_is_worse else optimistic,
-                    primary.earned_cashback,
-                    order_extras,
-                )
-            )
-        bought_offer_ids = {allocation.offer_id for allocation in solution.allocations}
+        bought_offers = [problem.offer(allocation.offer_id) for allocation in solution.allocations]
+        most_days_late = max((problem.days_late(offer) for offer in bought_offers), default=0)
         return cls(
             buy_plan_id=buy_plan_id,
             shopping_list_id=shopping_list.shopping_list_id,
             created_at=created_at,
-            source_orders=tuple(source_orders),
+            source_orders=source_orders,
             data_as_of=min(
-                (offers_by_id[offer_id].seen_at for offer_id in bought_offer_ids),
+                (offer.seen_at for offer in bought_offers),
                 key=lambda seen_at: seen_at.astimezone(UTC),
+                default=None,
             ),
-            uses_stale_data=not bought_offer_ids.isdisjoint(problem.stale_offer_ids),
+            uses_stale_data=any(offer.offer_id in problem.stale_offer_ids for offer in bought_offers),
             deadline=problem.deadline,
+            unfulfillable_lines=_unfulfillable_lines_of(problem, solution.uncovered_lines),
+            proven_optimal=solution.proven_optimal,
+            single_store=_single_store_of(shopping_list, problem, solution),
+            cheapest_per_item_total=cheapest_per_item_total(problem, solution.uncovered_lines, most_days_late),
         )
+
+
+def _unfulfillable_lines_of(problem: PlanProblem, uncovered_lines: Set[int]) -> tuple[UnfulfillableLine, ...]:
+    uncovered = [
+        UnfulfillableLine.of(line, UnfulfillableReason.NO_VALID_COMBINATION)
+        for line in problem.lines
+        if line.line_number in uncovered_lines
+    ]
+    return tuple(sorted((*problem.unfulfillable_lines, *uncovered), key=lambda line: line.line_number))
+
+
+def _single_store_of(
+    shopping_list: ShoppingList, problem: PlanProblem, solution: PlanSolution
+) -> SingleStoreBaseline | None:
+    single_store = solution.single_store
+    if single_store is None:
+        return None
+    orders = _source_orders_of(
+        shopping_list, problem, single_store.allocations, single_store.coupon_uses, None, solution.uncovered_lines
+    )
+    if len(orders) != 1:
+        raise ValueError(f"the single-store solution has {len(orders)} orders (BR-BP-26)")
+    return SingleStoreBaseline(orders[0].order_group, orders[0].real_total)
+
+
+def _source_orders_of(
+    shopping_list: ShoppingList,
+    problem: PlanProblem,
+    allocations: Sequence[Allocation],
+    coupon_uses: tuple[CouponUse, ...],
+    optimistic_coupon_uses: tuple[CouponUse, ...] | None,
+    uncovered_lines: Set[int],
+) -> tuple[SourceOrder, ...]:
+    """The exact orders of the solver's units and coupons, re-checked against the problem."""
+    offers_by_id = {offer.offer_id: offer for offer in problem.offers}
+    _check_allocations(shopping_list, problem, allocations, uncovered_lines, offers_by_id)
+    items, extras = _needed_items_and_extras(shopping_list, problem, allocations, offers_by_id)
+    items_by_group: defaultdict[OrderGroup, list[PlannedItem]] = defaultdict(list)
+    for item in items:
+        items_by_group[offers_by_id[item.offer_id].order_group].append(item)
+    extras_by_group: defaultdict[OrderGroup, list[ExtraItem]] = defaultdict(list)
+    for extra in extras:
+        extras_by_group[offers_by_id[extra.offer_id].order_group].append(extra)
+    placed_groups = items_by_group.keys() | extras_by_group.keys()
+    coupons_by_group = _checked_coupons_by_group(problem, coupon_uses, placed_groups)
+    for group, group_coupons in coupons_by_group.items():
+        for coupon in group_coupons:
+            if not coupon.is_verified:
+                raise ValueError(
+                    f"the solution counts unverified coupon {coupon.code.value} at {group.display_name} "
+                    "in the primary total (BR-BP-13)"
+                )
+    optimistic_coupons_by_group = (
+        coupons_by_group
+        if optimistic_coupon_uses is None
+        else _checked_coupons_by_group(problem, optimistic_coupon_uses, placed_groups)
+    )
+
+    source_orders: list[SourceOrder] = []
+    for group in sorted(placed_groups, key=lambda group: group.sort_key):
+        order_items = tuple(
+            sorted(
+                items_by_group[group],
+                key=lambda item: (item.line_number, item.offer_id, item.payment_method.value),
+            )
+        )
+        order_extras = tuple(
+            sorted(
+                extras_by_group[group],
+                key=lambda extra: (
+                    extra.line_number is None,
+                    extra.line_number or 0,
+                    extra.offer_id,
+                    extra.payment_method.value,
+                ),
+            )
+        )
+        bought_items: tuple[BoughtItem, ...] = (*order_items, *order_extras)
+        subtotal = Money.total(item.subtotal for item in bought_items)
+        shipping_before_coupons = problem.shipping_for(group, subtotal)
+        cashback_rules = problem.cashback_rules_for(group)
+        primary_coupons = coupons_by_group.get(group, [])
+        optimistic_coupons = optimistic_coupons_by_group.get(group, [])
+        primary = _with_cashback(
+            _coupon_outcome(problem, primary_coupons, bought_items, offers_by_id, shipping_before_coupons),
+            primary_coupons,
+            subtotal,
+            cashback_rules,
+        )
+        optimistic = _with_cashback(
+            _coupon_outcome(problem, optimistic_coupons, bought_items, offers_by_id, shipping_before_coupons),
+            optimistic_coupons,
+            subtotal,
+            cashback_rules,
+        )
+        # Only a time-limited optimistic solve can do worse; the optimistic real total is never above the primary
+        # one.
+        optimistic_is_worse = _real_total_of(subtotal, optimistic) > _real_total_of(subtotal, primary)
+        source_orders.append(
+            SourceOrder(
+                group,
+                order_items,
+                primary.shipping,
+                primary.coupons,
+                primary.free_shipping_coupon,
+                None if optimistic_is_worse else optimistic,
+                primary.earned_cashback,
+                order_extras,
+            )
+        )
+    return tuple(source_orders)
 
 
 def _check_allocations(
     shopping_list: ShoppingList,
     problem: PlanProblem,
     allocations: Sequence[Allocation],
+    uncovered_lines: Set[int],
     offers_by_id: Mapping[OfferId, Offer],
 ) -> None:
-    """Re-checks the solver's units: demand and extras bounds (BR-BP-1, BR-BP-19), offer limits (BR-BP-3) and one
-    payment method per order (BR-BP-7)."""
+    """Re-checks the solver's units: demand and extras bounds (BR-BP-1, BR-BP-19), nothing for unfulfillable lines
+    (BR-BP-23), offer limits (BR-BP-3) and one payment method per order (BR-BP-7)."""
     line_numbers = {line.line_number for line in shopping_list.lines}
+    unknown_uncovered_lines = sorted(uncovered_lines - {line.line_number for line in problem.lines})
+    if unknown_uncovered_lines:
+        raise ValueError(f"the solution leaves out unknown lines {unknown_uncovered_lines}")
+    unfulfillable_lines = uncovered_lines | {line.line_number for line in problem.unfulfillable_lines}
     units_by_line: defaultdict[int | None, int] = defaultdict(int)
     units_by_offer: defaultdict[OfferId, int] = defaultdict(int)
     extra_units_by_offer: defaultdict[OfferId, int] = defaultdict(int)
@@ -483,6 +570,12 @@ def _check_allocations(
 
     for line in shopping_list.lines:
         units = units_by_line[line.line_number]
+        if line.line_number in unfulfillable_lines:
+            if units > 0:
+                raise ValueError(
+                    f"the solution buys {units} units for unfulfillable line {line.line_number} (BR-BP-23)"
+                )
+            continue
         if units < line.quantity.units:
             raise ValueError(
                 f"line {line.line_number} needs {line.quantity.units} units, the solution covers {units} (BR-BP-1)"
