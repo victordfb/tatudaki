@@ -25,6 +25,7 @@ jobs:
       - name: Check whether the base branch has the contracts
         id: base
         run: |
+          git fetch --no-tags origin main:refs/heads/main 2>/dev/null || git branch -f main origin/main 2>/dev/null || true
           if git cat-file -e origin/main:contracts/buf.yaml 2>/dev/null; then
             echo "has_contracts=true" >> "$GITHUB_OUTPUT"
           else

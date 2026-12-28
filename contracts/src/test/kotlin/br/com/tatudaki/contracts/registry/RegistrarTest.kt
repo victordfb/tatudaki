@@ -29,7 +29,6 @@ class RegistrarTest {
     )
     private val v1 = "tatudaki/contracts/v1"
     private val referenceSubjects = listOf(
-        "google/protobuf/timestamp.proto",
         "$v1/envelope.proto",
         "$v1/product.proto",
         "$v1/plan.proto",
@@ -127,7 +126,7 @@ class RegistrarTest {
             stored.schema shouldBe Files.readString(protoDir.resolve(it.protoFile))
         }
         registry.latestOf("$v1/envelope.proto")!!.schema shouldBe Files.readString(protoDir.resolve("$v1/envelope.proto"))
-        registry.latestOf("google/protobuf/timestamp.proto")!!.schema shouldContain "message Timestamp"
+        registry.latestOf("google/protobuf/timestamp.proto") shouldBe null
     }
 
     @Test
@@ -143,17 +142,16 @@ class RegistrarTest {
         register(registry).code shouldBe 0
         val order = registry.registrationOrder
         order.toSet().size shouldBe order.size
-        order.first() shouldBe "google/protobuf/timestamp.proto"
+        order.size shouldBe 8
         fun before(a: String, b: String) = (order.indexOf(a) in 0 until order.indexOf(b)) shouldBe true
-        before("google/protobuf/timestamp.proto", "$v1/envelope.proto")
         before("$v1/product.proto", "$v1/plan.proto")
         before("$v1/envelope.proto", "tatudaki.purchase-requests-value")
         before("$v1/product.proto", "tatudaki.purchase-requests-value")
         before("$v1/product.proto", "tatudaki.quote-requests-value")
         before("$v1/plan.proto", "tatudaki.cava.buy-plans-value")
         before("$v1/plan.proto", "tatudaki.cava.quotes-value")
-        before("google/protobuf/timestamp.proto", "tatudaki.cava.purchases-recorded-value")
-        order.take(3).toSet().all { it in referenceSubjects } shouldBe true
+        before("$v1/envelope.proto", "tatudaki.cava.purchases-recorded-value")
+        order.take(2).toSet() shouldBe setOf("$v1/envelope.proto", "$v1/product.proto")
     }
 
     @Test
@@ -162,12 +160,12 @@ class RegistrarTest {
         register(registry).code shouldBe 0
         val buyPlan = registry.latestOf("tatudaki.cava.buy-plans-value")!!
         buyPlan.references.map { it.name } shouldContainExactlyInAnyOrder
-            listOf("google/protobuf/timestamp.proto", "$v1/envelope.proto", "$v1/plan.proto")
+            listOf("$v1/envelope.proto", "$v1/plan.proto")
         buyPlan.references.forEach {
             it.subject shouldBe it.name
             it.version shouldBe registry.latestOf(it.name)!!.version
         }
-        registry.latestOf("google/protobuf/timestamp.proto")!!.references.shouldBeEmpty()
+        registry.latestOf("$v1/envelope.proto")!!.references.shouldBeEmpty()
         registry.latestOf("$v1/plan.proto")!!.references.map { it.name } shouldContainExactly listOf("$v1/product.proto")
     }
 
@@ -223,7 +221,7 @@ class RegistrarTest {
         register(registry).code shouldBe 0
         register(registry).code shouldBe 0
         val log = registry.requests
-        val secondRunStart = log.withIndex().filter { it.value.method == "PUT" }.map { it.index }.drop(9).first()
+        val secondRunStart = log.withIndex().filter { it.value.method == "PUT" }.map { it.index }.drop(8).first()
         val second = log.drop(secondRunStart)
         val firstCheck = second.indexOfFirst { it.path.contains("/compatibility/") }
         val firstRegister = second.indexOfFirst { it.method == "POST" && it.path.endsWith("/versions") }
@@ -247,7 +245,7 @@ class RegistrarTest {
                 (subject to ref.version) shouldBe (subject to 2)
             }
         registry.versionsOf("$v1/product.proto").size shouldBe 1
-        registry.versionsOf("google/protobuf/timestamp.proto").size shouldBe 1
+        registry.versionsOf("google/protobuf/timestamp.proto").size shouldBe 0
     }
 
     @Test
@@ -276,14 +274,129 @@ class RegistrarTest {
     }
 
     @Test
-    fun `a topic subject whose imported file is not registered fails naming the reference`() {
-        val registry = fake()
+    fun `an existing topic subject whose reference is not registered skips its check and does not fail`() {
+        val registry = fake(incompatibility = { subject, _ ->
+            if (subject == "tatudaki.cava.buy-plans-value" || subject == "tatudaki.cava.quotes-value") "boom" else null
+        })
         register(registry).code shouldBe 0
         registry.dropSubject("$v1/plan.proto")
+        val mark = registry.requests.size
         val result = register(registry)
+        result.code shouldBe 0
+        val checked = registry.requests.drop(mark).filter { it.path.contains("/compatibility/") }.map { it.path }
+        checked.none { it.contains("buy-plans-value") || it.contains("quotes-value") } shouldBe true
+        checked.any { it.contains("purchase-requests-value") } shouldBe true
+        registry.latestOf("$v1/plan.proto") shouldNotBe null
+    }
+
+    @Test
+    fun `a fresh registry makes no compatibility check calls`() {
+        val registry = fake()
+        register(registry).code shouldBe 0
+        registry.requests.filter { it.path.contains("/compatibility/") }.shouldBeEmpty()
+    }
+
+    @Test
+    fun `google protobuf imports never appear in references and are never registered as subjects`() {
+        val registry = fake()
+        register(registry).code shouldBe 0
+        register(registry).code shouldBe 0
+        registry.subjects.none { it.startsWith("google/protobuf/") } shouldBe true
+        registry.subjects.forEach { subject ->
+            registry.versionsOf(subject).forEach { stored ->
+                stored.references.none { it.name.startsWith("google/protobuf/") } shouldBe true
+            }
+        }
+        val mapper = com.fasterxml.jackson.databind.ObjectMapper()
+        val payloads = registry.requests.filter { it.method == "POST" }
+        payloads.size shouldNotBe 0
+        payloads.forEach { request ->
+            val refs = mapper.readTree(request.body)["references"].map { it["name"].asText() + it["subject"].asText() }
+            refs.none { it.contains("google/protobuf") } shouldBe true
+        }
+        registry.requests.none { it.path.contains(encode("google/protobuf/timestamp.proto")) } shouldBe true
+    }
+
+    @Test
+    fun `an existing subject is checked with references built from the latest registered versions`() {
+        val registry = fake()
+        register(registry).code shouldBe 0
+        val dir = protoCopy { it.rewrite("envelope.proto") { text -> text + "\n// compatible change\n" } }
+        register(registry, dir).code shouldBe 0
+        val mapper = com.fasterxml.jackson.databind.ObjectMapper()
+        val firstRunChecks = registry.requests.filter { it.path.contains("/compatibility/") }
+        val buyPlanCheck = firstRunChecks.single { it.path.contains("buy-plans-value") }
+        val refs = mapper.readTree(buyPlanCheck.body)["references"].map { it["name"].asText() to it["version"].asInt() }
+        refs shouldContainExactlyInAnyOrder listOf("$v1/envelope.proto" to 1, "$v1/plan.proto" to 1)
+        firstRunChecks.any { it.path.contains(encode("$v1/envelope.proto")) } shouldBe true
+    }
+
+    @Test
+    fun `a 422 prints the registry error_code and message and never the token`() {
+        val token = "tok-422-secret"
+        val registry = fake(alwaysStatus = 422)
+        val result = register(registry, env = mapOf("TATUDAKI_SCHEMA_REGISTRY_TOKEN" to token))
         result.code shouldBe 1
-        result.err shouldContain "references not registered"
-        result.err shouldContain "$v1/plan.proto"
+        result.err shouldContain "HTTP 422"
+        result.err shouldContain "error_code 42200"
+        result.err shouldContain "forced 422"
+        result.err shouldNotContain token
+        result.out shouldNotContain token
+    }
+
+    @Test
+    fun `a 422 on register carries the registry error_code and message from the JSON body`() {
+        val token = "tok-422-register"
+        val server = stub(422, """{"error_code":42201,"message":"Invalid schema: bad import"}""")
+        val client = HttpRegistryClient(server, token)
+        val failure = shouldThrow<RegistryException> { client.register("s", SchemaPayload("x", emptyList())) }
+        failure.message!! shouldContain "error_code 42201"
+        failure.message!! shouldContain "Invalid schema: bad import"
+        failure.message!! shouldNotContain token
+        failure.message!! shouldNotContain "\"schema\""
+    }
+
+    @Test
+    fun `a 409 on register includes the registry error_code and message`() {
+        val token = "tok-409-register"
+        val server = stub(409, """{"error_code":40901,"message":"Schema being registered is incompatible"}""")
+        val client = HttpRegistryClient(server, token)
+        val failure = shouldThrow<RegistryException> { client.register("s", SchemaPayload("x", emptyList())) }
+        failure.message!! shouldContain "error_code 40901"
+        failure.message!! shouldContain "Schema being registered is incompatible"
+        failure.message!! shouldNotContain token
+    }
+
+    @Test
+    fun `a 409 on the compatibility check includes the registry error_code and message`() {
+        val token = "tok-409-check"
+        val server = stub(409, """{"error_code":40901,"message":"field removed"}""")
+        val client = HttpRegistryClient(server, token)
+        val verdict = client.checkCompatibility("s", SchemaPayload("x", emptyList()))
+        val reasons = (verdict as Compatibility.Incompatible).reasons
+        reasons shouldContainExactly listOf("error_code 40901: field removed")
+        reasons.joinToString() shouldNotContain token
+    }
+
+    @Test
+    fun `a 409 without a JSON body still reports incompatible without leaking anything`() {
+        val server = stub(409, "not json")
+        val verdict = HttpRegistryClient(server, "tok-x").checkCompatibility("s", SchemaPayload("x", emptyList()))
+        (verdict is Compatibility.Incompatible) shouldBe true
+    }
+
+    private fun stub(status: Int, body: String): String {
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") {
+            it.requestBody.readAllBytes()
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            it.responseHeaders.add("Content-Type", "application/json")
+            it.sendResponseHeaders(status, bytes.size.toLong())
+            it.responseBody.use { out -> out.write(bytes) }
+        }
+        server.start()
+        closeables += AutoCloseable { server.stop(0) }
+        return "http://127.0.0.1:${server.address.port}"
     }
 
     @Test
@@ -317,7 +430,7 @@ class RegistrarTest {
         val env = mapOf("TATUDAKI_SCHEMA_REGISTRY_URL" to ignored.baseUrl)
         val result = run(listOf("--proto-dir=$protoDir", "--registry-url=${chosen.baseUrl}"), env)
         result.code shouldBe 0
-        chosen.subjects.size shouldBe 9
+        chosen.subjects.size shouldBe 8
         ignored.requests.shouldBeEmpty()
     }
 
@@ -326,7 +439,7 @@ class RegistrarTest {
         val registry = fake()
         val result = run(listOf("--proto-dir=$protoDir"), mapOf("TATUDAKI_SCHEMA_REGISTRY_URL" to registry.baseUrl))
         result.code shouldBe 0
-        registry.subjects.size shouldBe 9
+        registry.subjects.size shouldBe 8
     }
 
     @Test
@@ -430,12 +543,13 @@ class RegistrarTest {
         first.code shouldBe 1
         first.err shouldContain "registered before the failure"
         first.err shouldContain "re-run is idempotent"
-        first.err shouldContain "google/protobuf/timestamp.proto v1"
+        first.err shouldContain "$v1/envelope.proto v1"
+        first.err shouldContain "$v1/plan.proto v1"
         broken = false
         val second = register(registry)
         second.code shouldBe 0
         registry.snapshot().values.toSet() shouldBe setOf(1)
-        registry.subjects.size shouldBe 9
+        registry.subjects.size shouldBe 8
     }
 
     @Test
@@ -481,7 +595,7 @@ class RegistrarTest {
         val registry = fake()
         val result = run(listOf("--proto-dir=$protoDir", "--registry-url=${registry.baseUrl}", "--require-registry"))
         result.code shouldBe 0
-        registry.subjects.size shouldBe 9
+        registry.subjects.size shouldBe 8
     }
 
     @Test

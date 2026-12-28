@@ -43,7 +43,7 @@ class HttpRegistryClient(baseUrl: String, private val token: String?) : Registry
         val path = "/compatibility/subjects/${enc(subject)}/versions/latest?verbose=true"
         val response = send("POST", path, body(payload))
         if (response.statusCode() == 404 && isSubjectMissing(response)) return Compatibility.Compatible
-        if (response.statusCode() == 409) return Compatibility.Incompatible(listOf(message(response)))
+        if (response.statusCode() == 409) return Compatibility.Incompatible(listOf(detail(response)))
         ensure(response, "check compatibility of $subject")
         val node = json(response)
         if (node["is_compatible"]?.asBoolean() == true) return Compatibility.Compatible
@@ -54,7 +54,7 @@ class HttpRegistryClient(baseUrl: String, private val token: String?) : Registry
     override fun register(subject: String, payload: SchemaPayload): RegisteredSchema {
         val response = send("POST", "/subjects/${enc(subject)}/versions", body(payload))
         if (response.statusCode() == 409) {
-            throw RegistryException("registry refused $subject: ${message(response)}")
+            throw RegistryException("registry refused $subject: ${detail(response)}")
         }
         ensure(response, "register $subject")
         val id = intField(json(response), "id")
@@ -106,13 +106,20 @@ class HttpRegistryClient(baseUrl: String, private val token: String?) : Registry
             404 -> throw RegistryException(
                 "registry at $host answered 404 on $action; the base URL must be the Confluent-compatible root, e.g. /apis/ccompat/v7",
             )
-            else -> throw RegistryException("registry at $host failed to $action: HTTP $status ${message(response)}".trim())
+            else -> throw RegistryException("registry at $host failed to $action: HTTP $status ${detail(response)}".trim())
         }
     }
 
     private fun isSubjectMissing(response: HttpResponse<String>): Boolean {
         val code = runCatching { json(response)["error_code"]?.asInt() }.getOrNull()
         return code != null && code != 404
+    }
+
+    private fun detail(response: HttpResponse<String>): String {
+        val node = runCatching { json(response) }.getOrNull() ?: return ""
+        val code = node["error_code"]?.takeIf { it.isIntegralNumber }?.asInt()
+        val text = node["message"]?.asText().orEmpty()
+        return listOfNotNull(code?.let { "error_code $it" }, text.ifEmpty { null }).joinToString(": ")
     }
 
     private fun message(response: HttpResponse<String>): String =
