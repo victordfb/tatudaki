@@ -15,11 +15,13 @@ from cava.desktop.messages import (
     APP_TITLE,
     SCHEDULER_FAILED,
     SCREEN_PLAN,
+    SCREEN_REVIEW,
     SCREEN_SHOPPING_LIST,
+    SCREEN_SOURCES,
     TRAY_OPEN,
     TRAY_QUIT,
 )
-from cava.desktop.qt.screens import PLAN_ID, SHOPPING_LIST_ID, Screen, default_screens
+from cava.desktop.qt.screens import PLAN_ID, REVIEW_ID, SHOPPING_LIST_ID, SOURCES_ID, Screen, default_screens
 from cava.desktop.qt.tray import make_icon, tray_available
 from tests.desktop_world import a_clock
 from tests.qt_world import ControlledWaiter, FakeScheduler, TickRecordingMediator, a_runtime, pump
@@ -254,7 +256,7 @@ def test_there_is_no_banner_without_settings_problems(make_shell: ShellFactory) 
     assert shell.window.banner.isHidden()
 
 
-def test_the_window_has_the_two_screens_in_a_sidebar_and_starts_on_the_list(make_shell: ShellFactory) -> None:
+def test_the_window_has_the_four_screens_in_a_sidebar_and_starts_on_the_list(make_shell: ShellFactory) -> None:
     shell = make_shell(a_runtime(), with_tray=False)
     window = shell.window
 
@@ -262,16 +264,20 @@ def test_the_window_has_the_two_screens_in_a_sidebar_and_starts_on_the_list(make
     assert [window.sidebar.item(row).text() for row in range(window.sidebar.count())] == [
         SCREEN_SHOPPING_LIST,
         SCREEN_PLAN,
+        SCREEN_REVIEW,
+        SCREEN_SOURCES,
     ]
     assert window.current_screen_id() == SHOPPING_LIST_ID
     window.sidebar.setCurrentRow(1)
     assert window.current_screen_id() == PLAN_ID
 
 
-def test_default_screens_are_the_list_and_the_plan() -> None:
+def test_default_screens_are_the_list_the_plan_the_review_queue_and_the_sources() -> None:
     assert [(screen.id, screen.title) for screen in default_screens()] == [
         (SHOPPING_LIST_ID, SCREEN_SHOPPING_LIST),
         (PLAN_ID, SCREEN_PLAN),
+        (REVIEW_ID, SCREEN_REVIEW),
+        (SOURCES_ID, SCREEN_SOURCES),
     ]
 
 
@@ -281,13 +287,14 @@ def test_a_screen_can_be_plugged_into_the_window(qapp: QApplication, make_shell:
     from cava.desktop.qt.screens import ScreenContext
 
     context = ScreenContext(a_runtime(), ImmediateDispatcher())
-    extra = Screen("sources", "Fontes", lambda _context: QLabel("fontes"))
+    extra = Screen("extra", "Extra", lambda _context: QLabel("extra"))
+    screens = (*default_screens(), extra)
 
-    window = MainWindow((*default_screens(), extra), context, tray_available=False)
-    window.show_screen("sources")
+    window = MainWindow(screens, context, tray_available=False)
+    window.show_screen("extra")
 
-    assert window.sidebar.count() == 3
-    assert window.current_screen_id() == "sources"
+    assert window.sidebar.count() == len(screens) == len(default_screens()) + 1
+    assert window.current_screen_id() == "extra"
     window.allow_exit()
     window.close()
 
@@ -501,9 +508,9 @@ def test_the_shell_shows_the_settings_screen_only_with_a_gateway(make_shell: She
     without = make_shell(a_runtime(), with_tray=False)
     with_gateway = make_shell(a_runtime_with(settings=FakeGateway()), with_tray=False)
 
-    assert without.window.sidebar.count() == 2
-    assert with_gateway.window.sidebar.count() == 3
-    assert with_gateway.window.sidebar.item(2).text() == "Configurações"
+    assert without.window.sidebar.count() == 4
+    assert with_gateway.window.sidebar.count() == 5
+    assert with_gateway.window.sidebar.item(4).text() == "Configurações"
 
 
 def test_the_shell_starts_with_the_window_by_default_and_without_it_in_the_background(

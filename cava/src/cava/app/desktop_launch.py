@@ -32,9 +32,11 @@ from cava.app.composition_root import (
 from cava.app.database import create_database_engine, upgrade_database
 from cava.app.monitoring_settings import MonitoringSettings, default_monitoring_settings, load_monitoring_settings
 from cava.app.playwright_browser_installer import BROWSERS_VARIABLE, PlaywrightBrowserInstaller
+from cava.app.profile_browser_launcher import ProfileBrowserLauncher
 from cava.app.settings_files import FileSettingsGateway
 from cava.app.shipping_settings import ShippingSettings, load_shipping_settings
 from cava.app.smoke import is_smoke_test, run_smoke_test
+from cava.app.source_homes import SOURCE_HOMES
 from cava.app.windows_autostart import create_autostart
 from cava.core.collection.infrastructure.browser.browser_settings import BrowserSettings
 from cava.core.shared_kernel.clock import Clock, SaoPauloClock
@@ -171,6 +173,7 @@ def build_desktop_runtime(
         browser=installer,
         workshop_cep_missing=shipping is not None and workshop_cep is None,
         browser_installed=installer is None or installer.is_installed(),
+        browser_launcher=ProfileBrowserLauncher(browser.profiles_directory, SOURCE_HOMES),
     )
 
 

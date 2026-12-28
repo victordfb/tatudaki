@@ -231,6 +231,8 @@ def test_there_is_no_command_line_in_cava() -> None:
 def test_the_only_command_line_argument_the_app_reads_is_background() -> None:
     flags = set()
     for path in SRC.rglob("*.py"):
+        if path.name == "profile_browser_launcher.py":
+            continue  # Chromium's own flags, not arguments the app reads
         flags.update(re.findall(r"""["'](--[a-z][a-z-]*)["']""", path.read_text(encoding="utf-8")))
 
     assert flags == {"--background"}

@@ -4,6 +4,31 @@ from uuid import uuid4
 
 import pytest
 
+from cava.core.collection.application.commands.collect_offers import InvalidCollectionRequest
+from cava.core.discounts.application.commands.add_cashback_rule import (
+    AddCashbackRuleError,
+    InvalidCashbackRule,
+    ProviderKindConflict,
+    UnknownCashbackSource,
+)
+from cava.core.discounts.application.commands.add_coupon import AddCouponError, CouponAlreadyExists, InvalidCoupon
+from cava.core.discounts.application.commands.mark_coupon_failed import MarkCouponFailedError
+from cava.core.discounts.application.commands.set_cashback_enabled import UnknownCashbackProvider
+from cava.core.discounts.application.commands.verify_coupon import (
+    CouponExpired,
+    CouponNotFound,
+    VerifyCouponError,
+)
+from cava.core.identification.application.commands.answer_review_item import (
+    AnswerReviewItemError,
+    InvalidReviewAnswer,
+    ReviewItemClosed,
+    ReviewItemNotFound,
+    ReviewItemOutdated,
+)
+from cava.core.identification.application.commands.answer_review_item import ProductNotFound as ReviewProductNotFound
+from cava.core.identification.application.commands.identify_product import UnknownListings
+from cava.core.monitoring.application.queries.list_monitoring_runs import InvalidMonitoringQuery
 from cava.core.planning.application.commands.create_buy_plan import (
     CreateBuyPlanError,
     InvalidShoppingList,
@@ -37,6 +62,7 @@ from cava.core.purchasing.application.commands.record_purchase import (
 from cava.core.purchasing.application.commands.record_purchase import PlanNotFound as PlanNotFoundOnRecord
 from cava.core.purchasing.application.queries.get_purchase_status import PurchaseListNotMarked
 from cava.core.shared_kernel.messaging import NoHandlerRegistered
+from cava.desktop.browser_launcher import BrowserOpenFailed
 from cava.desktop.messages import (
     GENERIC_ERROR,
     UNEXPECTED_ERROR,
@@ -49,7 +75,18 @@ from cava.desktop.messages import (
 )
 from tests.desktop_world import a_warning, an_unfulfillable
 
-_ALIASES = [CreateBuyPlanError, ReplanRemainingError, MarkListToBuyError, RecordPurchaseError, DismissPurchaseListError]
+_ALIASES = [
+    CreateBuyPlanError,
+    ReplanRemainingError,
+    MarkListToBuyError,
+    RecordPurchaseError,
+    DismissPurchaseListError,
+    AnswerReviewItemError,
+    AddCouponError,
+    VerifyCouponError,
+    MarkCouponFailedError,
+    AddCashbackRuleError,
+]
 
 
 @pytest.mark.parametrize("alias", _ALIASES, ids=lambda alias: alias.__name__)
@@ -169,3 +206,83 @@ def test_cpf_limit_warning_text() -> None:
     warning = a_warning()
     assert warning.latest_purchase_on == date(2026, 12, 20)
     assert describe_warning(warning) == "Atenção: limite por CPF já usado em 20/12/2026 (2 de 2 unidades)"
+
+
+_M3_8_ERRORS = [
+    ReviewItemNotFound,
+    ReviewItemClosed,
+    ReviewItemOutdated,
+    ReviewProductNotFound,
+    InvalidReviewAnswer,
+    InvalidCollectionRequest,
+    UnknownListings,
+    InvalidMonitoringQuery,
+    InvalidCoupon,
+    CouponAlreadyExists,
+    CouponNotFound,
+    CouponExpired,
+    InvalidCashbackRule,
+    UnknownCashbackSource,
+    ProviderKindConflict,
+    UnknownCashbackProvider,
+    BrowserOpenFailed,
+]
+
+
+@pytest.mark.parametrize("error_type", _M3_8_ERRORS, ids=lambda error_type: error_type.__name__)
+def test_every_error_the_review_and_sources_screens_meet_is_translated(error_type: type) -> None:
+    assert error_type in translated_error_types()
+
+
+def _m3_8_errors() -> list[object]:
+    item, product = uuid4(), uuid4()
+    return [
+        ReviewItemNotFound(item),
+        ReviewItemClosed(item),
+        ReviewItemOutdated(item),
+        ReviewProductNotFound(product),
+        InvalidReviewAnswer("the answer does not fit"),
+        InvalidCollectionRequest(("unknown source kabum",)),
+        UnknownListings((item,)),
+        InvalidMonitoringQuery(("limit must be positive",)),
+        InvalidCoupon("a percent coupon needs a percent"),
+        CouponAlreadyExists(item),
+        CouponNotFound(item),
+        CouponExpired(item),
+        InvalidCashbackRule("percent must be above zero"),
+        UnknownCashbackSource("Foo"),
+        ProviderKindConflict("Méliuz", "portal"),
+        UnknownCashbackProvider("Foo"),
+        BrowserOpenFailed("the Playwright Chromium was not found"),
+    ]
+
+
+def test_the_new_errors_never_show_the_english_text_and_are_not_the_generic_message() -> None:
+    for error in _m3_8_errors():
+        text = describe_error(error)
+        assert text != error.message  # type: ignore[attr-defined]
+        assert text != GENERIC_ERROR
+        assert text.strip()
+
+
+def test_the_new_errors_each_give_a_distinct_message_except_the_pairs_that_share_a_cause() -> None:
+    texts = [describe_error(error) for error in _m3_8_errors()]
+    assert len(set(texts)) == len(texts)
+
+
+def test_a_stale_review_answer_says_the_queue_was_updated() -> None:
+    assert "atualizada" in describe_error(ReviewItemOutdated(uuid4()))
+    assert "atualizada" in describe_error(ReviewItemClosed(uuid4()))
+    assert "atualizada" in describe_error(ReviewItemNotFound(uuid4()))
+
+
+def test_a_provider_kind_conflict_names_the_existing_kind_in_pt_br() -> None:
+    assert "Portal" in describe_error(ProviderKindConflict("Méliuz", "portal"))
+    assert "Programa da loja" in describe_error(ProviderKindConflict("Loja", "source_program"))
+
+
+def test_the_verified_coupon_text_matches_the_verification_window_of_the_domain() -> None:
+    from cava.core.discounts.domain.coupon import VERIFICATION_WINDOW
+    from cava.desktop.messages import COUPON_VERIFIED
+
+    assert f"{VERIFICATION_WINDOW.days} dias" in COUPON_VERIFIED

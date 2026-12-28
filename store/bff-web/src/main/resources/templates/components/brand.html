@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org">
+<body>
+<!--/* Parameters: mark(class) = utility classes for size and colour (the shapes use currentColor). */-->
+<svg th:fragment="mark(class)" th:class="${class}" viewBox="0 0 64 64" fill="currentColor" aria-hidden="true"
+     focusable="false">
+    <path d="M6 46 C6 27 19 14 35 14 C47 14 54 22 54 34 L54 46 Z"/>
+    <path d="M52 30 C56 30 60 36 62 42 L54 46 Z"/>
+    <path d="M49 28 L51 19 L56 29 Z"/>
+    <path d="M6 42 L1 49 L9 47 Z"/>
+    <path d="M12 44 H22 V52 H12 Z"/>
+    <path d="M40 44 H50 V52 H40 Z"/>
+    <g fill="none" class="stroke-surface" stroke-width="3" stroke-linecap="round">
+        <path d="M17 44 C17 33 22 23 29 17"/>
+        <path d="M28 44 C28 33 32 23 39 16.5"/>
+        <path d="M40 44 C40 34 43 26 48 20"/>
+    </g>
+    <circle class="fill-surface" cx="56" cy="38" r="1.6"/>
+</svg>
+<span th:fragment="wordmark" class="text-xl font-bold text-ink-900"><span th:text="#{component.brand.tatu}">Tatu</span><span
+        class="text-shell-700" th:text="#{component.brand.daki}">Daki</span></span>
+</body>
+</html>

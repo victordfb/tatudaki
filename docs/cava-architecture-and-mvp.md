@@ -382,7 +382,7 @@ cava/
 5. **Review queue:** uncertain product matches.
 6. **Sources:** last run and health per connector, run now, open the browser for a site.
 
-Implementation status (#35): the Qt-free part of screens 1 and 2 exists in `cava.desktop` (pt-BR formatting and messages, the plan screen model, the shopping-list and plan view models over a `Dispatcher` port) and `cava.app.desktop_launch` builds the `DesktopRuntime` (`python -m cava.app`; data folder from `CAVA_HOME`, else `%LOCALAPPDATA%\Cava`, else `~/.local/share/cava`). The Qt shell is in `cava.desktop.qt` (window with two screens, widgets, record dialog, `QThreadPool` dispatcher, tray with "Abrir Cava" and "Sair", closing hides the window, scheduler started at launch and stopped once by "Sair"); it is the only package that imports PySide6. Screens 3-6 are #36 and #37.
+Implementation status (#35): the Qt-free part of screens 1 and 2 exists in `cava.desktop` (pt-BR formatting and messages, the plan screen model, the shopping-list and plan view models over a `Dispatcher` port) and `cava.app.desktop_launch` builds the `DesktopRuntime` (`python -m cava.app`; data folder from `CAVA_HOME`, else `%LOCALAPPDATA%\Cava`, else `~/.local/share/cava`). The Qt shell is in `cava.desktop.qt` (window with two screens, widgets, record dialog, `QThreadPool` dispatcher, tray with "Abrir Cava" and "Sair", closing hides the window, scheduler started at launch and stopped once by "Sair"); it is the only package that imports PySide6. Screens 3 and 4 are #36. Screens 5 and 6 (review queue; sources with the coupon and cashback tabs) are #37 and exist in `cava.desktop` and `cava.desktop.qt`.
 
 Cava never buys on its own. A person places each order.
 

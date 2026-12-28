@@ -32,6 +32,7 @@ Run them in `store/`:
 | `STORE_DB_USER` | defaults to `tatudaki_store_dev` (`dev`) or `tatudaki_store` (`prod`) |
 | `STORE_DB_PASSWORD` | no default; read it from `deploy/.env` |
 | `SERVER_PORT` | defaults to 8080 |
+| `STORE_ADMIN_USERNAME`, `STORE_ADMIN_PASSWORD_HASH` | admin account, see "Admin account"; no defaults |
 | `REQUIRE_DOCKER` | `true` makes a missing Docker daemon fail the build instead of skipping the Testcontainers tests (CI sets it) |
 
 No profile is active by default and the app does not start without one. There is no H2: development uses LocalPlatform PostgreSQL, tests use Testcontainers.
@@ -47,6 +48,22 @@ Gradle 9.9.4, Spring Boot 4.2.1, Kotlin 2.5.0, Java release 17 (CI runs JDK 21),
 ## Baseline slice
 
 The `integration` context holds a one-table slice (`baseline_marker`, migration `V1__baseline.sql`) that proves mediator, JPA and Flyway end to end. Remove it when a real table replaces it. `V2__integration_event_store.sql` adds the integration-event store (`integration_event`) and the inbound ledger (`processed_inbound_message`), written with `JdbcClient` (M7-3).
+
+## Admin account
+
+`/admin/**` needs a form login (M4-5, #43). One account, from configuration, with no default:
+
+| Variable | Meaning |
+|---|---|
+| `STORE_ADMIN_USERNAME` | the admin username |
+| `STORE_ADMIN_PASSWORD_HASH` | BCrypt hash, `{bcrypt}$2a$12$...` (a bare BCrypt hash also works) |
+
+Generate the hash (the password is read from stdin or a console prompt, never stored or logged; at most 72 bytes, longer ones are rejected). Do not use `echo pw |`, it lands in the shell history; use `read -rs PW; printf %s "$PW" | ./gradlew -q :app:hashAdminPassword; unset PW`. Then export the printed line as `STORE_ADMIN_PASSWORD_HASH` (single-quote it in the shell, it holds `$`). With either variable missing the app starts, logs one warning and every login fails. Nothing is committed and no example file lists a value (`deploy/.env.example` is read by `create-databases.ps1`, so the two variables are not added there).
+
+- Lockout: 5 failed logins within 15 minutes lock login for everybody until the oldest of them is 15 minutes old (`tatudaki.admin.lockout.max-failures` and `window`); a success resets the count.
+- Session: idle timeout 30 minutes, cookie `TATUDAKI_SESSION` (HttpOnly, SameSite Lax, Secure except under the `dev` profile), CSRF token on every admin POST (htmx sends it through `hx-headers` in the admin layout).
+- Audit: `/admin/audit` lists the latest 50 entries of the append-only `audit_event` table (`V3__audit_event.sql`). A new admin action is an `AdminCommand` whose handler calls `AuditRecorder.record` in its transaction; a test rule fails otherwise.
+- Security code is in `bff-web` package `security`; credential, lockout and audit logic is in core `admin`.
 
 ## First run checklist
 
@@ -66,7 +83,8 @@ The `integration` context holds a one-table slice (`baseline_marker`, migration 
 - Formatting: `${@format.money(price)}` gives `R$ 9.499,00`, `${@format.date(value)}` gives `dd/MM/yyyy` and `${@format.dateTime(instant)}` gives `dd/MM/yyyy HH:mm` (instants in `America/Sao_Paulo`); null shows an em dash. View models use `PtBrFormatter` directly.
 - Assets: htmx and Alpine.js are WebJars served from `/webjars/**` (no CDN). Tailwind v4 is compiled by the Gradle task `compileTailwind` from `src/main/tailwind/app.css` with the standalone CLI (no Node), downloaded once into `bff-web/build/tools/tailwind/<version>/` and checked against `bff-web/tailwind-checksums.properties`. To change the version, edit `tailwind` in `gradle/libs.versions.toml` and the checksums from the release's `sha256sums.txt`. Tailwind only sees complete class names in templates and Kotlin sources, so never build a class name by concatenation.
 - Errors: Boot's error controller renders `templates/error/{404,4xx,5xx}.html` (and `error.html`) in the storefront layout with no message or stack trace; htmx requests get the `fragments/error-body :: error` fragment only. Controllers turn an `AppError` into a status with `AppErrorStatus`.
-- Packages: `config`, `format`, `feature`, `error`, `page`. Never name one `domain`, `application` or `infrastructure` (the layered ArchUnit rule matches those names anywhere).
+- Packages: `config`, `format`, `feature`, `error`, `page`, `design` (dev-only mockups), `security`. Never name one `domain`, `application` or `infrastructure` (the layered ArchUnit rule matches those names anywhere).
+- Design system (M4-4): tokens in the `@theme` block of `src/main/tailwind/app.css`, fragments in `templates/components/`, reference and the Tech Lead review checklist in [`bff-web/DESIGN.md`](bff-web/DESIGN.md). Mockups are served only with the `dev` profile: `./gradlew :app:bootRun --args=--spring.profiles.active=dev`, then open `/design`, `/design/home`, `/design/product`, `/design/checkout`, `/design/components` and `/design/admin`. Under `prod`, no profile or `test` they answer 404. The E2E suite runs axe-core (WebJar on the `e2eTest` classpath only) on these pages and writes screenshots to `app/build/design-screenshots/`.
 
 ## Feature toggles
 

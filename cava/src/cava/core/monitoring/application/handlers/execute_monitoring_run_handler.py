@@ -1,12 +1,11 @@
 import logging
-from collections.abc import Iterable
 from dataclasses import dataclass
-from uuid import UUID
 
 from cava.core.monitoring.application.commands.execute_monitoring_run import (
     ExecuteMonitoringRun,
     UnknownMonitoringRun,
 )
+from cava.core.monitoring.application.handlers.distinct import distinct_ids, distinct_texts
 from cava.core.monitoring.application.handlers.monitoring_run_starter import notify
 from cava.core.monitoring.application.handlers.run_views import to_run_view
 from cava.core.monitoring.application.ports.monitored_scope import MonitoredScope, SavedList
@@ -106,7 +105,7 @@ class ExecuteMonitoringRunHandler:
     def _collect(self) -> _Outcome | tuple[tuple[SavedList, ...], tuple[SourceResult, ...]]:
         try:
             saved_lists = self._scope.saved_lists()
-            product_ids = _distinct(
+            product_ids = distinct_ids(
                 (
                     *self._scope.watched_product_ids(),
                     *(product_id for saved in saved_lists for product_id in saved.product_ids),
@@ -115,7 +114,7 @@ class ExecuteMonitoringRunHandler:
             )
             if not product_ids and not saved_lists:
                 return (), ()
-            match self._collection.collect(_distinct_texts(self._search_texts.texts_for(product_ids))):
+            match self._collection.collect(distinct_texts(self._search_texts.texts_for(product_ids))):
                 case Err(rejected):
                     return _Outcome(failure_kind=FAILURE_INVALID_REQUEST, failure_detail=rejected.message)
                 case Ok(sources):
@@ -132,15 +131,3 @@ class ExecuteMonitoringRunHandler:
             return ListResult.failed(
                 saved.shopping_list_id, saved.name, FAILURE_UNEXPECTED, f"{type(error).__name__} while re-optimizing"
             )
-
-
-def _distinct(product_ids: Iterable[UUID]) -> tuple[UUID, ...]:
-    return tuple(dict.fromkeys(product_ids))
-
-
-def _distinct_texts(texts: Iterable[str]) -> tuple[str, ...]:
-    by_key: dict[str, str] = {}
-    for text in texts:
-        if text.strip():
-            by_key.setdefault(text.strip().casefold(), text.strip())
-    return tuple(by_key.values())

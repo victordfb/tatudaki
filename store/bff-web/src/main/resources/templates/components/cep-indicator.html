@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org">
+<body>
+<!--/* indicator: id (default cep-indicator), cep (formatted, null when unknown), serviceable (true, false or null). Inert in M4-4: it only reopens the prompt. */-->
+<div th:fragment="indicator" x-data class="flex flex-wrap items-center gap-2">
+    <button th:id="${id} ?: 'cep-indicator'" id="cep-indicator" type="button" x-on:click="$dispatch('open-cep-prompt')"
+            class="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-md border-2 border-edge bg-surface px-3 text-sm font-bold text-ink-900 hover:bg-sand-100">
+        <svg class="size-5 shrink-0 text-shell-700" viewBox="0 0 20 20" fill="none" stroke="currentColor"
+             stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <path d="M10 18s6-5.2 6-10a6 6 0 10-12 0c0 4.8 6 10 6 10z"/>
+            <circle cx="10" cy="8" r="2"/>
+        </svg>
+        <span th:text="${cep != null} ? #{component.cep.indicator.known(${cep})} : #{component.cep.indicator.unknown}">Informe seu CEP</span>
+    </button>
+    <th:block th:if="${cep != null}">
+        <th:block th:replace="~{components/coverage :: of(serviceable=${serviceable})}"></th:block>
+    </th:block>
+</div>
+</body>
+</html>

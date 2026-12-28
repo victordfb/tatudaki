@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org">
+<body>
+<!--/*
+  prompt: action (form target), method (default get). Non-modal region, visible without JavaScript; Alpine only adds
+  the dismiss behaviour (button or Escape, focus returns to #cep-indicator).
+*/-->
+<section th:fragment="prompt" role="region" x-data="{ open: true }" x-show="open" aria-labelledby="cep-prompt-title"
+         x-on:keydown.escape="open = false; document.getElementById('cep-indicator')?.focus()"
+         x-on:open-cep-prompt.window="open = true; $nextTick(() => document.getElementById('cep-prompt-field')?.focus())"
+         class="rounded-lg border border-line bg-surface p-5 shadow-card">
+    <h2 id="cep-prompt-title" class="text-xl" th:text="#{component.cep.prompt.title}">Para onde vamos entregar?</h2>
+    <p class="mt-1 text-ink-700" th:text="#{component.cep.prompt.text}">Informe seu CEP.</p>
+    <form th:action="${action}" th:method="${method} ?: 'get'" class="mt-4 flex flex-col gap-4 sm:flex-row sm:items-end">
+        <div class="flex-1">
+            <th:block th:replace="~{components/cep-field :: field(id='cep-prompt-field', name='cep', hint=#{component.cep.hint})}"></th:block>
+        </div>
+        <div class="flex flex-wrap gap-3">
+            <th:block th:replace="~{components/button :: button(label=#{component.cep.prompt.submit}, type='submit', variant='primary')}"></th:block>
+            <th:block th:replace="~{components/button :: button(label=#{component.cep.prompt.dismiss}, type='button', variant='secondary', alpineClick='open = false; document.getElementById(\'cep-indicator\')?.focus()')}"></th:block>
+        </div>
+    </form>
+</section>
+</body>
+</html>

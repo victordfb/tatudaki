@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org" xmlns:layout="http://www.ultraq.net.nz/thymeleaf/layout"
+      layout:decorate="~{layout/admin}">
+<head>
+    <title th:text="#{admin.login.title}"></title>
+</head>
+<body>
+<main id="main" tabindex="-1" class="mx-auto w-full max-w-page flex-1 px-4 py-8" layout:fragment="content">
+    <div class="mx-auto flex max-w-md flex-col gap-6">
+        <h1 th:text="#{admin.login.heading}"></h1>
+        <th:block th:if="${param.error}">
+            <th:block th:replace="~{components/alert :: alert(tone='danger', title=#{admin.login.error})}"></th:block>
+        </th:block>
+        <th:block th:if="${param.locked}">
+            <th:block th:replace="~{components/alert :: alert(tone='danger', title=#{admin.login.locked})}"></th:block>
+        </th:block>
+        <th:block th:if="${param.expired}">
+            <th:block th:replace="~{components/alert :: alert(tone='info', title=#{admin.login.expired})}"></th:block>
+        </th:block>
+        <th:block th:if="${param.logout}">
+            <th:block th:replace="~{components/alert :: alert(tone='success', title=#{admin.login.logout})}"></th:block>
+        </th:block>
+        <form th:action="@{/admin/login}" method="post" class="flex flex-col gap-6">
+            <div id="login-fields" class="flex flex-col gap-4">
+                <th:block th:replace="~{components/input :: text(id='username', name='username', label=#{admin.login.username}, required=true, autocomplete='username')}"></th:block>
+                <th:block th:replace="~{components/input :: text(id='password', name='password', type='password', label=#{admin.login.password}, required=true, autocomplete='current-password', maxlength=72)}"></th:block>
+            </div>
+            <th:block th:replace="~{components/form-layout :: actions(body=~{::#login-actions})}">
+                <div id="login-actions" class="flex flex-wrap justify-end gap-3">
+                    <th:block th:replace="~{components/button :: button(label=#{admin.login.submit}, type='submit', variant='primary')}"></th:block>
+                </div>
+            </th:block>
+        </form>
+    </div>
+</main>
+</body>
+</html>

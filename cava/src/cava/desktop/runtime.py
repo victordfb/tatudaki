@@ -4,6 +4,7 @@ from pathlib import Path
 from cava.core.monitoring.application.ports.scheduler import Scheduler
 from cava.core.shared_kernel.clock import Clock
 from cava.core.shared_kernel.messaging import Mediator
+from cava.desktop.browser_launcher import BrowserLauncher
 from cava.desktop.browser_port import BrowserInstaller
 from cava.desktop.settings_port import SettingsGateway
 
@@ -24,3 +25,4 @@ class DesktopRuntime:
     workshop_cep_missing: bool = False
     browser_installed: bool = True
     start_in_background: bool = False
+    browser_launcher: BrowserLauncher | None = None

@@ -7,16 +7,20 @@ from cava.core.shared_kernel.money import Money
 from cava.core.shared_kernel.result import Err, Ok
 from cava.desktop.formatting import (
     INVALID_AMOUNT,
+    INVALID_DATE,
     INVALID_DEADLINE,
+    INVALID_PERCENT,
     format_date,
     format_instant,
     format_money,
     format_percent,
+    format_rate,
     format_signed_money,
     format_signed_percent,
     parse_amount,
     parse_deadline,
     parse_optional_amount,
+    parse_percent,
 )
 
 
@@ -117,3 +121,39 @@ def test_empty_deadline_is_no_deadline() -> None:
 def test_deadline_refuses_invalid_dates(text: str) -> None:
     assert parse_deadline(text) == Err(INVALID_DEADLINE)
     assert INVALID_DEADLINE == "Prazo inválido. Use dd/mm/aaaa."
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("10", "10"),
+        ("10,5", "10.5"),
+        ("3,50", "3.50"),
+        (" 7 ", "7"),
+        ("12%", "12"),
+        ("100", "100"),
+        ("0,01", "0.01"),
+        ("99,99", "99.99"),
+    ],
+)
+def test_percent_parses_pt_br_values(text: str, expected: str) -> None:
+    assert parse_percent(text) == Ok(Decimal(expected))
+
+
+@pytest.mark.parametrize(
+    "text", ["", "0", "0,00", "-5", "100,01", "101", "1000", "3,555", "10.5", "abc", "1,2,3", ",5", "5,", "1e2"]
+)
+def test_percent_refuses_everything_else_with_one_message(text: str) -> None:
+    assert parse_percent(text) == Err(INVALID_PERCENT)
+
+
+def test_the_percent_and_date_messages_are_pt_br() -> None:
+    assert "entre 0 e 100" in INVALID_PERCENT
+    assert INVALID_DATE == "Data inválida. Use dd/mm/aaaa."
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"), [("10", "10%"), ("10.00", "10%"), ("3.50", "3,5%"), ("0.25", "0,25%"), ("100", "100%")]
+)
+def test_rate_has_no_trailing_zeros(value: str, expected: str) -> None:
+    assert format_rate(Decimal(value)) == expected

@@ -8,7 +8,7 @@ import org.springframework.data.jpa.repository.config.EnableJpaRepositories
 
 @SpringBootConfiguration
 @EnableAutoConfiguration
-@ComponentScan("com.tatudaki.store.integration", "com.tatudaki.store.sharedkernel")
+@ComponentScan("com.tatudaki.store.integration", "com.tatudaki.store.sharedkernel", "com.tatudaki.store.admin")
 @EntityScan("com.tatudaki.store.integration")
 @EnableJpaRepositories("com.tatudaki.store.integration")
 class CoreTestApplication

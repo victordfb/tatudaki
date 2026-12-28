@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<body>
+<!--case:brand-mark--><th:block th:replace="~{components/brand :: mark(class='size-9 text-shell-700')}"></th:block><!--end:brand-mark-->
+<!--case:brand-wordmark--><th:block th:replace="~{components/brand :: wordmark}"></th:block><!--end:brand-wordmark-->
+
+<!--case:button-default--><th:block th:replace="~{components/button :: button(label='Salvar')}"></th:block><!--end:button-default-->
+<!--case:button-submit--><th:block th:replace="~{components/button :: button(label='Enviar', type='submit', variant='primary')}"></th:block><!--end:button-submit-->
+<!--case:button-secondary--><th:block th:replace="~{components/button :: button(label='Voltar', variant='secondary')}"></th:block><!--end:button-secondary-->
+<!--case:button-danger--><th:block th:replace="~{components/button :: button(label='Excluir', variant='danger')}"></th:block><!--end:button-danger-->
+<!--case:button-ghost--><th:block th:replace="~{components/button :: button(label='Cancelar', variant='ghost')}"></th:block><!--end:button-ghost-->
+<!--case:button-large--><th:block th:replace="~{components/button :: button(label='Grande', size='lg')}"></th:block><!--end:button-large-->
+<!--case:button-disabled--><th:block th:replace="~{components/button :: button(label='Inativo', disabled=true)}"></th:block><!--end:button-disabled-->
+<!--case:button-alpine--><th:block th:replace="~{components/button :: button(label='Fechar', alpineClick='open = false')}"></th:block><!--end:button-alpine-->
+<!--case:link-default--><th:block th:replace="~{components/button :: link(label='Ir', href='/destino')}"></th:block><!--end:link-default-->
+<!--case:link-secondary-large--><th:block th:replace="~{components/button :: link(label='Ir mais', href='/outro', variant='secondary', size='lg')}"></th:block><!--end:link-secondary-large-->
+<!--case:link-disabled--><th:block th:replace="~{components/button :: link(label='Bloqueado', href='/x', disabled=true)}"></th:block><!--end:link-disabled-->
+
+<!--case:input-plain--><th:block th:replace="~{components/input :: text(id='nome', name='nome', label='Nome completo')}"></th:block><!--end:input-plain-->
+<!--case:input-full--><th:block th:replace="~{components/input :: text(id='email', name='email', label='E-mail', type='email', value='a@b.com', hint='Usamos para o recibo', required=true, autocomplete='email')}"></th:block><!--end:input-full-->
+<!--case:input-error--><th:block th:replace="~{components/input :: text(id='doc', name='doc', label='Documento', hint='Somente números', error='Documento inválido', required=true)}"></th:block><!--end:input-error-->
+<!--case:input-error-only--><th:block th:replace="~{components/input :: text(id='obs', name='obs', label='Observação', error='Campo inválido')}"></th:block><!--end:input-error-only-->
+
+<!--case:checkbox-plain--><th:block th:replace="~{components/input :: checkbox(id='aceite', name='aceite', label='Aceito as condições')}"></th:block><!--end:checkbox-plain-->
+<!--case:checkbox-required--><th:block th:replace="~{components/input :: checkbox(id='prazo', name='prazo', label='Entendo o prazo', required=true, hint='Leia com atenção')}"></th:block><!--end:checkbox-required-->
+<!--case:checkbox-error--><th:block th:replace="~{components/input :: checkbox(id='prazo2', name='prazo2', label='Entendo o prazo', required=true, error='Marque a caixa')}"></th:block><!--end:checkbox-error-->
+<!--case:checkbox-forced--><th:block th:replace="~{components/input :: checkbox(id='forcado', name='forcado', label='Forçado', checked=true)}"></th:block><!--end:checkbox-forced-->
+
+<!--case:cep-default--><th:block th:replace="~{components/cep-field :: field}"></th:block><!--end:cep-default-->
+<!--case:cep-custom--><th:block th:replace="~{components/cep-field :: field(id='entrega-cep', name='zip', value='01310-100', required=true)}"></th:block><!--end:cep-custom-->
+<!--case:cep-error--><th:block th:replace="~{components/cep-field :: field(id='cep-erro', error='CEP inválido')}"></th:block><!--end:cep-error-->
+
+<!--case:price-lg--><th:block th:replace="~{components/price :: pix(amount='R$ 9.499,00', size='lg')}"></th:block><!--end:price-lg-->
+<!--case:price-md--><th:block th:replace="~{components/price :: pix(amount='R$ 1.234,56', size='md')}"></th:block><!--end:price-md-->
+<!--case:price-default--><th:block th:replace="~{components/price :: pix(amount='R$ 10,00')}"></th:block><!--end:price-default-->
+
+<!--case:badge-on-demand--><th:block th:replace="~{components/badge :: onDemand}"></th:block><!--end:badge-on-demand-->
+<!--case:badge-pix--><th:block th:replace="~{components/badge :: tone(text='Pago', tone='pix')}"></th:block><!--end:badge-pix-->
+<!--case:badge-warn--><th:block th:replace="~{components/badge :: tone(text='Atenção', tone='warn')}"></th:block><!--end:badge-warn-->
+<!--case:badge-danger--><th:block th:replace="~{components/badge :: tone(text='Cancelado', tone='danger')}"></th:block><!--end:badge-danger-->
+<!--case:badge-info--><th:block th:replace="~{components/badge :: tone(text='Novo', tone='info')}"></th:block><!--end:badge-info-->
+<!--case:badge-neutral--><th:block th:replace="~{components/badge :: tone(text='Neutro', tone='neutral')}"></th:block><!--end:badge-neutral-->
+<!--case:badge-default--><th:block th:replace="~{components/badge :: tone(text='Sem tom')}"></th:block><!--end:badge-default-->
+
+<!--case:coverage-served--><th:block th:replace="~{components/coverage :: served}"></th:block><!--end:coverage-served-->
+<!--case:coverage-not-served--><th:block th:replace="~{components/coverage :: notServed}"></th:block><!--end:coverage-not-served-->
+<!--case:coverage-of-true--><th:block th:replace="~{components/coverage :: of(serviceable=true)}"></th:block><!--end:coverage-of-true-->
+<!--case:coverage-of-false--><th:block th:replace="~{components/coverage :: of(serviceable=false)}"></th:block><!--end:coverage-of-false-->
+<!--case:coverage-of-null--><th:block th:replace="~{components/coverage :: of(serviceable=null)}"></th:block><!--end:coverage-of-null-->
+
+<!--case:delivery-range--><th:block th:replace="~{components/delivery-range :: delivery(min=10, max=15)}"></th:block><!--end:delivery-range-->
+<!--case:delivery-single--><th:block th:replace="~{components/delivery-range :: delivery(min=12, max=12)}"></th:block><!--end:delivery-single-->
+<!--case:pickup-range--><th:block th:replace="~{components/delivery-range :: pickup(min=3, max=5)}"></th:block><!--end:pickup-range-->
+<!--case:pickup-single--><th:block th:replace="~{components/delivery-range :: pickup(min=7, max=7)}"></th:block><!--end:pickup-single-->
+
+<!--case:card-served--><th:block th:replace="~{components/product-card :: card(product=${cardServed})}"></th:block><!--end:card-served-->
+<!--case:card-not-served--><th:block th:replace="~{components/product-card :: card(product=${cardNotServed})}"></th:block><!--end:card-not-served-->
+<!--case:card-unknown--><th:block th:replace="~{components/product-card :: card(product=${cardUnknown})}"></th:block><!--end:card-unknown-->
+
+<!--case:alert-info--><th:block th:replace="~{components/alert :: alert(tone='info', title='Informação', message='Texto info')}"></th:block><!--end:alert-info-->
+<!--case:alert-success--><th:block th:replace="~{components/alert :: alert(tone='success', title='Pronto', message='Texto ok')}"></th:block><!--end:alert-success-->
+<!--case:alert-warn--><th:block th:replace="~{components/alert :: alert(tone='warn', title='Cuidado', message='Texto warn')}"></th:block><!--end:alert-warn-->
+<!--case:alert-danger--><th:block th:replace="~{components/alert :: alert(tone='danger', title='Erro', message='Texto erro')}"></th:block><!--end:alert-danger-->
+<!--case:alert-default--><th:block th:replace="~{components/alert :: alert(title='Sem tom', message=null)}"></th:block><!--end:alert-default-->
+
+<!--case:table-right--><th:block th:replace="~{components/table :: table(caption='Pedidos de teste', headers=${headers}, rows=${rows}, rightAligned=${right})}"></th:block><!--end:table-right-->
+<!--case:table-plain--><th:block th:replace="~{components/table :: table(caption='Sem alinhamento', headers=${headers}, rows=${rows})}"></th:block><!--end:table-plain-->
+
+<!--case:form-section--><th:block th:replace="~{components/form-layout :: section(legend='Entrega', description='Descrição do grupo', body=~{::#corpo})}"><div id="corpo"><p id="conteudo-corpo">campo dentro</p></div></th:block><!--end:form-section-->
+<!--case:form-section-bare--><th:block th:replace="~{components/form-layout :: section(legend='Sem descrição', description=null, body=~{::#corpo2})}"><div id="corpo2"><p>so corpo</p></div></th:block><!--end:form-section-bare-->
+<!--case:form-actions--><th:block th:replace="~{components/form-layout :: actions(body=~{::#acoes})}"><div id="acoes"><p id="conteudo-acoes">botoes</p></div></th:block><!--end:form-actions-->
+
+<!--case:admin-nav--><th:block th:replace="~{components/admin-shell :: nav(items=${nav})}"></th:block><!--end:admin-nav-->
+<!--case:admin-bar--><th:block th:replace="~{components/admin-shell :: bar(brand='TatuDaki Admin', items=${nav})}"></th:block><!--end:admin-bar-->
+
+<!--case:indicator-unknown--><th:block th:replace="~{components/cep-indicator :: indicator}"></th:block><!--end:indicator-unknown-->
+<!--case:indicator-served--><th:block th:replace="~{components/cep-indicator :: indicator(cep='01310-100', serviceable=true)}"></th:block><!--end:indicator-served-->
+<!--case:indicator-not-served--><th:block th:replace="~{components/cep-indicator :: indicator(cep='69900-000', serviceable=false)}"></th:block><!--end:indicator-not-served-->
+<!--case:indicator-no-coverage--><th:block th:replace="~{components/cep-indicator :: indicator(cep='01310-100', serviceable=null)}"></th:block><!--end:indicator-no-coverage-->
+<!--case:indicator-custom-id--><th:block th:replace="~{components/cep-indicator :: indicator(id='outro-id')}"></th:block><!--end:indicator-custom-id-->
+
+<!--case:prompt-default--><th:block th:replace="~{components/cep-prompt :: prompt(action='/buscar')}"></th:block><!--end:prompt-default-->
+<!--case:prompt-post--><th:block th:replace="~{components/cep-prompt :: prompt(action='/salvar', method='post')}"></th:block><!--end:prompt-post-->
+</body>
+</html>

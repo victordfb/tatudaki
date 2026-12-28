@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org">
+<body>
+<!--/* delivery and pickup: min and max business days (integers from the caller). Equal ends show one number. */-->
+<p th:fragment="delivery" class="flex items-center gap-2 text-base font-bold text-ink-900">
+    <svg class="size-5 shrink-0 text-shell-700" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2"
+         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+        <path d="M2 5h10v8H2zM12 8h4l2 3v2h-6z"/>
+        <circle cx="6" cy="14.5" r="1.5"/>
+        <circle cx="15" cy="14.5" r="1.5"/>
+    </svg>
+    <span th:text="${min == max} ? #{component.delivery.single(${max})} : #{component.delivery.range(${min}, ${max})}">Entrega estimada</span>
+</p>
+<p th:fragment="pickup" class="flex items-center gap-2 text-base font-bold text-ink-900">
+    <svg class="size-5 shrink-0 text-shell-700" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2"
+         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+        <path d="M3 7l7-4 7 4v9H3z"/>
+        <path d="M8 16v-5h4v5"/>
+    </svg>
+    <span th:text="${min == max} ? #{component.pickup.single(${max})} : #{component.pickup.range(${min}, ${max})}">Pronto para retirada</span>
+</p>
+</body>
+</html>

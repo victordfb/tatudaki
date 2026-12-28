@@ -11,6 +11,8 @@ dependencies {
     api(libs.arrow.core)
     implementation(libs.spring.boot.starter.flyway)
     implementation(libs.flyway.database.postgresql)
+    implementation(libs.spring.security.crypto)
+    implementation(libs.jackson.databind)
     implementation(libs.kotlin.reflect)
     runtimeOnly(libs.postgresql)
 

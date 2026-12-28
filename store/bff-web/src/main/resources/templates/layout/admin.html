@@ -4,18 +4,27 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="robots" content="noindex,nofollow">
+    <meta th:if="${_csrf != null}" name="_csrf" th:content="${_csrf.token}">
+    <meta th:if="${_csrf != null}" name="_csrf_header" th:content="${_csrf.headerName}">
     <title layout:title-pattern="$CONTENT_TITLE · $LAYOUT_TITLE" th:text="#{layout.admin.brand}">TatuDaki Admin</title>
+    <link rel="icon" type="image/svg+xml" th:href="@{/img/tatu-mark.svg}">
     <link rel="stylesheet" th:href="@{/css/app.css}">
     <script defer th:src="@{/webjars/htmx.org/dist/htmx.min.js}"></script>
     <script defer th:src="@{/webjars/alpinejs/dist/cdn.min.js}"></script>
     <th:block layout:fragment="head-extras"></th:block>
 </head>
-<body class="bg-white">
-<header>
-    <span th:text="#{layout.admin.brand}"></span>
-    <nav layout:fragment="nav"></nav>
+<body class="flex min-h-screen flex-col bg-paper text-ink-900"
+      th:hx-headers="${_csrf != null} ? ('{&quot;' + ${_csrf.headerName} + '&quot;:&quot;' + ${_csrf.token} + '&quot;}') : null">
+<a href="#main"
+   class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-shell-700 focus:px-4 focus:py-3 focus:font-bold focus:text-surface focus:no-underline"
+   th:text="#{layout.skip}">Pular para o conteúdo</a>
+<header class="bg-ink-900 text-surface">
+    <div class="mx-auto flex w-full max-w-page flex-wrap items-center gap-x-6 gap-y-2 px-4 py-2">
+        <span class="text-lg font-bold" th:text="#{layout.admin.brand}"></span>
+        <nav layout:fragment="nav"></nav>
+    </div>
 </header>
-<main layout:fragment="content"></main>
+<main id="main" tabindex="-1" class="mx-auto w-full max-w-page flex-1 px-4 py-8" layout:fragment="content"></main>
 <th:block layout:fragment="scripts"></th:block>
 </body>
 </html>
