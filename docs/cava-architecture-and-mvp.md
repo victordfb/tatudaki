@@ -256,7 +256,7 @@ Every plan also shows the saving versus simpler options: all from one store, and
   - an item dropped below a target price or its 90-day low,
   - a new verified coupon applies to a saved list,
   - a connector becomes Failing or Blocked.
-- **Alert providers are pluggable:** every channel implements one `AlertChannel` interface. WhatsApp, Telegram or e-mail can be added later without changing the rules that create alerts.
+- **Alert providers are pluggable:** every channel implements one `AlertChannel` interface. WhatsApp, Telegram or e-mail can be added later without changing the rules that create alerts. Implemented in M3-2: the in-app list is the alert store itself, written first; `AlertChannel` serves the outbound channels (Windows now); one open alert per type and subject, and the connector Failing and Blocked triggers.
 
 ---
 
@@ -450,7 +450,7 @@ Step 2 comes before scraping on purpose: the optimizer is the core value, and it
 | Optimizer | HiGHS (`highspy`) |
 | Storage | SQLite (local file), behind repositories |
 | Desktop UI | **PySide6** (Qt, native Windows look; D6.a) |
-| Notifications | Windows toast notifications via a small library, behind `AlertChannel` |
+| Notifications | Windows toast notifications through PowerShell (standard library only), behind `AlertChannel` |
 | Messaging | Kafka client for Python (e.g. `confluent-kafka`) with Protobuf messages, behind `PlanPublisher` and an inbound adapter |
 | Packaging | PyInstaller (one installer for Windows), Playwright browser downloaded on first run |
 | Deployment | Native Windows app outside the Compose project, no CLI (see `tatudaki-store-design.md` §9.1) |
@@ -564,7 +564,7 @@ Domain objects are plain dataclasses with no imports from adapters. Money is alw
 | `SetCashbackEnabled` | provider, on or off | the switch (rules and versions stay); one logged change per real change |
 | `RefreshCashbackRules` | portal name | counts: added, changed, unchanged, ended, skipped (manual wins), ignored stores, unreadable entries; or the failure, with nothing changed |
 | `ListCashbackRules` | include history | rules with origin, version, validity and whether their provider is on |
-| `MonitorWatchlists` (M3-1: `TickSchedule`, `RunMonitoringNow`, `ExecuteMonitoringRun`, `ListMonitoringRuns`) | schedule tick, or a manual run | one run: a result per source and per saved list, status `Completed`, `Partially failed`, `Failed` or `Skipped`; alerts come with #31 |
+| `MonitorWatchlists` (M3-1: `TickSchedule`, `RunMonitoringNow`, `ExecuteMonitoringRun`, `ListMonitoringRuns`) | schedule tick, or a manual run | one run: a result per source and per saved list, status `Completed`, `Partially failed`, `Failed` or `Skipped`; connector alerts follow each run (M3-2) |
 | `RaiseAlert` | alert rule result | alert stored + sent to every enabled channel |
 | `ReviewMatch` (`ListReviewItems`, `AnswerReviewItem`) | review item, and the person's same/different/new/ignore | open items with their candidates; answer saved, applied at once and reused until the codes change |
 | `RecordPurchase` | person marks source orders placed | purchase saved, `tatudaki.cava.purchases-recorded` published, plan stops being re-planned |
