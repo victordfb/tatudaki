@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org" xmlns:layout="http://www.ultraq.net.nz/thymeleaf/layout"
+      layout:decorate="~{layout/storefront}">
+<head>
+    <title th:text="#{design.product.title}">Produto</title>
+    <meta name="robots" content="noindex,nofollow">
+</head>
+<body>
+<th:block layout:fragment="header-extras">
+    <th:block th:replace="~{components/cep-indicator :: indicator(cep=${view.cep}, serviceable=${view.product.serviceable})}"></th:block>
+</th:block>
+<main id="main" tabindex="-1" class="mx-auto w-full max-w-page flex-1 px-4 py-8" layout:fragment="content">
+    <div class="flex flex-col gap-8">
+        <th:block th:replace="~{components/alert :: alert(tone='info', title=#{design.note.title}, message=#{design.note.text})}"></th:block>
+        <div class="grid gap-8 lg:grid-cols-2">
+            <div class="flex h-72 items-center justify-center rounded-lg bg-sand-100">
+                <th:block th:replace="~{components/brand :: mark(class='size-40 text-shell-700')}"></th:block>
+            </div>
+            <div class="flex flex-col gap-4">
+                <div><th:block th:replace="~{components/badge :: onDemand}"></th:block></div>
+                <h1 class="text-3xl" th:text="${view.product.name}">Produto</h1>
+                <p class="text-lg text-ink-700" th:text="${view.product.summary}"></p>
+                <th:block th:replace="~{components/price :: pix(amount=${view.product.price}, size='lg')}"></th:block>
+                <th:block th:replace="~{components/coverage :: of(serviceable=${view.product.serviceable})}"></th:block>
+                <th:block th:replace="~{components/delivery-range :: delivery(min=${view.product.deliveryMin}, max=${view.product.deliveryMax})}"></th:block>
+                <div>
+                    <th:block th:replace="~{components/button :: link(label=#{design.product.buy}, href=@{/design/checkout}, variant='primary', size='lg')}"></th:block>
+                </div>
+            </div>
+        </div>
+        <section aria-labelledby="product-specs" class="flex flex-col gap-4">
+            <h2 id="product-specs" th:text="#{design.product.specs}">Especificações</h2>
+            <th:block th:replace="~{components/table :: table(caption=#{design.product.specs}, headers=${view.specHeaders}, rows=${view.specRows})}"></th:block>
+        </section>
+    </div>
+</main>
+</body>
+</html>

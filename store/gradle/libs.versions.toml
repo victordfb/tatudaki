@@ -7,6 +7,7 @@ archunit = "1.5.1"
 kotest = "6.3.0"
 htmx = "2.0.11"
 alpinejs = "3.17.6"
+axe-core = "4.14.0"
 tailwind = "4.3.5"
 cucumber = "8.1.0"
 playwright = "1.66.1"
@@ -30,6 +31,7 @@ thymeleaf-layout-dialect = { module = "nz.net.ultraq.thymeleaf:thymeleaf-layout-
 webjars-locator-lite = { module = "org.webjars:webjars-locator-lite" }
 webjars-htmx = { module = "org.webjars.npm:htmx.org", version.ref = "htmx" }
 webjars-alpinejs = { module = "org.webjars.npm:alpinejs", version.ref = "alpinejs" }
+webjars-axe-core = { module = "org.webjars.npm:axe-core", version.ref = "axe-core" }
 cucumber-java = { module = "io.cucumber:cucumber-java", version.ref = "cucumber" }
 cucumber-junit-platform-engine = { module = "io.cucumber:cucumber-junit-platform-engine", version.ref = "cucumber" }
 junit-platform-suite = { module = "org.junit.platform:junit-platform-suite" }

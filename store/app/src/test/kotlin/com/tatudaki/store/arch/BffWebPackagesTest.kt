@@ -28,6 +28,6 @@ class BffWebPackagesTest {
 
     @Test
     fun `bff-web uses the planned packages`() {
-        listOf("config", "format", "feature", "error", "page", "security").forEach { relativePackages shouldContain it }
+        listOf("config", "format", "feature", "error", "page", "design", "security").forEach { relativePackages shouldContain it }
     }
 }

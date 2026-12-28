@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org">
+<body>
+<!--/* card: product (ProductCardView). The product name is the single tab stop (stretched link). */-->
+<article th:fragment="card"
+         class="relative flex flex-col overflow-hidden rounded-lg border border-line bg-surface shadow-card focus-within:outline-3 focus-within:outline-shell-700">
+    <div class="flex h-36 items-center justify-center bg-sand-100">
+        <th:block th:replace="~{components/brand :: mark(class='size-20 text-shell-700')}"></th:block>
+    </div>
+    <div class="flex flex-1 flex-col gap-3 p-5">
+        <div><th:block th:replace="~{components/badge :: onDemand}"></th:block></div>
+        <h3 class="text-xl">
+            <a th:href="${product.href}" th:text="${product.name}"
+               class="text-ink-900 no-underline after:absolute after:inset-0 hover:underline">Produto</a>
+        </h3>
+        <p class="text-ink-700" th:text="${product.summary}">Resumo</p>
+        <th:block th:replace="~{components/price :: pix(amount=${product.price}, size='lg')}"></th:block>
+        <th:block th:if="${product.serviceable == true}">
+            <th:block th:replace="~{components/delivery-range :: delivery(min=${product.deliveryMin}, max=${product.deliveryMax})}"></th:block>
+        </th:block>
+    </div>
+</article>
+</body>
+</html>

@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org">
+<body>
+<!--/* nav: items (List of NavItem). bar: items and brand text, the dark bar used by the admin layout. */-->
+<nav th:fragment="nav" th:aria-label="#{component.admin.nav-label}" class="flex flex-wrap gap-1">
+    <a th:each="item : ${items}" th:href="${item.href}" th:text="${item.label}"
+       th:attr="aria-current=${item.current} ? 'page' : null"
+       class="inline-flex min-h-11 items-center rounded-md px-3 font-bold no-underline"
+       th:classappend="${item.current} ? 'bg-surface text-ink-900 hover:text-ink-900' : 'text-surface hover:bg-ink-700 hover:text-surface'"></a>
+</nav>
+<div th:fragment="bar" class="bg-ink-900 text-surface">
+    <div class="mx-auto flex w-full max-w-page flex-wrap items-center gap-x-6 gap-y-2 px-4 py-2">
+        <span class="text-lg font-bold" th:text="${brand}">Admin</span>
+        <th:block th:replace="~{components/admin-shell :: nav}"></th:block>
+    </div>
+</div>
+</body>
+</html>

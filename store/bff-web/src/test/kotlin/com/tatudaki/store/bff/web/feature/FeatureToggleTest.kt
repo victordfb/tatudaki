@@ -116,7 +116,7 @@ class FeatureOffSliceTest {
     @Test
     fun `the storefront layout ships an empty header hook`() {
         val html = mvc.perform(get("/")).andReturn().response.contentAsString
-        html shouldContain "<header>"
+        html shouldContain Regex("""<header(\s[^>]*)?>""")
         html shouldNotContain "early-cep"
     }
 }
