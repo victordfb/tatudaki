@@ -1,7 +1,9 @@
 package com.tatudaki.store.e2e
 
+import com.microsoft.playwright.Locator
 import com.microsoft.playwright.Page
 import com.microsoft.playwright.options.LoadState
+import com.microsoft.playwright.options.WaitForSelectorState
 import io.cucumber.java.en.Then
 import io.cucumber.java.en.When
 import io.kotest.matchers.shouldBe
@@ -66,7 +68,13 @@ class DesignSteps {
 
     @Then("the CEP prompt is visible")
     fun thePromptIsVisible() {
-        page.locator(promptSelector).isVisible shouldBe true
+        val prompt = page.locator(promptSelector)
+        runCatching {
+            prompt.waitFor(
+                Locator.WaitForOptions().setState(WaitForSelectorState.VISIBLE).setTimeout(5000.0),
+            )
+        }
+        prompt.isVisible shouldBe true
     }
 
     @Then("the CEP prompt is hidden")
@@ -98,6 +106,13 @@ class DesignSteps {
 
     @Then("the focus is on the element {string}")
     fun theFocusIsOn(id: String) {
+        runCatching {
+            page.waitForFunction(
+                "id => document.activeElement && document.activeElement.id === id",
+                id,
+                Page.WaitForFunctionOptions().setTimeout(5000.0),
+            )
+        }
         activeElementId() shouldBe id
     }
 
