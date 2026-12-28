@@ -27,4 +27,5 @@ Thumbs.db
 # Secrets
 .env
 .env.*
+!deploy/.env.example
 .claude/settings.local.json
