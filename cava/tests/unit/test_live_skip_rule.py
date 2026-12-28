@@ -3,7 +3,7 @@ from typing import Any
 
 import pytest
 
-from tests.conftest import names_live_tests, pytest_collection_modifyitems
+from tests.conftest import names_live_tests, names_marker, pytest_collection_modifyitems
 
 
 @pytest.mark.parametrize(
@@ -45,3 +45,48 @@ def test_only_live_tests_are_skipped(mark_expression: str, live_markers: list[st
     pytest_collection_modifyitems(config, items)
 
     assert (live.markers, browser.markers, plain.markers) == (live_markers, ["browser"], [])
+
+
+@pytest.mark.parametrize(
+    ("mark_expression", "expected"),
+    [
+        ("", False),
+        ("not browser", False),
+        ("live", False),
+        ("coverage_report", True),
+        ("coverage_report and not browser", True),
+        ("not coverage_report", True),
+        ("coverage_reports", False),
+        ("live or coverage_report", True),
+    ],
+)
+def test_the_coverage_report_must_be_named(mark_expression: str, expected: bool) -> None:
+    assert names_marker(mark_expression, "coverage_report") is expected
+
+
+def test_naming_one_opt_in_marker_does_not_name_the_other() -> None:
+    assert names_marker("live", "coverage_report") is False
+    assert names_marker("coverage_report", "live") is False
+    assert names_live_tests("coverage_report") is False
+
+
+@pytest.mark.parametrize(
+    ("mark_expression", "report_markers", "live_markers"),
+    [
+        ("", ["coverage_report", "skip"], ["live", "skip"]),
+        ("not browser", ["coverage_report", "skip"], ["live", "skip"]),
+        ("coverage_report", ["coverage_report"], ["live", "skip"]),
+        ("live", ["coverage_report", "skip"], ["live"]),
+        ("live or coverage_report", ["coverage_report"], ["live"]),
+    ],
+)
+def test_each_opt_in_marker_is_skipped_unless_named(
+    mark_expression: str, report_markers: list[str], live_markers: list[str]
+) -> None:
+    config: Any = SimpleNamespace(option=SimpleNamespace(markexpr=mark_expression))
+    report, live, plain = FakeItem("coverage_report"), FakeItem("live"), FakeItem()
+    items: Any = [report, live, plain]
+
+    pytest_collection_modifyitems(config, items)
+
+    assert (report.markers, live.markers, plain.markers) == (report_markers, live_markers, [])

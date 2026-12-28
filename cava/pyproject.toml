@@ -47,6 +47,7 @@ addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config"]
 markers = [
     "browser: needs the Chromium that `playwright install chromium` downloads",
     "live: reads a real site; runs only when the -m expression names it",
+    "coverage_report: reads the local database of collected data and prints the A7 coverage report; runs only when the -m expression names it",
 ]
 bdd_features_base_dir = "tests/acceptance/features"
 

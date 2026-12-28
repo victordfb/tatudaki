@@ -26,20 +26,31 @@ def isolated_mediatr_registry() -> Iterator[None]:
     mediatr.__handlers__.update(saved_handlers)
 
 
+_OPT_IN_MARKERS = {
+    "live": "reads a real site; ask for it with `-m live`",
+    "coverage_report": "reads the local database of collected data; ask for it with `-m coverage_report`",
+}
+
+
+def names_marker(mark_expression: str, marker: str) -> bool:
+    return re.search(rf"\b{re.escape(marker)}\b", mark_expression) is not None
+
+
 def names_live_tests(mark_expression: str) -> bool:
-    return re.search(r"\blive\b", mark_expression) is not None
+    return names_marker(mark_expression, "live")
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Live tests read a real site, so they run only when asked for by name.
+    """Opt-in tests run only when asked for by name: live ones read a real site, the coverage report the local data.
 
     A default `-m "not live"` in the settings would not do: `-m "not browser"` replaces it.
     """
-    if names_live_tests(config.option.markexpr):
-        return
-    for item in items:
-        if item.get_closest_marker("live") is not None:
-            item.add_marker(pytest.mark.skip(reason="reads a real site; ask for it with `-m live`"))
+    for marker, reason in _OPT_IN_MARKERS.items():
+        if names_marker(config.option.markexpr, marker):
+            continue
+        for item in items:
+            if item.get_closest_marker(marker) is not None:
+                item.add_marker(pytest.mark.skip(reason=reason))
 
 
 def kabum_page(name: str) -> str:
