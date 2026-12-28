@@ -1,11 +1,15 @@
 package com.tatudaki.store.e2e
 
+import com.tatudaki.store.admin.infrastructure.BCryptHasher
 import com.tatudaki.store.app.StoreApplication
 import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.context.ConfigurableApplicationContext
 import org.testcontainers.postgresql.PostgreSQLContainer
 
 object StoreRuntime {
+    const val ADMIN_USERNAME = "admin"
+    const val ADMIN_PASSWORD = "e2e-Admin-Pass-1"
+
     private val postgresHolder = lazy { PostgreSQLContainer("postgres:17-alpine").also { it.start() } }
     private val postgres by postgresHolder
 
@@ -17,6 +21,8 @@ object StoreRuntime {
                 "--spring.datasource.url=${postgres.jdbcUrl}",
                 "--spring.datasource.username=${postgres.username}",
                 "--spring.datasource.password=${postgres.password}",
+                "--tatudaki.admin.username=$ADMIN_USERNAME",
+                "--tatudaki.admin.password-hash=${BCryptHasher.hash(ADMIN_PASSWORD)}",
             )
     }
     private val context by contextHolder

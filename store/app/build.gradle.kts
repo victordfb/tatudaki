@@ -8,6 +8,7 @@ dependencies {
     implementation(project(":bff-web"))
     implementation(project(":api-relay-grpc"))
     implementation(libs.spring.boot.starter.actuator)
+    implementation(libs.spring.security.crypto)
 
     testImplementation(libs.spring.boot.starter.test)
     testImplementation(libs.spring.boot.testcontainers)
@@ -53,3 +54,15 @@ tasks.register<JavaExec>("installPlaywrightChromium") {
 tasks.check { dependsOn(e2eTest) }
 
 tasks.jar { enabled = false }
+
+tasks.register<JavaExec>("hashAdminPassword") {
+    group = "application"
+    description = "Reads a password from stdin (or a console prompt) and prints its BCrypt hash for STORE_ADMIN_PASSWORD_HASH."
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass = "com.tatudaki.store.app.HashAdminPasswordKt"
+    standardInput = System.`in`
+}
+
+springBoot {
+    mainClass = "com.tatudaki.store.app.StoreApplicationKt"
+}

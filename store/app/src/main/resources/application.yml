@@ -23,11 +23,29 @@ spring:
         enabled: true
 
 server:
+  forward-headers-strategy: framework
+  servlet:
+    session:
+      timeout: 30m
+      tracking-modes: cookie
+      cookie:
+        name: TATUDAKI_SESSION
+        http-only: true
+        same-site: lax
+        secure: true
   error:
     include-message: never
     include-stacktrace: never
     include-exception: never
     include-binding-errors: never
+
+tatudaki:
+  admin:
+    username: ${STORE_ADMIN_USERNAME:}
+    password-hash: ${STORE_ADMIN_PASSWORD_HASH:}
+    lockout:
+      max-failures: 5
+      window: 15m
 
 management:
   endpoints:
@@ -45,6 +63,11 @@ spring:
   datasource:
     url: ${STORE_DB_URL:jdbc:postgresql://localhost:5432/tatudaki_store_dev}
     username: ${STORE_DB_USER:tatudaki_store_dev}
+server:
+  servlet:
+    session:
+      cookie:
+        secure: false
 
 ---
 spring:

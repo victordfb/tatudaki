@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org" xmlns:layout="http://www.ultraq.net.nz/thymeleaf/layout"
+      layout:decorate="~{layout/admin}">
+<head>
+    <title th:text="#{admin.audit.title}"></title>
+</head>
+<body>
+<nav layout:fragment="nav" th:aria-label="#{component.admin.nav-label}" class="flex flex-wrap items-center gap-1">
+    <a th:href="@{/admin}" th:text="#{admin.nav.dashboard}"
+       class="inline-flex min-h-11 items-center rounded-md px-3 font-bold no-underline text-surface hover:bg-ink-700 hover:text-surface"></a>
+    <a th:href="@{/admin/audit}" th:text="#{admin.nav.audit}" aria-current="page"
+       class="inline-flex min-h-11 items-center rounded-md px-3 font-bold no-underline bg-surface text-ink-900 hover:text-ink-900"></a>
+    <form th:action="@{/admin/logout}" method="post" class="inline">
+        <button type="submit" th:text="#{admin.nav.logout}"
+                class="inline-flex min-h-11 cursor-pointer items-center rounded-md bg-transparent px-3 font-bold text-surface hover:bg-ink-700"></button>
+    </form>
+</nav>
+<main id="main" tabindex="-1" class="mx-auto w-full max-w-page flex-1 px-4 py-8" layout:fragment="content">
+    <div class="flex flex-col gap-6">
+        <h1 th:text="#{admin.audit.heading}"></h1>
+        <th:block th:if="${#lists.isEmpty(entries)}">
+            <th:block th:replace="~{components/alert :: alert(tone='info', title=#{admin.audit.empty})}"></th:block>
+        </th:block>
+        <div th:unless="${#lists.isEmpty(entries)}" role="region" tabindex="0" th:aria-label="#{admin.audit.heading}"
+             class="overflow-x-auto rounded-lg border border-line bg-surface">
+            <table class="w-full border-collapse text-left text-sm">
+                <caption class="sr-only" th:text="#{admin.audit.heading}"></caption>
+                <thead>
+                <tr>
+                    <th scope="col" class="whitespace-nowrap bg-sand-100 px-4 py-3 font-bold text-ink-900" th:text="#{admin.audit.when}"></th>
+                    <th scope="col" class="whitespace-nowrap bg-sand-100 px-4 py-3 font-bold text-ink-900" th:text="#{admin.audit.actor}"></th>
+                    <th scope="col" class="whitespace-nowrap bg-sand-100 px-4 py-3 font-bold text-ink-900" th:text="#{admin.audit.action}"></th>
+                    <th scope="col" class="whitespace-nowrap bg-sand-100 px-4 py-3 font-bold text-ink-900" th:text="#{admin.audit.subject}"></th>
+                    <th scope="col" class="whitespace-nowrap bg-sand-100 px-4 py-3 font-bold text-ink-900" th:text="#{admin.audit.outcome}"></th>
+                    <th scope="col" class="whitespace-nowrap bg-sand-100 px-4 py-3 font-bold text-ink-900" th:text="#{admin.audit.details}"></th>
+                </tr>
+                </thead>
+                <tbody>
+                <tr th:each="entry : ${entries}" class="border-t border-line">
+                    <td class="px-4 py-3 text-ink-900" th:text="${@format.dateTime(entry.occurredAt)}"></td>
+                    <td class="px-4 py-3 text-ink-900" th:text="${entry.actor}"></td>
+                    <td class="px-4 py-3 text-ink-900" th:text="${entry.action}"></td>
+                    <td class="px-4 py-3 text-ink-900" th:text="${entry.subject}"></td>
+                    <td class="px-4 py-3 text-ink-900" th:text="${entry.outcome}"></td>
+                    <td class="px-4 py-3 text-ink-900">
+                        <details th:if="${entry.before != null or entry.after != null or entry.reason != null}">
+                            <summary class="cursor-pointer font-bold" th:text="#{admin.audit.details}"></summary>
+                            <p th:if="${entry.reason != null}"><span th:text="#{admin.audit.reason}"></span>: <span th:text="${entry.reason}"></span></p>
+                            <p th:if="${entry.before != null}"><span th:text="#{admin.audit.before}"></span>: <code th:text="${entry.before}"></code></p>
+                            <p th:if="${entry.after != null}"><span th:text="#{admin.audit.after}"></span>: <code th:text="${entry.after}"></code></p>
+                        </details>
+                    </td>
+                </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</main>
+</body>
+</html>
