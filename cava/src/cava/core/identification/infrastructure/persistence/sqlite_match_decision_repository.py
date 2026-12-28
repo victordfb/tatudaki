@@ -1,13 +1,20 @@
-from collections.abc import Set
 from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Engine, Row, or_, select
+from sqlalchemy import Engine, Row, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from cava.core.identification.application.ports.match_decision_repository import StoredMatchDecision
-from cava.core.identification.domain.match_decision import Conflict, Linked, MatchBasis, MatchDecision, Unmatched
+from cava.core.identification.domain.match_decision import (
+    Conflict,
+    Doubtful,
+    Ignored,
+    Linked,
+    MatchBasis,
+    MatchDecision,
+    Unmatched,
+)
 from cava.core.identification.domain.product import ProductId
 from cava.core.identification.infrastructure.persistence.tables import match_decisions
 from cava.core.shared_kernel.stored_values import instant_to_text, text_to_instant
@@ -42,17 +49,6 @@ class SqliteMatchDecisionRepository:
                 .on_conflict_do_update(index_elements=[match_decisions.c.listing_id], set_=row)
             )
 
-    def listings_in_conflict_over(self, product_ids: Set[ProductId]) -> frozenset[UUID]:
-        ids = [str(product_id.value) for product_id in product_ids]
-        with self._engine.connect() as connection:
-            listing_ids = connection.scalars(
-                select(match_decisions.c.listing_id).where(
-                    match_decisions.c.outcome == "conflict",
-                    or_(match_decisions.c.gtin_product_id.in_(ids), match_decisions.c.mpn_product_id.in_(ids)),
-                )
-            )
-            return frozenset(UUID(listing_id) for listing_id in listing_ids)
-
 
 def _decision_columns_of(decision: MatchDecision) -> dict[str, str]:
     match decision:
@@ -66,6 +62,10 @@ def _decision_columns_of(decision: MatchDecision) -> dict[str, str]:
             }
         case Unmatched():
             return {"outcome": "unmatched"}
+        case Doubtful():
+            return {"outcome": "doubtful"}
+        case Ignored():
+            return {"outcome": "ignored"}
 
 
 def _decision_from(row: Row[Any]) -> MatchDecision:
@@ -76,5 +76,9 @@ def _decision_from(row: Row[Any]) -> MatchDecision:
             return Conflict(ProductId(UUID(row.gtin_product_id)), ProductId(UUID(row.mpn_product_id)))
         case "unmatched":
             return Unmatched()
+        case "doubtful":
+            return Doubtful()
+        case "ignored":
+            return Ignored()
         case outcome:
             raise ValueError(f'unknown match outcome "{outcome}"')

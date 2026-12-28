@@ -8,7 +8,7 @@ from cava.core.collection.application.ports.source_health_repository import Sour
 from cava.core.collection.domain.listing import Listing, ListingId
 from cava.core.collection.domain.price_snapshot import PriceSnapshot
 from cava.core.collection.domain.source import Source, SourceId
-from cava.core.identification.application.ports.match_decision_repository import MatchDecisionRepository
+from cava.core.identification.application.ports.review_item_repository import ReviewItemRepository
 from cava.core.identification.domain.product import ProductId as IdentifiedProductId
 from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, ProductId
@@ -42,13 +42,13 @@ class CollectedOfferCatalog:
         self,
         listings: ListingRepository,
         source_health: SourceHealthRepository,
-        match_decisions: MatchDecisionRepository,
+        review_items: ReviewItemRepository,
         sources: Iterable[Source],
         shipping_rates: Iterable[SourceShippingRate],
     ) -> None:
         self._listings = listings
         self._source_health = source_health
-        self._match_decisions = match_decisions
+        self._review_items = review_items
         self._source_names = {source.source_id: source.name for source in sources}
         self._rates = _rates_by_source(shipping_rates, frozenset(self._source_names.values()))
 
@@ -98,9 +98,9 @@ class CollectedOfferCatalog:
         return sources & {name for source_id, name in self._source_names.items() if source_id in failing}
 
     def listings_awaiting_review_for(self, product_ids: frozenset[ProductId]) -> int:
-        """Those whose codes point to two products, one of them given; #22 adds the text candidates."""
-        in_conflict = self._match_decisions.listings_in_conflict_over(_identified_products(product_ids))
-        listings = [self._listings.get(ListingId(listing_id)) for listing_id in in_conflict]
+        """Those with an open review item that has one of the products among its candidates."""
+        awaiting = self._review_items.listings_awaiting_review_over(_identified_products(product_ids))
+        listings = [self._listings.get(ListingId(listing_id)) for listing_id in awaiting]
         return sum(listing is not None and listing.is_open and listing.product_id is None for listing in listings)
 
     def _order_groups_of(self, listings: Iterable[Listing]) -> dict[SellerKey, OrderGroup]:

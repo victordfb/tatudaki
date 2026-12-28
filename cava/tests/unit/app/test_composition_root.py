@@ -13,14 +13,23 @@ from cava.core.collection.application.commands.collect_offers import (
     OffersCollected,
 )
 from cava.core.collection.application.queries.list_sources_health import ListSourcesHealth
+from cava.core.collection.domain.listing import Listing, ListingId
+from cava.core.collection.domain.listing_details import Condition, Seller
 from cava.core.collection.domain.source import Source, SourceId
 from cava.core.collection.infrastructure.browser.browser_settings import BrowserSettings
 from cava.core.collection.infrastructure.in_memory import InMemorySourceConnectors
+from cava.core.collection.infrastructure.persistence.sqlite_listing_repository import SqliteListingRepository
+from cava.core.identification.application.commands.answer_review_item import AnswerReviewItem, ReviewItemNotFound
 from cava.core.identification.application.commands.identify_product import (
     IdentifyProduct,
     ListingsIdentified,
     UnknownListings,
 )
+from cava.core.identification.application.queries.list_review_items import ListReviewItems
+from cava.core.identification.domain.product import Product, ProductId
+from cava.core.identification.domain.product_identifiers import ProductIdentifiers
+from cava.core.identification.domain.text_match import TextMatchPolicy
+from cava.core.identification.infrastructure.persistence.sqlite_product_repository import SqliteProductRepository
 from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan, InvalidShoppingList, ShoppingListLine
 from cava.core.planning.application.queries.get_plan import GetPlan, PlanNotFound
 from cava.core.planning.application.queries.list_plans import ListPlans
@@ -89,6 +98,50 @@ def test_identify_product_is_registered(mediator: Mediator) -> None:
 
     assert mediator.send(IdentifyProduct()) == Ok(ListingsIdentified(()))
     assert mediator.send(IdentifyProduct((unknown,))) == Err(UnknownListings((unknown,)))
+
+
+def test_answer_review_item_is_registered(mediator: Mediator) -> None:
+    unknown = uuid7()
+
+    assert mediator.send(AnswerReviewItem(unknown, "ignore")) == Err(ReviewItemNotFound(unknown))
+
+
+def test_list_review_items_is_registered(mediator: Mediator) -> None:
+    assert mediator.send(ListReviewItems()) == Ok(())
+
+
+@pytest.mark.parametrize(
+    ("policy", "outcome"),
+    [
+        (None, "doubtful"),
+        (TextMatchPolicy(candidate_from=100), "unmatched"),
+        (TextMatchPolicy(auto_confirm_above=85), "linked"),
+    ],
+)
+def test_the_text_match_policy_can_be_given(tmp_path: Path, policy: TextMatchPolicy | None, outcome: str) -> None:
+    engine = create_database_engine(tmp_path / "cava.db")
+    upgrade_database(engine)
+    product = Product(ProductId.new(), "Cooler Alfa Bravo Azul", ProductIdentifiers.from_texts((), "Alfa", "Bravo"))
+    assert SqliteProductRepository(engine).add(product) == Ok(None)
+    source, listing_id = SourceId("kabum"), ListingId.new()
+    title = "Cooler Alfa Bravo Azul Claro" if outcome == "linked" else "Cooler Alfa Bravo Verde"
+    SqliteListingRepository(engine).save(
+        Listing(listing_id, source, "1", Seller("kabum", "Kabum"), "https://shop.example/1", title, Condition.NEW)
+    )
+    mediator = build_mediator(
+        engine=engine,
+        clock=SaoPauloClock(),
+        offer_catalog=InMemoryOfferCatalog((), ()),
+        coupon_catalog=InMemoryCouponCatalog(),
+        cashback_catalog=InMemoryCashbackCatalog(),
+        source_connectors=InMemorySourceConnectors({}),
+        text_match_policy=policy,
+    )
+
+    result = mediator.send(IdentifyProduct())
+
+    assert isinstance(result, Ok)
+    assert [entry.outcome for entry in result.value.listings] == [outcome]
 
 
 def test_every_source_is_registered_in_order(tmp_path: Path) -> None:

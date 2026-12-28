@@ -25,9 +25,9 @@ PLANNING_TABLES = {
     "optimistic_order_cashback",
 }
 COLLECTION_TABLES = {"sellers", "listings", "collection_runs", "price_snapshots", "source_health"}
-IDENTIFICATION_TABLES = {"products", "product_gtins", "match_decisions"}
+IDENTIFICATION_TABLES = {"products", "product_gtins", "match_decisions", "review_items", "review_item_candidates"}
 EVERY_TABLE = PLANNING_TABLES | COLLECTION_TABLES | IDENTIFICATION_TABLES | {"alembic_version"}
-HEADS = {"planning_0009", "collection_0002", "identification_0001"}
+HEADS = {"planning_0009", "collection_0002", "identification_0002"}
 
 
 @pytest.fixture

@@ -31,7 +31,7 @@ def test_the_owners_of_the_codes_decide(
 
 
 def test_the_bases_have_the_names_of_the_issue() -> None:
-    assert [basis.value for basis in MatchBasis] == ["EAN", "MPN"]
+    assert [basis.value for basis in MatchBasis] == ["EAN", "MPN", "TEXT", "ANSWER"]
 
 
 def test_one_product_is_no_conflict() -> None:

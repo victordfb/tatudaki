@@ -5,10 +5,12 @@ from uuid import UUID
 
 from cava.core.identification.application.ports.collected_listings import CollectedListing
 from cava.core.identification.application.ports.match_decision_repository import StoredMatchDecision
-from cava.core.identification.application.ports.product_repository import CodeAlreadyTaken
-from cava.core.identification.domain.match_decision import Conflict, MatchDecision
+from cava.core.identification.application.ports.product_repository import CodeAlreadyTaken, ProductRepository
+from cava.core.identification.application.ports.review_item_repository import ReviewItemAlreadyClosedError
+from cava.core.identification.domain.match_decision import MatchDecision
 from cava.core.identification.domain.product import Product, ProductId
 from cava.core.identification.domain.product_identifiers import BrandedMpn, Gtin
+from cava.core.identification.domain.review_item import ReviewItem, ReviewItemId
 from cava.core.shared_kernel.result import Err, Ok, Result
 
 
@@ -34,6 +36,9 @@ class InMemoryProductRepository:
     def get(self, product_id: ProductId) -> Product | None:
         return self._products.get(product_id)
 
+    def all(self) -> tuple[Product, ...]:
+        return tuple(sorted(self._products.values(), key=lambda product: product.product_id.value))
+
     def find_by_gtin(self, gtin: Gtin) -> Product | None:
         return self._owner_of(gtin)
 
@@ -55,13 +60,59 @@ class InMemoryMatchDecisionRepository:
     def save(self, listing_id: UUID, decision: MatchDecision, decided_at: datetime) -> None:
         self._decisions[listing_id] = StoredMatchDecision(decision, decided_at)
 
-    def listings_in_conflict_over(self, product_ids: Set[ProductId]) -> frozenset[UUID]:
+
+class InMemoryReviewItemRepository:
+    def __init__(self, products: ProductRepository) -> None:
+        self._products = products
+        self._items: dict[ReviewItemId, ReviewItem] = {}
+
+    def get(self, item_id: ReviewItemId) -> ReviewItem | None:
+        return self._items.get(item_id)
+
+    def open_item_of(self, listing_id: UUID) -> ReviewItem | None:
+        return next((item for item in self.open_items() if item.listing_id == listing_id), None)
+
+    def latest_answered_of(self, listing_id: UUID) -> ReviewItem | None:
+        answered = [
+            (item.closed_at, item.item_id.value, item)
+            for item in self._items.values()
+            if item.listing_id == listing_id and item.answer is not None and item.closed_at is not None
+        ]
+        return max(answered, key=lambda entry: entry[:2])[2] if answered else None
+
+    def open_items(self) -> tuple[ReviewItem, ...]:
+        items = (item for item in self._items.values() if item.is_open)
+        return tuple(sorted(items, key=lambda item: (item.opened_at, item.item_id.value)))
+
+    def save(self, item: ReviewItem) -> None:
+        self._refuse_a_closed(item)
+        self._refuse_a_second_open(item)
+        self._items[item.item_id] = item
+
+    def save_answer(self, item: ReviewItem, new_product: Product | None = None) -> Result[None, CodeAlreadyTaken]:
+        self._refuse_a_closed(item)
+        self._refuse_a_second_open(item)
+        added = Ok(None) if new_product is None else self._products.add(new_product)
+        if isinstance(added, Ok):
+            self._items[item.item_id] = item
+        return added
+
+    def listings_awaiting_review_over(self, product_ids: Set[ProductId]) -> frozenset[UUID]:
         return frozenset(
-            listing_id
-            for listing_id, stored in self._decisions.items()
-            if isinstance(stored.decision, Conflict)
-            and not product_ids.isdisjoint({stored.decision.gtin_product, stored.decision.mpn_product})
+            item.listing_id
+            for item in self.open_items()
+            if any(candidate.product_id in product_ids for candidate in item.candidates)
         )
+
+    def _refuse_a_closed(self, item: ReviewItem) -> None:
+        stored = self._items.get(item.item_id)
+        if stored is not None and not stored.is_open:
+            raise ReviewItemAlreadyClosedError(item.item_id)
+
+    def _refuse_a_second_open(self, item: ReviewItem) -> None:
+        current = self.open_item_of(item.listing_id) if item.is_open else None
+        if current is not None and current.item_id != item.item_id:
+            raise ValueError(f"listing {item.listing_id} already has the open review item {current.item_id.value}")
 
 
 class InMemoryCollectedListings:
