@@ -44,7 +44,7 @@ Gradle 9.9.4, Spring Boot 4.2.1, Kotlin 2.5.0, Java release 17 (CI runs JDK 21),
 
 ## Baseline slice
 
-The `integration` context holds a one-table slice (`baseline_marker`, migration `V1__baseline.sql`) that proves mediator, JPA and Flyway end to end. Remove it when a real table replaces it.
+The `integration` context holds a one-table slice (`baseline_marker`, migration `V1__baseline.sql`) that proves mediator, JPA and Flyway end to end. Remove it when a real table replaces it. `V2__integration_event_store.sql` adds the integration-event store (`integration_event`) and the inbound ledger (`processed_inbound_message`), written with `JdbcClient` (M7-3).
 
 ## First run checklist
 
