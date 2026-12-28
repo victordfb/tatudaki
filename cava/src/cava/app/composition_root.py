@@ -29,9 +29,11 @@ from cava.core.alerts.infrastructure.windows_toast_channel import WindowsToastCh
 from cava.core.collection.application.commands.collect_offers import CollectOffers
 from cava.core.collection.application.commands.quote_basket_shipping import QuoteBasketShipping
 from cava.core.collection.application.handlers.collect_offers_handler import CollectOffersHandler
+from cava.core.collection.application.handlers.list_price_history_handler import ListPriceHistoryHandler
 from cava.core.collection.application.handlers.list_sources_health_handler import ListSourcesHealthHandler
 from cava.core.collection.application.handlers.quote_basket_shipping_handler import QuoteBasketShippingHandler
 from cava.core.collection.application.ports.source_connectors import SourceConnectors
+from cava.core.collection.application.queries.list_price_history import ListPriceHistory
 from cava.core.collection.application.queries.list_sources_health import ListSourcesHealth
 from cava.core.collection.domain.shipping import Cep
 from cava.core.collection.domain.source import Source, SourceId
@@ -132,6 +134,7 @@ from cava.core.monitoring.application.ports.run_listener import RunListener
 from cava.core.monitoring.application.ports.scheduler import Scheduler
 from cava.core.monitoring.application.queries.list_monitoring_runs import ListMonitoringRuns
 from cava.core.monitoring.infrastructure.collection_offer_collection import CollectionOfferCollection
+from cava.core.monitoring.infrastructure.composite_run_listener import CompositeRunListener
 from cava.core.monitoring.infrastructure.identification_listing_identification import (
     IdentificationListingIdentification,
 )
@@ -160,6 +163,7 @@ from cava.core.planning.application.commands.replan_shopping_list import ReplanS
 from cava.core.planning.application.handlers.coverage_report_handler import CoverageReportHandler
 from cava.core.planning.application.handlers.create_buy_plan_handler import CreateBuyPlanHandler
 from cava.core.planning.application.handlers.get_plan_handler import GetPlanHandler
+from cava.core.planning.application.handlers.list_best_offers_handler import ListBestOffersHandler
 from cava.core.planning.application.handlers.list_plans_handler import ListPlansHandler
 from cava.core.planning.application.handlers.list_saved_shopping_lists_handler import ListSavedShoppingListsHandler
 from cava.core.planning.application.handlers.read_shopping_list_handler import ReadShoppingListHandler
@@ -178,6 +182,7 @@ from cava.core.planning.application.ports.shipping_estimate_adjuster import Ship
 from cava.core.planning.application.ports.shipping_quoter import ShippingQuoter
 from cava.core.planning.application.queries.coverage_report import CoverageReport
 from cava.core.planning.application.queries.get_plan import GetPlan
+from cava.core.planning.application.queries.list_best_offers import ListBestOffers
 from cava.core.planning.application.queries.list_plans import ListPlans
 from cava.core.planning.application.queries.list_saved_shopping_lists import ListSavedShoppingLists
 from cava.core.planning.application.queries.read_shopping_list import ReadShoppingList
@@ -224,6 +229,32 @@ from cava.core.purchasing.infrastructure.planning_planned_plans import PlanningP
 from cava.core.shared_kernel.business_calendar import BusinessCalendar
 from cava.core.shared_kernel.clock import Clock
 from cava.core.shared_kernel.messaging import Mediator
+from cava.core.watchlists.application.commands.add_watchlist_item import AddWatchlistItem
+from cava.core.watchlists.application.commands.evaluate_watchlist_alerts import EvaluateWatchlistAlerts
+from cava.core.watchlists.application.commands.remove_watchlist_item import RemoveWatchlistItem
+from cava.core.watchlists.application.commands.set_watchlist_target import SetWatchlistTarget
+from cava.core.watchlists.application.handlers.add_watchlist_item_handler import AddWatchlistItemHandler
+from cava.core.watchlists.application.handlers.evaluate_watchlist_alerts_handler import EvaluateWatchlistAlertsHandler
+from cava.core.watchlists.application.handlers.list_watchlists_handler import ListWatchlistsHandler
+from cava.core.watchlists.application.handlers.remove_watchlist_item_handler import RemoveWatchlistItemHandler
+from cava.core.watchlists.application.handlers.set_watchlist_target_handler import SetWatchlistTargetHandler
+from cava.core.watchlists.application.handlers.watchlist_alert_evaluator import WatchlistAlertEvaluator
+from cava.core.watchlists.application.queries.list_watchlists import ListWatchlists
+from cava.core.watchlists.infrastructure.alerts_gateway import AlertsGateway
+from cava.core.watchlists.infrastructure.collection_price_history import CollectionPriceHistory
+from cava.core.watchlists.infrastructure.discounts_verified_coupons import DiscountsVerifiedCoupons
+from cava.core.watchlists.infrastructure.identified_product_names import IdentifiedProductNames
+from cava.core.watchlists.infrastructure.identified_product_resolver import (
+    IdentifiedProductResolver as WatchlistProductResolver,
+)
+from cava.core.watchlists.infrastructure.persistence.sqlite_list_reference_repository import (
+    SqliteListReferenceRepository,
+)
+from cava.core.watchlists.infrastructure.persistence.sqlite_watchlist_repository import SqliteWatchlistRepository
+from cava.core.watchlists.infrastructure.planning_applied_coupons import PlanningAppliedCoupons
+from cava.core.watchlists.infrastructure.planning_best_prices import PlanningBestPrices
+from cava.core.watchlists.infrastructure.planning_saved_list_plans import PlanningSavedListPlans
+from cava.core.watchlists.infrastructure.watchlist_alert_listener import WatchlistAlertListener
 
 _NO_PORTALS = InMemoryCashbackProviders({})
 _logger = logging.getLogger(__name__)
@@ -293,13 +324,14 @@ def build_mediator(
     _register_cashback_rules(mediator, engine, clock, source_connectors, cashback_providers or _NO_PORTALS)
     purchasing = _register_purchasing(mediator, engine, clock, verify_coupon_used, AlertingPurchaseListAlerts(mediator))
     alerts_listener = _register_alerts(mediator, engine, clock, alert_channels)
+    watchlist_listener = _register_watchlists(mediator, engine, clock, identification)
     _register_monitoring(
         mediator,
         engine,
         clock,
         monitoring_settings or default_monitoring_settings(),
         run_launcher,
-        run_listener or alerts_listener,
+        run_listener or CompositeRunListener(alerts_listener, watchlist_listener),
         open_purchase_lists or PurchasingOpenPurchaseLists(purchasing.list_purchase_lists),
         _Stages(collect_offers, identification, planning, purchasing),
     )
@@ -505,6 +537,7 @@ def _register_buy_planning(
     mediator.register(ReplanShoppingList, replan_shopping_list)
     mediator.register(ListSavedShoppingLists, list_saved_shopping_lists)
     mediator.register(ListPlans, ListPlansHandler(buy_plans, shopping_lists))
+    mediator.register(ListBestOffers, ListBestOffersHandler(offer_catalog))
     mediator.register(GetPlan, GetPlanHandler(buy_plans, shopping_lists))
     mediator.register(ReadShoppingList, ReadShoppingListHandler(CsvShoppingListReader()))
     mediator.register(
@@ -524,6 +557,7 @@ def _register_offer_collection(
     )
     mediator.register(CollectOffers, collect_offers)
     mediator.register(ListSourcesHealth, ListSourcesHealthHandler(source_connectors, source_health, runs))
+    mediator.register(ListPriceHistory, ListPriceHistoryHandler(SqliteListingRepository(engine)))
     mediator.register(
         QuoteBasketShipping,
         QuoteBasketShippingHandler(source_connectors, SqliteShippingQuoteRepository(engine), clock),
@@ -593,6 +627,41 @@ def _register_alerts(
     mediator.register(ReconcileConnectorAlerts, reconcile)
     mediator.register(ReportPlanState, ReportPlanStateHandler(raise_alert, clear_alert))
     return ConnectorAlertListener(reconcile)
+
+
+def _register_watchlists(
+    mediator: MediatrMediator, engine: Engine, clock: Clock, identification: IdentificationHandlers
+) -> WatchlistAlertListener:
+    """Also returns the listener that evaluates the watchlist alerts after each monitoring run."""
+    items = SqliteWatchlistRepository(engine)
+    references = SqliteListReferenceRepository(engine)
+    plans = PlanningSavedListPlans(mediator)
+    alerts = AlertsGateway(mediator)
+    best_prices = PlanningBestPrices(mediator)
+    price_history = CollectionPriceHistory(mediator)
+    product_names = IdentifiedProductNames(identification.products)
+    evaluator = WatchlistAlertEvaluator(
+        items,
+        references,
+        plans,
+        PlanningAppliedCoupons(mediator),
+        DiscountsVerifiedCoupons(mediator),
+        best_prices,
+        price_history,
+        product_names,
+        alerts,
+        clock,
+    )
+    evaluate = EvaluateWatchlistAlertsHandler(evaluator)
+    mediator.register(AddWatchlistItem, AddWatchlistItemHandler(items, WatchlistProductResolver(mediator), clock))
+    mediator.register(SetWatchlistTarget, SetWatchlistTargetHandler(items))
+    mediator.register(RemoveWatchlistItem, RemoveWatchlistItemHandler(items, alerts))
+    mediator.register(EvaluateWatchlistAlerts, evaluate)
+    mediator.register(
+        ListWatchlists,
+        ListWatchlistsHandler(items, references, plans, plans, best_prices, price_history, product_names, clock),
+    )
+    return WatchlistAlertListener(evaluate)
 
 
 def _register_monitoring(

@@ -14,6 +14,7 @@ import cava.core.identification.infrastructure.persistence.migrations as identif
 import cava.core.monitoring.infrastructure.persistence.migrations as monitoring_migrations
 import cava.core.planning.infrastructure.persistence.migrations as planning_migrations
 import cava.core.purchasing.infrastructure.persistence.migrations as purchasing_migrations
+import cava.core.watchlists.infrastructure.persistence.migrations as watchlists_migrations
 
 # Each bounded context keeps its revisions in its own folder as an independent Alembic branch
 # (down_revision=None on its first revision, branch_labels=("<context>",), ids "<context>_NNNN")
@@ -26,6 +27,7 @@ MIGRATION_VERSION_LOCATIONS: tuple[str, ...] = (
     str(Path(discounts_migrations.__file__).parent),
     str(Path(purchasing_migrations.__file__).parent),
     str(Path(alerts_migrations.__file__).parent),
+    str(Path(watchlists_migrations.__file__).parent),
 )
 
 _ALEMBIC_ENVIRONMENT = Path(__file__).parent / "migrations"

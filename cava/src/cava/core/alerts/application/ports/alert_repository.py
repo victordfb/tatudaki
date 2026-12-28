@@ -22,7 +22,9 @@ class AlertRepository(Protocol):
 
     def record_delivery(self, delivery: AlertDelivery) -> None: ...
 
-    def list_recent(self, unseen_only: bool, limit: int) -> tuple[Alert, ...]:
+    def list_recent(
+        self, unseen_only: bool, limit: int, open_only: bool = False, alert_type: AlertType | None = None
+    ) -> tuple[Alert, ...]:
         """Newest first: raised_at descending, then id descending."""
         ...
 

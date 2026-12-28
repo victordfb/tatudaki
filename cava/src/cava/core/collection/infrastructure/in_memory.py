@@ -1,13 +1,15 @@
 import dataclasses
 from collections.abc import Iterator, Mapping, Set
 from contextlib import contextmanager
+from datetime import datetime
 
 from cava.core.collection.application.ports.source_connector import SourceConnector
 from cava.core.collection.domain.collection_run import CollectionRun, CollectionRunId
 from cava.core.collection.domain.connector_failure import ConnectorFailure
 from cava.core.collection.domain.listing import Listing, ListingId
-from cava.core.collection.domain.listing_details import ListingKey, Seller
+from cava.core.collection.domain.listing_details import Condition, ListingKey, Seller
 from cava.core.collection.domain.observation import ListingGone, ObservedListing
+from cava.core.collection.domain.price_point import PricePoint
 from cava.core.collection.domain.price_snapshot import PriceSnapshot
 from cava.core.collection.domain.product_query import ProductQuery
 from cava.core.collection.domain.shipping import BasketItem, Cep, ShippingQuote
@@ -113,6 +115,25 @@ class InMemoryListingRepository:
             for listing_id in listing_ids
             if (trusted := [snapshot for snapshot in self.snapshots_of(listing_id) if not snapshot.suspect])
         }
+
+    def price_points_linked_to(
+        self, product_ids: Set[str], since: datetime, before: datetime
+    ) -> tuple[PricePoint, ...]:
+        by_id = {listing.listing_id: listing for listing in self._listings.values()}
+        points: list[PricePoint] = []
+        for snapshot in self._snapshots.values():
+            listing = by_id[snapshot.listing_id]
+            prices = [price for price in (snapshot.card_price, snapshot.pix_price) if price is not None]
+            if (
+                listing.product_id in product_ids
+                and listing.condition is Condition.NEW
+                and not snapshot.suspect
+                and prices
+                and (snapshot.stock is None or snapshot.stock > 0)
+                and since <= snapshot.seen_at < before
+            ):
+                points.append(PricePoint(str(listing.product_id), listing.source_id, snapshot.seen_at, min(prices)))
+        return tuple(sorted(points, key=lambda point: (point.seen_at, point.product_id, point.source_id.value)))
 
     def _with_latest_seller(self, listing: Listing) -> Listing:
         seller = self._sellers[(listing.source_id, listing.seller.external_id)]

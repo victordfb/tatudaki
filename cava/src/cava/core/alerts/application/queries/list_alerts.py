@@ -45,3 +45,5 @@ class ListAlerts(Query[tuple[AlertView, ...], InvalidAlertQuery]):
 
     unseen_only: bool = False
     limit: int = 100
+    open_only: bool = False  # leaves out the cleared alerts
+    alert_type: str | None = None  # only this type, such as "price_below_target"

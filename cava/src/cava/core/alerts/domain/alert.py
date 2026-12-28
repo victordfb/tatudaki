@@ -25,6 +25,10 @@ class AlertType(StrEnum):
     PLAN_VERSION = "plan_version"
     DEADLINE_NOT_MET = "deadline_not_met"
     PLAN_INCOMPLETE = "plan_incomplete"
+    LIST_CHEAPER = "list_cheaper"
+    PRICE_BELOW_TARGET = "price_below_target"
+    PRICE_90_DAY_LOW = "price_90_day_low"
+    COUPON_LOWERS_LIST = "coupon_lowers_list"
 
 
 def parse_alert_type(text: str) -> AlertType | None:

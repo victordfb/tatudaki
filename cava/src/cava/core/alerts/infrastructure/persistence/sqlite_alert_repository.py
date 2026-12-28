@@ -66,10 +66,16 @@ class SqliteAlertRepository:
                 )
             )
 
-    def list_recent(self, unseen_only: bool, limit: int) -> tuple[Alert, ...]:
+    def list_recent(
+        self, unseen_only: bool, limit: int, open_only: bool = False, alert_type: AlertType | None = None
+    ) -> tuple[Alert, ...]:
         query = select(alerts).order_by(alerts.c.raised_at.desc(), alerts.c.id.desc()).limit(limit)
         if unseen_only:
             query = query.where(alerts.c.seen_at.is_(None))
+        if open_only:
+            query = query.where(alerts.c.cleared_at.is_(None))
+        if alert_type is not None:
+            query = query.where(alerts.c.type == alert_type.value)
         with self._engine.connect() as connection:
             return tuple(_alert_of(row) for row in connection.execute(query).all())
 
