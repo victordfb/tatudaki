@@ -12,6 +12,7 @@ dependencies = [
     "tzdata>=2026.6",
     "playwright>=1.66",
     "protego>=0.7",
+    "PySide6>=6.12",
 ]
 
 [dependency-groups]

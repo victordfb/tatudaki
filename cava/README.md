@@ -31,7 +31,7 @@ uv run pytest -m live -k mercado_livre
 
 ## Running the app
 
-`python -m cava.app` starts Cava (there are no arguments and no flags). The data folder is `%LOCALAPPDATA%\Cava` on Windows and `~/.local/share/cava` elsewhere; the `CAVA_HOME` environment variable replaces it. It holds `cava.db`, `browser-profiles/` and three hand-edited files: `monitoring-settings.json` and `alert-settings.json` (a missing one means the defaults) and `shipping-settings.json` (a missing one shows a banner and plans fail until it is filled in; a malformed one disables planning). The window itself needs PySide6, which is not a dependency yet: until it is added, the command builds the runtime and exits with code 1 and a message.
+`python -m cava.app` starts Cava (there are no arguments and no flags). The data folder is `%LOCALAPPDATA%\Cava` on Windows and `~/.local/share/cava` elsewhere; the `CAVA_HOME` environment variable replaces it. It holds `cava.db`, `browser-profiles/` and three hand-edited files: `monitoring-settings.json` and `alert-settings.json` (a missing one means the defaults) and `shipping-settings.json` (a missing one shows a banner and plans fail until it is filled in; a malformed one disables planning). PySide6 is a locked dependency; the Qt window itself (`cava.desktop.qt`) is the next step of #35 (Tasks 7-10), and until it is built the command builds the runtime and exits with code 1 and a message.
 
 ## Coverage report
 
