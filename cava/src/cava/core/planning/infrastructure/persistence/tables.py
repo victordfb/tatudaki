@@ -56,6 +56,8 @@ buy_plans = sa.Table(
     sa.Column("single_store_total", sa.Text, nullable=True),
     sa.Column("cheapest_per_item_total", sa.Text, nullable=True),
     sa.Column("listings_awaiting_review", sa.Integer, nullable=True),
+    sa.Column("refresh_failed_sources", sa.Text, nullable=True),
+    sa.Column("version_reasons", sa.Text, nullable=True),
     sa.Index("ix_buy_plans_created_at", "created_at"),
 )
 

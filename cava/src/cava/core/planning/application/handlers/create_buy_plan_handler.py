@@ -15,6 +15,7 @@ from cava.core.planning.application.ports.buy_plan_repository import BuyPlanRepo
 from cava.core.planning.application.ports.cashback_catalog import CashbackCatalog
 from cava.core.planning.application.ports.coupon_catalog import CouponCatalog
 from cava.core.planning.application.ports.offer_catalog import OfferCatalog
+from cava.core.planning.application.ports.offer_refresher import OfferRefresher
 from cava.core.planning.application.ports.plan_solver import PlanSolver
 from cava.core.planning.application.ports.product_resolver import LineProducts, ProductResolver
 from cava.core.planning.application.ports.shipping_quoter import ShippingQuoter
@@ -45,11 +46,12 @@ class CreateBuyPlanHandler:
         product_resolver: ProductResolver,
         clock: Clock,
         shipping_quoter: ShippingQuoter | None = None,
+        offer_refresher: OfferRefresher | None = None,
     ) -> None:
         self._shopping_lists = shopping_lists
         self._buy_plans = buy_plans
         self._planner = ShoppingListPlanner(
-            offer_catalog, coupon_catalog, cashback_catalog, plan_solver, shipping_quoter
+            offer_catalog, coupon_catalog, cashback_catalog, plan_solver, shipping_quoter, offer_refresher
         )
         self._product_resolver = product_resolver
         self._clock = clock
@@ -84,7 +86,9 @@ class CreateBuyPlanHandler:
             case Ok(shopping_list):
                 pass
 
-        match self._planner.plan(shopping_list, now, include_stale=request.include_stale):
+        match self._planner.plan(
+            shopping_list, now, include_stale=request.include_stale, refresh=mode is PlanningMode.PURCHASE
+        ):
             case Err(planning_error):
                 return Err(planning_error)
             case Ok(planned):

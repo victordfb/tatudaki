@@ -43,6 +43,8 @@ NEW_COLUMNS = {
     "rejection",
     "shipping_basis",
     "arrival_is_estimated",
+    "refresh_failed_sources",
+    "version_reasons",
 }
 KEPT_TABLES = (
     "shopping_lists",

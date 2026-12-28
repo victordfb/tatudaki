@@ -19,6 +19,9 @@ class ShoppingListReplanned:
     deadline_met: bool | None
     is_complete: bool
     proven_optimal: bool
+    new_version: bool = True  # False: a list still to buy kept its Current plan, and the ids and totals are its own
+    version: int = 1  # of the plan above (BR-BP-30)
+    reasons: tuple[str, ...] = ()  # why it is a new version, when it is one (BR-BP-31)
 
 
 @dataclass(frozen=True, slots=True)

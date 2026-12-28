@@ -21,6 +21,10 @@ class AlertId:
 class AlertType(StrEnum):
     CONNECTOR_FAILING = "connector_failing"
     CONNECTOR_BLOCKED = "connector_blocked"
+    PLAN_READY = "plan_ready"
+    PLAN_VERSION = "plan_version"
+    DEADLINE_NOT_MET = "deadline_not_met"
+    PLAN_INCOMPLETE = "plan_incomplete"
     LIST_CHEAPER = "list_cheaper"
     PRICE_BELOW_TARGET = "price_below_target"
     PRICE_90_DAY_LOW = "price_90_day_low"

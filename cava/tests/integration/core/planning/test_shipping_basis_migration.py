@@ -33,6 +33,7 @@ NEW_COLUMNS = {
     "planned_items": "arrival_is_estimated",
     "order_extras": "arrival_is_estimated",
 }
+LATER_COLUMNS = {"buy_plans": {"refresh_failed_sources", "version_reasons"}}  # planning_0012, dropped on the way down
 FILLED_TABLES = {
     "shopping_lists",
     "shopping_list_lines",
@@ -73,7 +74,11 @@ def rows_without_the_new_columns(engine: Engine) -> dict[str, list[dict[str, Any
     with engine.connect() as connection:
         return {
             table: [
-                {column: value for column, value in row.items() if column != NEW_COLUMNS.get(table)}
+                {
+                    column: value
+                    for column, value in row.items()
+                    if column != NEW_COLUMNS.get(table) and column not in LATER_COLUMNS.get(table, set())
+                }
                 for row in connection.execute(text(f"SELECT * FROM {table}")).mappings()
             ]
             for table in columns_of(engine)
@@ -189,6 +194,7 @@ def test_downgrading_drops_only_the_basis_and_the_mark_and_keeps_every_order_and
     assert columns_of(engine) == {
         **columns,
         **{table: columns[table] - {column} for table, column in NEW_COLUMNS.items()},
+        "buy_plans": columns["buy_plans"] - LATER_COLUMNS["buy_plans"],
     }
     assert rows_without_the_new_columns(engine) == saved_rows
 

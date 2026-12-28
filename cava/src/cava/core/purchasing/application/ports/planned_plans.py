@@ -15,6 +15,8 @@ class PlannedPlan:
     version: int
     created_at: datetime
     orders: tuple[PlannedOrder, ...]
+    deadline_met: bool | None = None  # None: no deadline, or nothing bought
+    is_complete: bool = True  # False: some lines are unfulfillable
 
     def order(self, order_number: int) -> PlannedOrder | None:
         return next((order for order in self.orders if order.order_number == order_number), None)

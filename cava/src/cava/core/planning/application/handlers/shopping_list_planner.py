@@ -1,7 +1,7 @@
 import logging
 from collections import Counter
 from collections.abc import Mapping, Set
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from cava.core.planning.application.commands.create_buy_plan import (
@@ -12,6 +12,7 @@ from cava.core.planning.application.commands.create_buy_plan import (
 from cava.core.planning.application.ports.cashback_catalog import CashbackCatalog
 from cava.core.planning.application.ports.coupon_catalog import CouponCatalog
 from cava.core.planning.application.ports.offer_catalog import OfferCatalog
+from cava.core.planning.application.ports.offer_refresher import REFRESH_AFTER, OfferRefresher
 from cava.core.planning.application.ports.plan_solver import PlanSolver, SolverGaveUp
 from cava.core.planning.application.ports.shipping_quoter import PlannedBasket, ShippingQuoter
 from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId
@@ -34,6 +35,7 @@ _logger = logging.getLogger(__name__)
 class PlannedShoppingList:
     buy_plan: BuyPlan
     proven_optimal: bool
+    problem: PlanProblem
 
 
 class ShoppingListPlanner:
@@ -46,8 +48,10 @@ class ShoppingListPlanner:
         cashback_catalog: CashbackCatalog,
         plan_solver: PlanSolver,
         shipping_quoter: ShippingQuoter | None = None,
+        offer_refresher: OfferRefresher | None = None,
     ) -> None:
         self._shipping_quoter = shipping_quoter
+        self._offer_refresher = offer_refresher
         self._offer_catalog = offer_catalog
         self._coupon_catalog = coupon_catalog
         self._cashback_catalog = cashback_catalog
@@ -60,8 +64,12 @@ class ShoppingListPlanner:
         *,
         include_stale: bool,
         used_coupons: Set[UsageKey] = frozenset(),
+        refresh: bool = False,
     ) -> Result[PlannedShoppingList, MissingShippingFees | PlanningFailed]:
-        """`used_coupons`: single-use coupons a recorded purchase already spent are not offered (BR-DSC-9)."""
+        """`used_coupons`: single-use coupons a recorded purchase already spent are not offered (BR-DSC-9).
+
+        `refresh`: the stale open listings of the products are read again first (BR-BP-28)."""
+        failed_sources = self._refreshed(shopping_list, now) if refresh else None
         product_ids = shopping_list.product_ids()
         listings_awaiting_review = self._offer_catalog.listings_awaiting_review_for(product_ids)
         match self._problem_for(shopping_list, now, include_stale, {}, used_coupons):
@@ -85,7 +93,19 @@ class ShoppingListPlanner:
         buy_plan = BuyPlan.from_solution(
             BuyPlanId.new(), shopping_list, problem, solution, now, listings_awaiting_review=listings_awaiting_review
         )
-        return Ok(PlannedShoppingList(buy_plan, solution.proven_optimal))
+        buy_plan = replace(buy_plan, refresh_failed_sources=failed_sources)
+        return Ok(PlannedShoppingList(buy_plan, solution.proven_optimal, problem))
+
+    def _refreshed(self, shopping_list: ShoppingList, now: datetime) -> tuple[str, ...] | None:
+        """The sources that could not be read again; None when nothing was attempted. Never raises (BR-BP-28)."""
+        if self._offer_refresher is None:
+            return None
+        try:
+            refresh = self._offer_refresher.refresh(shopping_list.product_ids(), REFRESH_AFTER, now)
+        except Exception:
+            _logger.exception("Refreshing the offers before planning failed; the plan is made with what is stored")
+            return None
+        return refresh.failed_sources if refresh.attempted else None
 
     def _problem_for(
         self,
