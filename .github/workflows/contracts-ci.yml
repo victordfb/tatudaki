@@ -40,6 +40,7 @@ jobs:
           breaking_against: ".git#branch=main,subdir=contracts"
           push: false
           archive: false
+          pr_comment: false
 
   gradle:
     runs-on: ubuntu-latest
