@@ -1,6 +1,7 @@
 import logging
 from collections.abc import Callable, Container, Iterator
 from contextlib import contextmanager
+from uuid import UUID
 
 from cava.core.collection.application.commands.collect_offers import (
     CollectOffers,
@@ -15,6 +16,7 @@ from cava.core.collection.application.ports.source_connectors import SourceConne
 from cava.core.collection.application.ports.source_health_repository import SourceHealthRepository
 from cava.core.collection.domain.collection_run import CollectionRun, RunStatus
 from cava.core.collection.domain.connector_failure import ConnectorFailure, FailureKind
+from cava.core.collection.domain.connector_health import ConnectorHealth
 from cava.core.collection.domain.listing import Listing
 from cava.core.collection.domain.listing_details import ListingKey
 from cava.core.collection.domain.observation import ListingGone, ObservedListing
@@ -52,30 +54,40 @@ class CollectOffersHandler:
             return Err(InvalidCollectionRequest(problems))
         queries = tuple(ProductQuery(text) for text in request.searches)
         selected = [registered[source] for source in request.sources or registered]
-        return Ok(OffersCollected(tuple(self._collect(source, queries) for source in selected)))
+        refreshed = None if request.refresh_listing_ids is None else frozenset(request.refresh_listing_ids)
+        runs = tuple(self._collect(source, queries, refreshed, request.failures_count_as_health) for source in selected)
+        return Ok(OffersCollected(runs))
 
-    def _collect(self, source: Source, queries: tuple[ProductQuery, ...]) -> SourceRunOutcome:
+    def _collect(
+        self,
+        source: Source,
+        queries: tuple[ProductQuery, ...],
+        refreshed: frozenset[UUID] | None,
+        failures_count_as_health: bool,
+    ) -> SourceRunOutcome:
         run = CollectionRun.start(source.source_id, self._clock.now())
         self._runs.add(run)
         source_run = _SourceRun(run, self._listings, self._clock)
         with self._opened(source.source_id) as opened:
             match opened:
                 case Ok(connector):
-                    source_run.read(connector, queries)
+                    source_run.read(connector, queries, refreshed)
                 case Err(failure):
                     source_run.abort(failure)
         source_run.finish()
         # Before the run: if the app dies in between, the source is already marked.
-        health = self._update_health(source_run)
+        health = self._update_health(source_run, failures_count_as_health)
         self._runs.save(source_run.run)
         outcome = source_run.outcome(health)
         if outcome.status == "failed":
             _logger.warning("Collection from %s failed: %s", source.name, outcome.failure_detail)
         return outcome
 
-    def _update_health(self, source_run: _SourceRun) -> SourceHealth | None:
+    def _update_health(self, source_run: _SourceRun, failures_count_as_health: bool) -> SourceHealth | None:
         previous = self._source_health.get(source_run.run.source_id)
         health = SourceHealth.after(source_run.run, source_run.results, previous)
+        if health is not None and health.health is ConnectorHealth.FAILING and not failures_count_as_health:
+            return health
         if health is not None and health is not previous:
             self._source_health.save(health)
         return health
@@ -111,9 +123,15 @@ class _SourceRun:
         self._closed_listings = 0
         self._suspect_snapshots = 0
 
-    def read(self, connector: SourceConnector, queries: tuple[ProductQuery, ...]) -> None:
+    def read(
+        self, connector: SourceConnector, queries: tuple[ProductQuery, ...], refreshed: frozenset[UUID] | None = None
+    ) -> None:
         # Taken before the searches, so that listings they discover are not read a second time.
-        open_listings = self._listings.open_listings_of(self.run.source_id)
+        open_listings = [
+            listing
+            for listing in self._listings.open_listings_of(self.run.source_id)
+            if refreshed is None or listing.listing_id.value in refreshed
+        ]
         for query in queries:
             if self._must_stop:
                 return

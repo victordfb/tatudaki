@@ -50,6 +50,8 @@ def _planned_plan_of(buy_plan: BuyPlan, version: int) -> PlannedPlan:
         version,
         buy_plan.created_at,
         tuple(_planned_order_of(number, order) for number, order in enumerate(buy_plan.source_orders, start=1)),
+        buy_plan.deadline_met,
+        buy_plan.is_complete,
     )
 
 

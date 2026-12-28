@@ -14,6 +14,10 @@ def main(runtime: DesktopRuntime) -> int:
     try:
         shell = importlib.import_module("cava.desktop.qt.app_shell")
     except ModuleNotFoundError as missing:
+        if (missing.name or "").split(".")[0] not in {"PySide6", "shiboken6"} and not (missing.name or "").startswith(
+            "cava.desktop.qt"
+        ):
+            raise
         raise DesktopUnavailable(f"the window is not available: {missing}") from missing
     exit_code: int = shell.run(runtime)
     return exit_code

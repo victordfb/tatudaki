@@ -1,3 +1,4 @@
+import json
 from collections import defaultdict
 from typing import Any
 from uuid import UUID
@@ -66,6 +67,8 @@ class SqliteBuyPlanRepository:
                     if buy_plan.cheapest_per_item_total is None
                     else money_to_text(buy_plan.cheapest_per_item_total),
                     listings_awaiting_review=buy_plan.listings_awaiting_review,
+                    refresh_failed_sources=_names_to_text(buy_plan.refresh_failed_sources),
+                    version_reasons=_names_to_text(buy_plan.version_reasons or None),
                 )
             )
             _insert_unfulfillable_lines(connection, buy_plan_id, buy_plan.unfulfillable_lines)
@@ -201,7 +204,17 @@ def _load_buy_plan(connection: Connection, plan_row: Row[Any]) -> BuyPlan:
         if plan_row.cheapest_per_item_total is None
         else text_to_money(plan_row.cheapest_per_item_total),
         listings_awaiting_review=plan_row.listings_awaiting_review,
+        refresh_failed_sources=_text_to_names(plan_row.refresh_failed_sources),
+        version_reasons=_text_to_names(plan_row.version_reasons) or (),
     )
+
+
+def _names_to_text(names: tuple[str, ...] | None) -> str | None:
+    return None if names is None else json.dumps(list(names))
+
+
+def _text_to_names(text: str | None) -> tuple[str, ...] | None:
+    return None if text is None else tuple(json.loads(text))
 
 
 def _insert_unfulfillable_lines(connection: Connection, buy_plan_id: str, lines: tuple[UnfulfillableLine, ...]) -> None:

@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
 from cava.core.shared_kernel.messaging import Query
@@ -161,6 +162,11 @@ class BuyPlanView:
     cheapest_per_item: CheapestPerItemView | None  # None: saved before it was recorded
     listings_awaiting_review: int | None  # when the plan was made; None: saved before it was recorded
     awaiting_review_notice: str | None  # pt-BR; None: no listing awaits review, or not recorded
+    version: int = 1  # 1-based position among the list's plans
+    status: Literal["current", "superseded"] = "current"  # only the latest plan of a list is current
+    version_reasons: tuple[str, ...] = ()  # empty: not a kept re-plan version
+    refresh_failed_sources: tuple[str, ...] | None = None  # None: nothing to refresh, or not recorded
+    refresh_notice: str | None = None  # pt-BR; None: nothing failed to refresh
 
 
 @dataclass(frozen=True, slots=True)

@@ -79,7 +79,7 @@ def test_the_branch_is_independent_of_the_other_branches(engine: Engine) -> None
 
     assert tables_of(engine) == before - ALERTS_TABLES
     assert "alerts_0001" not in revisions_of(engine)
-    assert {"planning_0011", "collection_0003", "monitoring_0002"} <= revisions_of(engine)
+    assert {"planning_0012", "collection_0003", "monitoring_0002"} <= revisions_of(engine)
 
     upgrade_database(engine)
 

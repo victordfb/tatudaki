@@ -92,7 +92,7 @@ def test_downgrading_the_collection_branch_leaves_the_planning_data_intact(engin
     with engine.connect() as connection:
         remaining = set(connection.execute(text("SELECT version_num FROM alembic_version")).scalars())
     assert remaining == {
-        "planning_0011",
+        "planning_0012",
         "identification_0002",
         "monitoring_0002",
         "discounts_0002",

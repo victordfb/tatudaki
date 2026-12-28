@@ -1,3 +1,5 @@
+from typing import Literal
+
 from cava.core.planning.application.ports.shopping_list_repository import ShoppingListRepository
 from cava.core.planning.application.queries.get_plan import (
     AppliedCouponView,
@@ -17,10 +19,12 @@ from cava.core.planning.domain.buy_plan import AppliedCoupon, BuyPlan, ExtraItem
 from cava.core.planning.domain.cashback import EarnedCashback
 from cava.core.planning.domain.coupon import CouponCode
 from cava.core.planning.domain.plan_problem import UnfulfillableLine
+from cava.core.planning.domain.plan_versions import PlanHistory
 from cava.core.planning.domain.shopping_list import ShoppingList
 
 
-def to_buy_plan_view(plan: BuyPlan, shopping_list_name: str) -> BuyPlanView:
+def to_buy_plan_view(plan: BuyPlan, shopping_list_name: str, history: PlanHistory | None = None) -> BuyPlanView:
+    version, status = _version_and_status(plan, history)
     return BuyPlanView(
         buy_plan_id=plan.buy_plan_id.value,
         shopping_list_id=plan.shopping_list_id.value,
@@ -45,10 +49,16 @@ def to_buy_plan_view(plan: BuyPlan, shopping_list_name: str) -> BuyPlanView:
         cheapest_per_item=_to_cheapest_per_item_view(plan),
         listings_awaiting_review=plan.listings_awaiting_review,
         awaiting_review_notice=_awaiting_review_notice(plan.listings_awaiting_review),
+        version=version,
+        status=status,
+        version_reasons=plan.version_reasons,
+        refresh_failed_sources=plan.refresh_failed_sources,
+        refresh_notice=_refresh_notice(plan.refresh_failed_sources),
     )
 
 
-def to_buy_plan_summary(plan: BuyPlan, shopping_list_name: str) -> BuyPlanSummary:
+def to_buy_plan_summary(plan: BuyPlan, shopping_list_name: str, history: PlanHistory | None = None) -> BuyPlanSummary:
+    version, status = _version_and_status(plan, history)
     return BuyPlanSummary(
         buy_plan_id=plan.buy_plan_id.value,
         shopping_list_id=plan.shopping_list_id.value,
@@ -64,7 +74,23 @@ def to_buy_plan_summary(plan: BuyPlan, shopping_list_name: str) -> BuyPlanSummar
         deadline_met=plan.deadline_met,
         is_complete=plan.is_complete,
         proven_optimal=plan.proven_optimal,
+        version=version,
+        status=status,
+        version_reasons=plan.version_reasons,
     )
+
+
+def _version_and_status(plan: BuyPlan, history: PlanHistory | None) -> tuple[int, Literal["current", "superseded"]]:
+    """A plan seen alone is the only one of its list."""
+    if history is None:
+        return 1, "current"
+    return history.version_of(plan.buy_plan_id), "current" if history.is_current(plan.buy_plan_id) else "superseded"
+
+
+def _refresh_notice(failed_sources: tuple[str, ...] | None) -> str | None:
+    if not failed_sources:
+        return None
+    return f"Não foi possível atualizar {', '.join(failed_sources)}; usadas ofertas com menos de 24 h"
 
 
 def shopping_list_of(plan: BuyPlan, shopping_lists: ShoppingListRepository) -> ShoppingList:

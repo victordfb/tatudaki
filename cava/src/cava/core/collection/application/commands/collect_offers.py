@@ -41,3 +41,7 @@ class CollectOffers(Command[OffersCollected, InvalidCollectionRequest]):
 
     searches: tuple[str, ...] = ()
     sources: tuple[str, ...] = ()  # source ids; empty: every registered source
+    refresh_listing_ids: tuple[UUID, ...] | None = None  # None: every open listing; else only the open ones listed
+    # False for a read made on demand (planning): a failure of it is not recorded against the source's health, so
+    # the offers it did not renew stay usable until they are 24 hours old; a human check is still recorded.
+    failures_count_as_health: bool = True
