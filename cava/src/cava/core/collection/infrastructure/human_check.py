@@ -10,16 +10,17 @@ from urllib.parse import urlsplit
 from cava.core.collection.infrastructure.browser.page_reader import LoadedPage
 from cava.core.collection.infrastructure.connectors.html_document import HtmlDocument
 
-_ADDRESS_SEGMENTS = frozenset({"account-verification", "captcha", "challenge"})
+_ADDRESS_SEGMENTS = frozenset({"account-verification", "captcha", "challenge", "validatecaptcha"})
 _PHRASES = (
     "você não é um robô",
     "você é humano",
     "verify you are human",
     "verifying you are human",
     "are you a robot",
+    "digite os caracteres que você vê",
 )
 _WHOLE_TITLES = frozenset({"just a moment", "um momento", "attention required! | cloudflare"})
-_ELEMENT_IDS = frozenset({"challenge-form", "challenge-running", "px-captcha"})
+_ELEMENT_IDS = frozenset({"challenge-form", "challenge-running", "px-captcha", "captchacharacters"})
 
 
 def asks_for_human_check(page: LoadedPage) -> bool:

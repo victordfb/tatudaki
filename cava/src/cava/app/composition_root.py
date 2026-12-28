@@ -39,6 +39,7 @@ from cava.core.collection.domain.shipping import Cep
 from cava.core.collection.domain.source import Source, SourceId
 from cava.core.collection.infrastructure.browser.browser_settings import BrowserSettings
 from cava.core.collection.infrastructure.browser.playwright_source_connectors import PlaywrightSourceConnectors
+from cava.core.collection.infrastructure.connectors.amazon_br.amazon_br_connector import AMAZON_BR, AmazonBrConnector
 from cava.core.collection.infrastructure.connectors.kabum.kabum_connector import KABUM, KabumConnector
 from cava.core.collection.infrastructure.connectors.mercado_livre.mercado_livre_connector import (
     MERCADO_LIVRE,
@@ -362,6 +363,7 @@ def build_source_connectors(settings: BrowserSettings, clock: Clock) -> SourceCo
         PICHAU: PichauConnector,
         TERABYTE: TerabyteConnector,
         MERCADO_LIVRE: MercadoLivreConnector,
+        AMAZON_BR: AmazonBrConnector,
     }
     return PlaywrightSourceConnectors(settings, clock, connectors)
 

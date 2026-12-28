@@ -15,6 +15,7 @@ NOW = datetime(2026, 12, 27, 8, 0, tzinfo=BUSINESS_TIME_ZONE)
 FIXTURES = Path(__file__).parents[4] / "fixtures"
 SAVED_PAGES = sorted(FIXTURES.glob("*/*.html"))
 CHECK_PAGE = FIXTURES / "mercado_livre" / "verification.html"
+AMAZON_CHECK_PAGE = FIXTURES / "amazon_br" / "captcha.html"
 PHRASES = [
     "você não é um robô",
     "você é humano",
@@ -96,19 +97,55 @@ def test_the_saved_check_page_is_recognized_by_its_content_alone() -> None:
 
 
 @pytest.mark.parametrize(
-    "path", [page for page in SAVED_PAGES if page != CHECK_PAGE], ids=lambda page: f"{page.parent.name}-{page.stem}"
+    "path",
+    [page for page in SAVED_PAGES if page not in (CHECK_PAGE, AMAZON_CHECK_PAGE)],
+    ids=lambda page: f"{page.parent.name}-{page.stem}",
 )
 def test_no_other_saved_page_is_a_check(path: Path) -> None:
     assert not asks(path.read_text(encoding="utf-8"))
+
+
+def test_the_saved_amazon_check_page_is_recognized_by_its_content_and_its_redirect() -> None:
+    html = AMAZON_CHECK_PAGE.read_text(encoding="utf-8")
+
+    assert asks(html, final_url="https://www.amazon.com.br/errors/validateCaptcha")
+    assert asks(html.replace("<h4>", "<h1>").replace("</h4>", "</h1>"))
+    assert asks('<input type="text" id="captchacharacters">')
+
+
+@pytest.mark.parametrize("tag", ["title", "h1", "h2"])
+def test_amazons_robot_check_phrase_in_the_title_or_a_heading(tag: str) -> None:
+    assert asks(f"<{tag}>Digite os caracteres que você vê abaixo</{tag}>")
+
+
+def test_amazons_robot_check_phrase_in_a_paragraph_is_not_a_sign() -> None:
+    assert not asks("<h1>Produto</h1><p>Digite os caracteres que você vê abaixo</p>")
+
+
+def test_a_redirect_to_the_amazon_validation_address_is_a_sign_but_the_same_product_address_is_not() -> None:
+    assert asks(final_url="https://www.amazon.com.br/errors/validateCaptcha")
+    assert not asks(url="https://www.amazon.com.br/validatecaptcha")
+    assert not asks(final_url="https://www.amazon.com.br/dp/B0CXAMD760?x=validatecaptcha")
 
 
 def test_the_saved_pages_cover_the_four_sources() -> None:
     names = {(page.parent.name, page.stem) for page in SAVED_PAGES}
 
     portals = {"meliuz"}
-    assert {source for source, _ in names} - portals == {"kabum", "pichau", "terabyte", "mercado_livre"}
+    assert {source for source, _ in names} - portals == {
+        "kabum",
+        "pichau",
+        "terabyte",
+        "mercado_livre",
+        "amazon_br",
+    }
     assert portals <= {source for source, _ in names}
-    assert {source for source, name in names if name == "product_not_found"} == {"kabum", "pichau", "terabyte"}
+    assert {source for source, name in names if name == "product_not_found"} == {
+        "kabum",
+        "pichau",
+        "terabyte",
+        "amazon_br",
+    }
 
 
 @pytest.mark.parametrize(
