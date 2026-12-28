@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org">
+<body>
+<!--/* field: id (default cep), name (default cep), value, error, required (default false), hint (default message). */-->
+<div th:fragment="field" th:with="fieldId=${id} ?: 'cep',fieldName=${name} ?: 'cep',fieldHint=${hint} ?: #{component.cep.hint}">
+    <th:block th:replace="~{components/input :: text(id=${fieldId}, name=${fieldName}, label=#{component.cep.label}, type='text', value=${value}, hint=${fieldHint}, error=${error}, required=${required}, autocomplete='postal-code', inputmode='numeric', maxlength='9', pattern='\\d{5}-?\\d{3}')}"></th:block>
+</div>
+</body>
+</html>

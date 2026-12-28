@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org" xmlns:layout="http://www.ultraq.net.nz/thymeleaf/layout"
+      layout:decorate="~{layout/admin}">
+<head>
+    <title th:text="#{design.admin.title}">Painel</title>
+</head>
+<body>
+<th:block layout:fragment="nav">
+    <th:block th:replace="~{components/admin-shell :: nav(items=${view.nav})}"></th:block>
+</th:block>
+<main id="main" tabindex="-1" class="mx-auto w-full max-w-page flex-1 px-4 py-8" layout:fragment="content">
+    <div class="flex flex-col gap-8">
+        <h1 th:text="#{design.admin.heading}">Pedidos</h1>
+        <th:block th:replace="~{components/alert :: alert(tone='warn', title=#{design.note.title}, message=#{design.note.text})}"></th:block>
+        <th:block th:replace="~{components/table :: table(caption=#{design.admin.table}, headers=${view.tableHeaders}, rows=${view.tableRows}, rightAligned=${view.rightAligned})}"></th:block>
+        <form th:action="@{/design/admin}" method="get" class="flex flex-col gap-6">
+            <th:block th:replace="~{components/form-layout :: section(legend=#{design.admin.filter.legend}, description=#{design.admin.filter.description}, body=~{::#filter-fields})}">
+                <div id="filter-fields" class="flex flex-col gap-4">
+                    <th:block th:replace="~{components/input :: text(id='filter-customer', name='customer', label=#{design.admin.filter.customer})}"></th:block>
+                </div>
+            </th:block>
+            <th:block th:replace="~{components/form-layout :: actions(body=~{::#filter-actions})}">
+                <div id="filter-actions" class="flex flex-wrap justify-end gap-3">
+                    <th:block th:replace="~{components/button :: button(label=#{design.admin.filter.submit}, type='submit', variant='primary')}"></th:block>
+                </div>
+            </th:block>
+        </form>
+    </div>
+</main>
+</body>
+</html>

@@ -49,3 +49,11 @@ jobs:
         with:
           name: store-test-reports
           path: store/**/build/reports/tests
+
+      - name: Upload design screenshots
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: design-screenshots
+          path: store/app/build/design-screenshots
+          if-no-files-found: ignore

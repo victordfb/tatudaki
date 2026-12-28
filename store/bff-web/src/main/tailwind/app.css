@@ -1,3 +1,117 @@
 @import "tailwindcss" source(none);
 @source "../resources/templates";
 @source "../kotlin";
+
+@theme {
+    --color-*: initial;
+
+    --color-paper: #FBF8F3;
+    --color-surface: #FFFFFF;
+    --color-sand-100: #F1E8DC;
+    --color-sand-200: #E9DCCB;
+    --color-edge: #8A7B6E;
+    --color-line: #D9CBB9;
+    --color-ink-900: #231B16;
+    --color-ink-700: #4A3F37;
+    --color-ink-600: #5E5249;
+    --color-shell-100: #F6E6D8;
+    --color-shell-700: #7C3A12;
+    --color-shell-800: #5F2A0B;
+    --color-pix-50: #E6F4EC;
+    --color-pix-700: #0B6B3A;
+    --color-pix-800: #0A5430;
+    --color-danger-50: #FDECEC;
+    --color-danger-700: #9B1C1C;
+    --color-danger-800: #7F1616;
+    --color-warn-50: #FFF3D6;
+    --color-warn-900: #6B3F00;
+    --color-warn-edge: #A86A00;
+    --color-info-50: #E8F1FA;
+    --color-info-800: #1E4A7A;
+
+    --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+        "Noto Sans", sans-serif;
+
+    --text-xs: 0.8125rem;
+    --text-xs--line-height: 1.25rem;
+    --text-sm: 0.875rem;
+    --text-sm--line-height: 1.375rem;
+    --text-base: 1rem;
+    --text-base--line-height: 1.5rem;
+    --text-lg: 1.125rem;
+    --text-lg--line-height: 1.75rem;
+    --text-xl: 1.375rem;
+    --text-xl--line-height: 1.75rem;
+    --text-2xl: 1.75rem;
+    --text-2xl--line-height: 2.125rem;
+    --text-3xl: 2.25rem;
+    --text-3xl--line-height: 2.75rem;
+    --text-4xl: 3rem;
+    --text-4xl--line-height: 3.5rem;
+
+    --spacing: 0.25rem;
+
+    --radius-sm: 0.25rem;
+    --radius-md: 0.5rem;
+    --radius-lg: 0.75rem;
+
+    --shadow-card: 0 1px 2px rgb(35 27 22 / 0.08), 0 4px 12px rgb(35 27 22 / 0.06);
+
+    --container-page: 72rem;
+}
+
+@layer base {
+    html {
+        -webkit-text-size-adjust: 100%;
+    }
+
+    body {
+        @apply bg-paper text-ink-900 font-sans;
+        line-height: 1.5;
+    }
+
+    h1,
+    h2,
+    h3 {
+        @apply font-bold text-ink-900;
+    }
+
+    h1 {
+        @apply text-3xl;
+    }
+
+    h2 {
+        @apply text-2xl;
+    }
+
+    h3 {
+        @apply text-xl;
+    }
+
+    a {
+        @apply text-shell-700 underline underline-offset-2;
+    }
+
+    a:hover {
+        @apply text-shell-800;
+    }
+
+    :focus-visible {
+        outline: 3px solid var(--color-shell-700);
+        outline-offset: 2px;
+    }
+
+    [x-cloak] {
+        display: none !important;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+            transition: none !important;
+            animation: none !important;
+            scroll-behavior: auto !important;
+        }
+    }
+}

@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org">
+<body>
+<!--/* table: caption, headers (List of String), rows (List of List of String), rightAligned (List of Integer column indexes, optional). */-->
+<div th:fragment="table" role="region" tabindex="0" th:aria-label="${caption}"
+     class="overflow-x-auto rounded-lg border border-line bg-surface">
+    <table class="w-full border-collapse text-left text-sm">
+        <caption class="px-4 py-3 text-left text-base font-bold text-ink-900" th:text="${caption}">Legenda</caption>
+        <thead>
+        <tr>
+            <th scope="col" th:each="header, col : ${headers}" th:text="${header}"
+                class="whitespace-nowrap bg-sand-100 px-4 py-3 font-bold text-ink-900"
+                th:classappend="${rightAligned != null and #lists.contains(rightAligned, col.index)} ? 'text-right' : ''"></th>
+        </tr>
+        </thead>
+        <tbody>
+        <tr th:each="row : ${rows}" class="border-t border-line">
+            <td th:each="cell, col : ${row}" th:text="${cell}" class="px-4 py-3 text-ink-900"
+                th:classappend="${rightAligned != null and #lists.contains(rightAligned, col.index)} ? 'text-right' : ''"></td>
+        </tr>
+        </tbody>
+    </table>
+</div>
+</body>
+</html>

@@ -45,17 +45,17 @@ class LayoutSliceTest {
         html shouldContain htmx
         html shouldContain alpine
         html shouldContain """<meta name="x-extra" content="1">"""
-        html shouldContain "<header>"
-        html shouldContain "<main>"
+        html shouldContain Regex("""<header(\s[^>]*)?>""")
+        html shouldContain Regex("""<main(\s[^>]*)?>""")
         html shouldContain """<p id="mine">conteudo proprio</p>"""
-        html shouldContain "<footer>"
+        html shouldContain Regex("""<footer(\s[^>]*)?>""")
         html shouldContain "TatuDaki · Montagem de PCs"
     }
 
     @Test
     fun `the storefront header carries the brand text`() {
         val html = page("/test/storefront").contentAsString
-        html shouldContain """<a href="/">TatuDaki</a>"""
+        html shouldContain Regex("""<a href="/"[^>]*>(?s:.*?)<span[^>]*>Tatu</span><span[^>]*>Daki</span>(?s:.*?)</a>""")
     }
 
     @Test
@@ -81,8 +81,8 @@ class LayoutSliceTest {
         html shouldContain """<meta name="viewport" content="width=device-width, initial-scale=1">"""
         html shouldContain """<meta name="robots" content="noindex,nofollow">"""
         html shouldContain "<title>Painel · TatuDaki Admin</title>"
-        html shouldContain """<nav><a href="/test/admin">item de menu</a></nav>"""
-        html shouldContain """<main><p id="mine">conteudo admin</p></main>"""
+        html shouldContain Regex("""<nav(\s[^>]*)?><a href="/test/admin">item de menu</a></nav>""")
+        html shouldContain Regex("""<main(\s[^>]*)?><p id="mine">conteudo admin</p></main>""")
         html shouldContain htmx
         html shouldContain alpine
     }
