@@ -191,6 +191,8 @@ def test_python_dash_m_cava_app_exits_one_without_a_traceback_when_there_is_no_w
         pytest.skip("the window shell exists: starting the app would open a window")
     environment = {name: value for name, value in os.environ.items() if name in {"PATH", "SYSTEMROOT", "TEMP", "TMP"}}
     environment["CAVA_HOME"] = str(tmp_path / "data")
+    environment["USERPROFILE"] = str(tmp_path)
+    environment["HOME"] = str(tmp_path)
     result = subprocess.run(
         [sys.executable, "-m", "cava.app"], capture_output=True, text=True, env=environment, cwd=tmp_path, check=False
     )
