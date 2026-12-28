@@ -23,6 +23,7 @@ class PlaywrightHooks {
         val launched = created.chromium().launch()
         browser = launched
         val page = launched.newPage()
+        page.onRequest { StoreWorld.requests += it.url() }
         page.onRequestFailed { StoreWorld.failedRequests += "${it.method()} ${it.url()}: ${it.failure()}" }
         StoreWorld.page = page
     }

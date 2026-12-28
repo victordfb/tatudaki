@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org" xmlns:layout="http://www.ultraq.net.nz/thymeleaf/layout"
+      layout:decorate="~{layout/storefront}">
+<head>
+    <title th:text="#{design.home.title}">Início</title>
+    <meta name="robots" content="noindex,nofollow">
+</head>
+<body>
+<th:block layout:fragment="header-extras">
+    <th:block th:replace="~{components/cep-indicator :: indicator}"></th:block>
+</th:block>
+<main id="main" tabindex="-1" class="mx-auto w-full max-w-page flex-1 px-4 py-8" layout:fragment="content">
+    <div class="flex flex-col gap-8">
+        <th:block th:replace="~{components/alert :: alert(tone='info', title=#{design.note.title}, message=#{design.note.text})}"></th:block>
+        <th:block th:replace="~{components/cep-prompt :: prompt(action=${view.promptAction})}"></th:block>
+        <section class="flex flex-col gap-3 rounded-lg bg-sand-100 p-6 sm:p-10">
+            <h1 class="text-3xl sm:text-4xl" th:text="#{design.home.heading}">Monte seu PC</h1>
+            <p class="max-w-prose text-lg text-ink-700" th:text="#{design.home.lead}"></p>
+        </section>
+        <section aria-labelledby="home-products" class="flex flex-col gap-4">
+            <h2 id="home-products" th:text="#{design.home.products}">Computadores</h2>
+            <ul class="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+                <li th:each="card : ${view.cards}">
+                    <th:block th:replace="~{components/product-card :: card(product=${card})}"></th:block>
+                </li>
+            </ul>
+        </section>
+    </div>
+</main>
+</body>
+</html>
