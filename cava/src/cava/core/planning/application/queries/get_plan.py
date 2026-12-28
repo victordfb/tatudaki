@@ -56,6 +56,7 @@ class UnfulfillableLineView:
     line_number: int
     label: str
     quantity: int
+    # "identifier_conflict" | "no_usable_identifier" | "ambiguous_model" |
     # "only_stale_offers" | "only_undated_offers" | "no_offers" | "insufficient_stock" | "no_valid_combination"
     reason: str
     available_units: int | None  # set only for "insufficient_stock"

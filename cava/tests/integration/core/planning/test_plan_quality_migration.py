@@ -38,7 +38,9 @@ NEW_COLUMNS = {
     "single_store_seller",
     "single_store_total",
     "cheapest_per_item_total",
-    "listings_awaiting_review",  # of a later migration, which the downgrade also undoes
+    # Of later migrations, which the downgrade also undoes:
+    "listings_awaiting_review",
+    "rejection",
 }
 KEPT_TABLES = (
     "shopping_lists",
@@ -153,7 +155,8 @@ def test_downgrading_drops_the_plan_quality_and_keeps_every_list_order_and_item(
     migrate(engine, BEFORE_PLAN_QUALITY, down=True)
 
     assert "unfulfillable_lines" not in inspect(engine).get_table_names()
-    assert NEW_COLUMNS.isdisjoint(column["name"] for column in inspect(engine).get_columns("buy_plans"))
+    for table in ("buy_plans", "shopping_list_lines"):
+        assert NEW_COLUMNS.isdisjoint(column["name"] for column in inspect(engine).get_columns(table))
     assert rows_without_the_new_columns(engine) == saved_rows
 
     upgrade_database(engine)

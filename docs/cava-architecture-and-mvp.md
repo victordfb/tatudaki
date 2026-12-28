@@ -105,6 +105,8 @@ Generic, no category knowledge:
 3. **AI-assisted match** for what's left (a language model compares the title with the few closest known products). Optional, behind its own interface; not built.
 4. **Review queue:** uncertain matches (conflicting codes, or a text close to a known product) go to a person once; the answer is remembered until the listing's codes change. A listing that resembles no product is not asked about.
 
+**Shopping-list lines use the same codes.** A line names each item by EAN, MPN, brand and model. A known code finds the product, an unknown one creates it, and brand + model decide only when the item has no usable code. A line whose codes point to two products is rejected with the reason, and the rest of the list is planned. Every product a line accepts is watched from then on.
+
 **Alternatives come from the caller, not from Cava.** A shopping list line can say "item A, or B, or C are all acceptable". Cava buys whichever is cheapest overall.
 
 **Condition comes from the caller too.** Every line is **new only** by default; a line can say **used allowed**, and only then are used offers considered for it.
@@ -401,11 +403,12 @@ price_snapshots  (listing_id, seen_at, price_card, price_pix, stock)
 coupons          (id, source_id, code, type, value, cap, min_order, eligibility, stackable, expires_at, verified_at)
 cashback_rules   (id, source_id, provider, percent, cap, min_order, valid_until)
 shopping_lists   (id, name, constraints, mode: purchase/quote, deadline, request_id, batch_id)
-list_lines       (list_id, quantity, acceptable product_ids, used_allowed, refs)
+list_lines       (list_id, quantity, acceptable product_ids, used_allowed, refs, rejection)
 plans            (id, list_id, version, created_at, pay_now, cashback, total, deadline_met, data_as_of, listings_awaiting_review, orders JSON with expected arrival per item)
 purchases        (plan_id, source_order, amount_paid, tracking, placed_at)
 processed_msgs   (message_id, processed_at)                       ← idempotent consumer
 outbox           (id, topic, key, payload, created_at, published_at)
+watched_products (product_id, watched_since)                      ← every product a shopping list named by identifiers
 watchlists       (id, product_ids / list_id, schedule)
 alerts           (id, type, payload, created_at, seen)
 ```
@@ -522,7 +525,9 @@ Domain objects are plain dataclasses with no imports from adapters. Money is alw
 | `CollectOffers` | sources, product/watchlist | new price snapshots (suspect ones marked), health status |
 | `ListSourcesHealth` | nothing | per source: health, reason, since when, last run and last healthy run, whether its offers are stale |
 | `IdentifyProduct` | listing ids (none: every open listing) | per listing: linked product and basis, unmatched, conflict with both products, doubtful, or ignored; review items opened, updated or withdrawn |
-| `CreateBuyPlan` | shopping list (mode, deadline, refs), options | `BuyPlan` (orders, coupons, payment, shipping, cashback, extras, expected arrivals, deadline met, unfulfillable lines, saving, listings awaiting review), from collected offers or the JSON fixture; published if it came from Kafka |
+| `ResolveProducts` | per line, its items (EAN, MPN, brand, model) | per line: products, those created, ignored codes, or the rejection; every accepted product is watched |
+| `ReadShoppingList` | pasted text or file bytes | the lines, or every problem with its row number; creates nothing |
+| `CreateBuyPlan` | shopping list (lines by product id or by identifiers, mode, deadline, refs), options | what the identifiers of each line turned out to be, and `BuyPlan` (orders, coupons, payment, shipping, cashback, extras, expected arrivals, deadline met, unfulfillable lines, saving, listings awaiting review), from collected offers or the JSON fixture; published if it came from Kafka |
 | `MonitorWatchlists` | schedule tick | collections run, plans refreshed, alerts raised |
 | `RaiseAlert` | alert rule result | alert stored + sent to every enabled channel |
 | `ReviewMatch` (`ListReviewItems`, `AnswerReviewItem`) | review item, and the person's same/different/new/ignore | open items with their candidates; answer saved, applied at once and reused until the codes change |

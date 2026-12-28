@@ -20,7 +20,7 @@ from cava.core.planning.domain.plan_problem import (
     UnfulfillableLine,
     UnfulfillableReason,
 )
-from cava.core.planning.domain.shopping_list import Line, UsefulExtra
+from cava.core.planning.domain.shopping_list import Line, LineRejection, UsefulExtra
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, ProductId, Quantity
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
 from cava.core.shared_kernel.money import Money
@@ -1176,6 +1176,9 @@ def test_available_units_belong_to_insufficient_stock_only(
 def test_the_reasons_have_stable_codes() -> None:
     # Saved in the database and shown to other contexts (D5).
     assert [reason.value for reason in UnfulfillableReason] == [
+        "identifier_conflict",
+        "no_usable_identifier",
+        "ambiguous_model",
         "only_stale_offers",
         "only_undated_offers",
         "no_offers",
@@ -1207,3 +1210,58 @@ def test_a_problem_without_some_lines_drops_what_only_they_could_use() -> None:
     assert [offer.offer_id.value for offer in without_ssd.offers] == ["kabum-fan", "kabum-pasta"]
     assert without_ssd.coupons == (fan_coupon,)
     assert without_ssd.requested_products == problem.requested_products
+
+
+def a_rejected_line(line_number: int, rejection: LineRejection, *refs: str) -> Line:
+    return Line(line_number, "Rejected", Quantity(2), (), False, refs, rejection=rejection)
+
+
+@pytest.mark.parametrize(
+    ("rejection", "reason", "description"),
+    [
+        (LineRejection.IDENTIFIER_CONFLICT, UnfulfillableReason.IDENTIFIER_CONFLICT, "identifier conflict"),
+        (LineRejection.NO_USABLE_IDENTIFIER, UnfulfillableReason.NO_USABLE_IDENTIFIER, "no usable identifier"),
+        (LineRejection.AMBIGUOUS_MODEL, UnfulfillableReason.AMBIGUOUS_MODEL, "ambiguous brand and model"),
+    ],
+)
+def test_a_rejected_line_is_set_apart_with_its_reason_and_refs_and_the_others_stay(
+    rejection: LineRejection, reason: UnfulfillableReason, description: str
+) -> None:
+    rejected, ssd = a_rejected_line(1, rejection, "pc-1", "pc-2"), a_line(2, "SSD", "ssd")
+
+    problem = built([rejected, ssd], [an_offer("kabum-ssd", "ssd", KABUM)], free_shipping(KABUM))
+
+    assert problem.lines == (ssd,)
+    assert problem.unfulfillable_lines == (left_out(rejected, reason),)
+    assert problem.unfulfillable_lines[0].refs == ("pc-1", "pc-2")
+    assert problem.unfulfillable_lines[0].description == description
+
+
+def test_rejected_lines_and_lines_without_offers_are_listed_in_line_order() -> None:
+    lines = [
+        a_line(1, "Cabo", "cabo"),
+        a_rejected_line(2, LineRejection.AMBIGUOUS_MODEL),
+        a_line(3, "Fan", "fan"),
+        a_rejected_line(4, LineRejection.IDENTIFIER_CONFLICT),
+    ]
+
+    problem = built(lines, [], ())
+
+    assert [line.line_number for line in problem.unfulfillable_lines] == [1, 2, 3, 4]
+    assert (problem.lines, problem.offers) == ((), ())
+
+
+def test_a_rejected_line_keeps_no_product_out_of_the_useful_extras() -> None:
+    offers = [an_offer("kabum-ssd", "ssd", KABUM), an_offer("kabum-fan", "fan", KABUM)]
+    extra = UsefulExtra("Fan", (ProductId("fan"),))
+
+    result = PlanProblem.build(
+        [a_line(1, "SSD", "ssd"), a_rejected_line(2, LineRejection.IDENTIFIER_CONFLICT)],
+        offers,
+        free_shipping(KABUM),
+        planned_at=PLANNED_AT,
+        useful_extras=[extra],
+    )
+
+    assert isinstance(result, Ok)
+    assert [offer.offer_id.value for offer in result.value.candidate_offers_for_extra(extra)] == ["kabum-fan"]

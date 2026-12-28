@@ -1,21 +1,34 @@
+from collections.abc import Mapping
+from dataclasses import replace
+
 from cava.core.planning.application.commands.create_buy_plan import (
     SOLVER_TIME_LIMIT,
     BuyPlanCreated,
     CreateBuyPlan,
     CreateBuyPlanError,
     InvalidShoppingList,
+    ItemIdentifiers,
+    LineResolution,
     MissingShippingFees,
     PlanningFailed,
+    ShoppingListLine,
 )
 from cava.core.planning.application.ports.buy_plan_repository import BuyPlanRepository
 from cava.core.planning.application.ports.cashback_catalog import CashbackCatalog
 from cava.core.planning.application.ports.coupon_catalog import CouponCatalog
 from cava.core.planning.application.ports.offer_catalog import OfferCatalog
 from cava.core.planning.application.ports.plan_solver import PlanSolver, SolverGaveUp
+from cava.core.planning.application.ports.product_resolver import LineProducts, ProductResolver
 from cava.core.planning.application.ports.shopping_list_repository import ShoppingListRepository
 from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId
 from cava.core.planning.domain.plan_problem import MissingShippingRules, PlanProblem, PlanSolution
-from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId, UsefulExtraDraft
+from cava.core.planning.domain.shopping_list import (
+    LineDraft,
+    ShoppingList,
+    ShoppingListId,
+    UsefulExtraDraft,
+    shopping_list_problems,
+)
 from cava.core.planning.domain.values import PlanningMode
 from cava.core.shared_kernel.clock import Clock
 from cava.core.shared_kernel.result import Err, Ok, Result
@@ -30,6 +43,7 @@ class CreateBuyPlanHandler:
         coupon_catalog: CouponCatalog,
         cashback_catalog: CashbackCatalog,
         plan_solver: PlanSolver,
+        product_resolver: ProductResolver,
         clock: Clock,
     ) -> None:
         self._shopping_lists = shopping_lists
@@ -38,27 +52,32 @@ class CreateBuyPlanHandler:
         self._coupon_catalog = coupon_catalog
         self._cashback_catalog = cashback_catalog
         self._plan_solver = plan_solver
+        self._product_resolver = product_resolver
         self._clock = clock
 
     def handle(self, request: CreateBuyPlan) -> Result[BuyPlanCreated, CreateBuyPlanError]:
         now = self._clock.now()
+        mode = PlanningMode(request.mode)
+        drafts = [_draft_of(line) for line in request.lines]
+        useful_extras = [UsefulExtraDraft(extra.label, extra.accepted_products) for extra in request.useful_extras]
+        items_by_line = {
+            number: line.accepted_items for number, line in enumerate(request.lines, 1) if line.accepted_items
+        }
+        # Resolving creates products, so an invalid request must stop before it.
+        problems = shopping_list_problems(request.list_name, drafts, useful_extras, items_by_line.keys())
+        if problems:
+            return Err(InvalidShoppingList(problems))
+        products_by_line = self._resolve(items_by_line)
         match ShoppingList.create(
             ShoppingListId.new(),
             request.list_name,
-            PlanningMode(request.mode),
+            mode,
             [
-                LineDraft(
-                    line.label,
-                    line.quantity,
-                    line.accepted_products,
-                    line.used_allowed,
-                    line.refs,
-                    line.extra_units_cap,
-                )
-                for line in request.lines
+                _with_products(draft, products_by_line[number]) if number in products_by_line else draft
+                for number, draft in enumerate(drafts, start=1)
             ],
             now,
-            useful_extras=[UsefulExtraDraft(extra.label, extra.accepted_products) for extra in request.useful_extras],
+            useful_extras=useful_extras,
             deadline=request.deadline,
         ):
             case Err(rejected):
@@ -119,10 +138,38 @@ class CreateBuyPlanHandler:
                 buy_plan.deadline_met,
                 buy_plan.is_complete,
                 solution.proven_optimal,
+                tuple(_resolution_of(number, products) for number, products in products_by_line.items()),
             )
         )
+
+    def _resolve(self, items_by_line: Mapping[int, tuple[ItemIdentifiers, ...]]) -> dict[int, LineProducts]:
+        if not items_by_line:
+            return {}
+        resolved = self._product_resolver.resolve(tuple(items_by_line.values()))
+        return dict(zip(items_by_line, resolved, strict=True))
 
     def _solve(self, problem: PlanProblem) -> Result[PlanSolution, SolverGaveUp]:
         if not problem.lines:
             return Ok(PlanSolution((), proven_optimal=True))
         return self._plan_solver.solve(problem, SOLVER_TIME_LIMIT)
+
+
+def _draft_of(line: ShoppingListLine) -> LineDraft:
+    return LineDraft(
+        line.label, line.quantity, line.accepted_products, line.used_allowed, line.refs, line.extra_units_cap
+    )
+
+
+def _with_products(draft: LineDraft, products: LineProducts) -> LineDraft:
+    return replace(draft, accepted_products=products.product_ids, rejection=products.rejection)
+
+
+def _resolution_of(line_number: int, products: LineProducts) -> LineResolution:
+    return LineResolution(
+        line_number=line_number,
+        accepted_products=products.product_ids,
+        created_products=products.created_product_ids,
+        rejection=None if products.rejection is None else products.rejection.value,
+        rejection_detail=products.rejection_detail,
+        ignored_codes=products.ignored_codes,
+    )

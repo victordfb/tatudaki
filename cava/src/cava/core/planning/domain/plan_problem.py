@@ -7,7 +7,7 @@ from enum import StrEnum
 from cava.core.planning.domain.cashback import CashbackKind, CashbackRule
 from cava.core.planning.domain.coupon import Coupon, CouponCode, CouponPriceBase, CouponPriceBaseRule
 from cava.core.planning.domain.offer import STALE_AFTER, Offer, OfferId, PixDiscountRule, ShippingRule
-from cava.core.planning.domain.shopping_list import Line, UsefulExtra
+from cava.core.planning.domain.shopping_list import Line, LineRejection, UsefulExtra
 from cava.core.planning.domain.values import OrderGroup, PaymentMethod, ProductId, Quantity
 from cava.core.shared_kernel.money import Money
 from cava.core.shared_kernel.result import Err, Ok, Result
@@ -16,6 +16,9 @@ from cava.core.shared_kernel.result import Err, Ok, Result
 class UnfulfillableReason(StrEnum):
     """Why a line cannot be bought; the first one that applies is used, in this order."""
 
+    IDENTIFIER_CONFLICT = "identifier_conflict"
+    NO_USABLE_IDENTIFIER = "no_usable_identifier"
+    AMBIGUOUS_MODEL = "ambiguous_model"
     ONLY_STALE_OFFERS = "only_stale_offers"
     ONLY_UNDATED_OFFERS = "only_undated_offers"
     NO_OFFERS = "no_offers"
@@ -48,6 +51,12 @@ class UnfulfillableLine:
     @property
     def description(self) -> str:
         match self.reason:
+            case UnfulfillableReason.IDENTIFIER_CONFLICT:
+                return "identifier conflict"
+            case UnfulfillableReason.NO_USABLE_IDENTIFIER:
+                return "no usable identifier"
+            case UnfulfillableReason.AMBIGUOUS_MODEL:
+                return "ambiguous brand and model"
             case UnfulfillableReason.ONLY_STALE_OFFERS:
                 return "only stale offers"
             case UnfulfillableReason.ONLY_UNDATED_OFFERS:
@@ -89,7 +98,8 @@ class PlanProblem:
     (BR-BP-20, BR-BP-21).
 
     Lines whose own offers cannot serve them are set apart as unfulfillable and influence nothing else, except that
-    their products are never bought as useful extras (BR-BP-23). There may be no line left.
+    their products are never bought as useful extras (BR-BP-23). Rejected lines are set apart too, and have no known
+    product to keep out of the extras. There may be no line left.
     """
 
     lines: tuple[Line, ...]
@@ -161,6 +171,9 @@ class PlanProblem:
         covered_lines: list[Line] = []
         line_offer_ids: set[OfferId] = set()
         for line in lines:
+            if line.rejection is not None:
+                unfulfillable_lines.append(UnfulfillableLine.of(line, _reason_of(line.rejection)))
+                continue
             candidates = _candidates(line, allowed_offers)
             unfulfillable = _unfulfillable(line, candidates, dated_stale_offers, undated_offers)
             if unfulfillable is not None:
@@ -355,6 +368,16 @@ def _with_eligible_offer(coupons: Iterable[Coupon], offers: Sequence[Offer]) -> 
         for coupon in coupons
         if any(offer.order_group == coupon.order_group and coupon.covers(offer.product_id) for offer in offers)
     )
+
+
+def _reason_of(rejection: LineRejection) -> UnfulfillableReason:
+    match rejection:
+        case LineRejection.IDENTIFIER_CONFLICT:
+            return UnfulfillableReason.IDENTIFIER_CONFLICT
+        case LineRejection.NO_USABLE_IDENTIFIER:
+            return UnfulfillableReason.NO_USABLE_IDENTIFIER
+        case LineRejection.AMBIGUOUS_MODEL:
+            return UnfulfillableReason.AMBIGUOUS_MODEL
 
 
 def _unfulfillable(
