@@ -25,7 +25,7 @@ from cava.core.shared_kernel.money import Money
 from cava.core.shared_kernel.result import Ok
 from cava.core.shared_kernel.stored_values import instant_to_text
 
-BEFORE, WITH_SHIPPING = "planning_0009", "planning_0010"
+BEFORE, WITH_SHIPPING = "planning_0010", "planning_0011"
 NOW = datetime(2026, 12, 20, 17, 0, tzinfo=UTC)
 CARD = PaymentMethod.CARD
 NEW_COLUMNS = {

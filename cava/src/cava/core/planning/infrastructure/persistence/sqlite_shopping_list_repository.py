@@ -3,7 +3,7 @@ from uuid import UUID
 
 from sqlalchemy import Connection, Engine, Row, insert, select
 
-from cava.core.planning.domain.shopping_list import Line, ShoppingList, ShoppingListId, UsefulExtra
+from cava.core.planning.domain.shopping_list import Line, LineRejection, ShoppingList, ShoppingListId, UsefulExtra
 from cava.core.planning.domain.values import PlanningMode, ProductId, Quantity
 from cava.core.planning.infrastructure.persistence.tables import (
     shopping_list_lines,
@@ -46,6 +46,7 @@ class SqliteShoppingListRepository:
                         "used_allowed": line.used_allowed,
                         "refs": list(line.refs),
                         "extra_units_cap": line.extra_units_cap,
+                        "rejection": None if line.rejection is None else line.rejection.value,
                     }
                     for line in shopping_list.lines
                 ],
@@ -113,4 +114,5 @@ def _line_from(line_row: Row[Any]) -> Line:
         used_allowed=line_row.used_allowed,
         refs=tuple(line_row.refs),
         extra_units_cap=line_row.extra_units_cap,
+        rejection=None if line_row.rejection is None else LineRejection(line_row.rejection),
     )

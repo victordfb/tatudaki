@@ -11,6 +11,8 @@ from cava.core.planning.application.commands.create_buy_plan import (
     CreateBuyPlan,
     CreateBuyPlanError,
     InvalidShoppingList,
+    ItemIdentifiers,
+    LineResolution,
     MissingShippingFees,
     PlanningFailed,
     ShoppingListLine,
@@ -18,6 +20,7 @@ from cava.core.planning.application.commands.create_buy_plan import (
 )
 from cava.core.planning.application.handlers.create_buy_plan_handler import CreateBuyPlanHandler
 from cava.core.planning.application.ports.plan_solver import SolverGaveUp
+from cava.core.planning.application.ports.product_resolver import LineProducts
 from cava.core.planning.domain.buy_plan import AppliedCoupon, BuyPlan, BuyPlanId, ExtraItem
 from cava.core.planning.domain.cashback import CashbackKind, CashbackRule, EarnedCashback
 from cava.core.planning.domain.coupon import (
@@ -37,7 +40,13 @@ from cava.core.planning.domain.plan_problem import (
     SingleStoreSolution,
     UnfulfillableReason,
 )
-from cava.core.planning.domain.shopping_list import DEFAULT_EXTRA_UNITS_CAP, ShoppingList, ShoppingListId, UsefulExtra
+from cava.core.planning.domain.shopping_list import (
+    DEFAULT_EXTRA_UNITS_CAP,
+    LineRejection,
+    ShoppingList,
+    ShoppingListId,
+    UsefulExtra,
+)
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
 from cava.core.planning.infrastructure.in_memory import (
     InMemoryBuyPlanRepository,
@@ -108,6 +117,16 @@ class RecordingShoppingListRepository(InMemoryShoppingListRepository):
         self.added.append(shopping_list)
 
 
+class StubProductResolver:
+    def __init__(self, answers: tuple[LineProducts, ...]) -> None:
+        self._answers = answers
+        self.received: list[tuple[tuple[ItemIdentifiers, ...], ...]] = []
+
+    def resolve(self, lines: tuple[tuple[ItemIdentifiers, ...], ...]) -> tuple[LineProducts, ...]:
+        self.received.append(lines)
+        return self._answers
+
+
 class HandlerFixture:
     def __init__(
         self,
@@ -120,7 +139,9 @@ class HandlerFixture:
         cashback_rules: tuple[CashbackRule, ...] = (),
         failing_sources: tuple[str, ...] = (),
         offer_catalog: InMemoryOfferCatalog | None = None,
+        resolved_lines: tuple[LineProducts, ...] = (),
     ) -> None:
+        self.resolver = StubProductResolver(resolved_lines)
         self.shopping_lists = RecordingShoppingListRepository()
         self.buy_plans = InMemoryBuyPlanRepository()
         self.solver = StubPlanSolver(solver_outcome)
@@ -131,6 +152,7 @@ class HandlerFixture:
             InMemoryCouponCatalog(coupons, coupon_price_bases),
             InMemoryCashbackCatalog(cashback_rules),
             self.solver,
+            self.resolver,
             FakeClock(NOW),
         )
 
@@ -648,4 +670,117 @@ def test_a_late_only_source_without_a_shipping_fee_is_named() -> None:
     result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,), deadline=DEADLINE))
 
     assert result == Err(MissingShippingFees(("Pichau",)))
+    assert fixture.nothing_persisted()
+
+
+# Lines given by identifiers (M2-10)
+
+RYZEN_ITEM = ItemIdentifiers(ean="0730143314442", brand="AMD", model="Ryzen 5 7600")
+RYZEN_BY_CODE = ShoppingListLine("Ryzen 5 7600", 3, refs=("ref-a",), accepted_items=(RYZEN_ITEM,))
+GPU_ITEMS = (ItemIdentifiers(ean="4711081234562"), ItemIdentifiers(brand="Asus", mpn="TUF-1"))
+GPU_BY_CODE = ShoppingListLine("RTX 4070", 1, refs=("ref-gpu",), accepted_items=GPU_ITEMS)
+RYZEN_FOUND = LineProducts(("ryzen-5-7600",), ignored_codes=("123",))
+GPU_REJECTED = LineProducts(
+    rejection=LineRejection.IDENTIFIER_CONFLICT, rejection_detail="item 1: two products", ignored_codes=("9",)
+)
+
+
+def test_a_line_given_by_identifiers_is_planned_with_its_resolved_products() -> None:
+    found = LineProducts(("ryzen-5-7600", "ryzen-5-7600x"), created_product_ids=("ryzen-5-7600x",))
+    fixture = HandlerFixture(resolved_lines=(found,))
+
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_BY_CODE,)))
+
+    plan = fixture.saved_plan(result)
+    assert isinstance(result, Ok)
+    assert fixture.resolver.received == [((RYZEN_ITEM,),)]
+    assert (plan.is_complete, result.value.real_total) == (True, Money.of("3177.00"))
+    [line] = fixture.shopping_lists.added[0].lines
+    assert line.accepted_products == (ProductId("ryzen-5-7600"), ProductId("ryzen-5-7600x"))
+    assert (line.refs, line.rejection) == (("ref-a",), None)
+    assert result.value.line_resolutions == (
+        LineResolution(1, ("ryzen-5-7600", "ryzen-5-7600x"), ("ryzen-5-7600x",), None, None, ()),
+    )
+
+
+def test_lines_by_product_id_are_never_resolved() -> None:
+    fixture = HandlerFixture()
+
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,)))
+
+    assert isinstance(result, Ok)
+    assert result.value.line_resolutions == ()
+    assert fixture.resolver.received == []
+
+
+def test_one_request_may_mix_both_kinds_and_a_rejected_line_does_not_stop_the_others() -> None:
+    allocations = tuple(replace(allocation, line_number=3) for allocation in RYZEN_SPLIT.allocations)
+    fixture = HandlerFixture(
+        solver_outcome=Ok(PlanSolution(allocations, proven_optimal=True)), resolved_lines=(GPU_REJECTED, RYZEN_FOUND)
+    )
+
+    result = fixture.handler.handle(CreateBuyPlan("Mixed", (B650_LINE, GPU_BY_CODE, RYZEN_BY_CODE)))
+
+    plan = fixture.saved_plan(result)
+    assert isinstance(result, Ok)
+    assert fixture.resolver.received == [(GPU_ITEMS, (RYZEN_ITEM,))]
+    assert reasons_of(plan) == [
+        (1, UnfulfillableReason.NO_OFFERS, None),
+        (2, UnfulfillableReason.IDENTIFIER_CONFLICT, None),
+    ]
+    rejected = plan.unfulfillable_lines[1]
+    assert (rejected.label, rejected.quantity, rejected.refs) == ("RTX 4070", Quantity(1), ("ref-gpu",))
+    assert (result.value.is_complete, result.value.real_total) == (False, Money.of("3177.00"))
+    assert {item.line_number for order in plan.source_orders for item in order.items} == {3}
+    assert result.value.line_resolutions == (
+        LineResolution(2, (), (), "identifier_conflict", "item 1: two products", ("9",)),
+        LineResolution(3, ("ryzen-5-7600",), (), None, None, ("123",)),
+    )
+
+
+def test_a_list_with_every_line_rejected_is_saved_as_an_empty_plan() -> None:
+    ambiguous = LineProducts(rejection=LineRejection.AMBIGUOUS_MODEL, rejection_detail="two")
+    fixture = HandlerFixture(resolved_lines=(GPU_REJECTED, ambiguous))
+
+    result = fixture.handler.handle(CreateBuyPlan("Rejected", (GPU_BY_CODE, RYZEN_BY_CODE)))
+
+    plan = assert_an_empty_plan_is_saved_without_solving(fixture, result)
+    assert [reason for _, reason, _ in reasons_of(plan)] == [
+        UnfulfillableReason.IDENTIFIER_CONFLICT,
+        UnfulfillableReason.AMBIGUOUS_MODEL,
+    ]
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        CreateBuyPlan(" ", (RYZEN_BY_CODE,)),
+        CreateBuyPlan("List", (replace(RYZEN_BY_CODE, label=" "),)),
+        CreateBuyPlan("List", (replace(RYZEN_BY_CODE, quantity=0),)),
+        CreateBuyPlan("List", (replace(RYZEN_BY_CODE, extra_units_cap=-1),)),
+        CreateBuyPlan("List", (RYZEN_BY_CODE,), useful_extras=(UsefulExtraItem("Pasta", ()),)),
+        CreateBuyPlan("List", (RYZEN_BY_CODE, replace(B650_LINE, accepted_products=()))),
+        CreateBuyPlan("List", (replace(RYZEN_BY_CODE, accepted_products=("ryzen-5-7600",)),)),
+    ],
+    ids=["name", "label", "quantity", "cap", "useful extra", "neither", "both"],
+)
+def test_nothing_is_resolved_when_the_request_is_invalid(invalid: CreateBuyPlan) -> None:
+    fixture = HandlerFixture(resolved_lines=(RYZEN_FOUND,))
+
+    result = fixture.handler.handle(invalid)
+
+    assert isinstance(result, Err)
+    assert isinstance(result.error, InvalidShoppingList)
+    assert len(result.error.problems) == 1
+    assert fixture.resolver.received == []
+    assert fixture.nothing_persisted()
+
+
+def test_nothing_is_saved_when_planning_fails_after_the_resolution() -> None:
+    fixture = HandlerFixture(shipping_rules=(), resolved_lines=(RYZEN_FOUND,))
+
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_BY_CODE,)))
+
+    assert result == Err(MissingShippingFees(("Kabum", "Pichau")))
+    assert len(fixture.resolver.received) == 1
     assert fixture.nothing_persisted()

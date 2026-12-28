@@ -47,10 +47,7 @@ class SqliteProductRepository:
     def _find(self, *criteria: ColumnElement[bool]) -> Product | None:
         with self._engine.connect() as connection:
             row = connection.execute(select(products).where(*criteria)).one_or_none()
-            if row is None:
-                return None
-            gtins = connection.execute(select(product_gtins.c.gtin).where(product_gtins.c.product_id == row.id))
-            return _product_from(row, frozenset(Gtin(gtin) for gtin in gtins.scalars()))
+            return None if row is None else _load_product(connection, row)
 
 
 def insert_product(connection: Connection, product: Product) -> Result[None, CodeAlreadyTaken]:
@@ -99,6 +96,15 @@ def _product_row_of(product: Product) -> dict[str, Any]:
     }
 
 
+def _load_product(connection: Connection, row: Row[Any]) -> Product:
+    gtins = connection.scalars(select(product_gtins.c.gtin).where(product_gtins.c.product_id == row.id))
+    return _product_from(row, frozenset(Gtin(gtin) for gtin in gtins))
+
+
+def _model_of(row: Row[Any]) -> BrandModel | None:
+    return None if row.model is None else BrandModel(CodeText(row.brand), CodeText(row.model))
+
+
 def _product_from(row: Row[Any], gtins: frozenset[Gtin]) -> Product:
     return Product(
         product_id=ProductId(UUID(row.id)),
@@ -106,6 +112,6 @@ def _product_from(row: Row[Any], gtins: frozenset[Gtin]) -> Product:
         identifiers=ProductIdentifiers(
             gtins=gtins,
             mpn=None if row.mpn is None else BrandedMpn(CodeText(row.brand), CodeText(row.mpn)),
-            model=None if row.model is None else BrandModel(CodeText(row.brand), CodeText(row.model)),
+            model=_model_of(row),
         ),
     )

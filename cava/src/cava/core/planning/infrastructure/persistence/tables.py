@@ -29,6 +29,7 @@ shopping_list_lines = sa.Table(
     sa.Column("used_allowed", sa.Boolean, nullable=False),
     sa.Column("refs", sa.JSON, nullable=False),
     sa.Column("extra_units_cap", sa.Integer, nullable=False, server_default=sa.text("1")),
+    sa.Column("rejection", sa.Text, nullable=True),
 )
 
 shopping_list_useful_extras = sa.Table(
