@@ -105,7 +105,7 @@ def store_older_data(engine: Engine) -> Listing:
 
 
 def test_the_branch_comes_and_goes_without_touching_older_data(engine: Engine) -> None:
-    migrate(engine, "planning_0008")
+    migrate(engine, "planning_0009")
     migrate(engine, "collection_0002")
     listing = store_older_data(engine)
     before, tables = older_rows_of(engine), tables_of(engine)
@@ -115,7 +115,7 @@ def test_the_branch_comes_and_goes_without_touching_older_data(engine: Engine) -
     upgrade_database(engine)
 
     assert tables_of(engine) == tables | IDENTIFICATION_TABLES
-    assert revisions_of(engine) == {"planning_0008", "collection_0002", "identification_0001"}
+    assert revisions_of(engine) == {"planning_0009", "collection_0002", "identification_0001"}
     assert older_rows_of(engine) == before
 
     product = Product(ProductId.new(), "Ryzen", ProductIdentifiers.from_texts(("0730143314442",), "AMD", mpn="100-1"))
@@ -126,7 +126,7 @@ def test_the_branch_comes_and_goes_without_touching_older_data(engine: Engine) -
     migrate(engine, "identification@base", down=True)
 
     assert tables_of(engine) == tables
-    assert revisions_of(engine) == {"planning_0008", "collection_0002"}
+    assert revisions_of(engine) == {"planning_0009", "collection_0002"}
     assert older_rows_of(engine) == before
 
     upgrade_database(engine)

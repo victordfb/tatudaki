@@ -66,7 +66,9 @@ class CreateBuyPlanHandler:
             case Ok(shopping_list):
                 pass
 
-        offers = self._offer_catalog.offers_for(shopping_list.product_ids())
+        product_ids = shopping_list.product_ids()
+        offers = self._offer_catalog.offers_for(product_ids)
+        listings_awaiting_review = self._offer_catalog.listings_awaiting_review_for(product_ids)
         order_groups = frozenset(offer.order_group for offer in offers)
         sources = frozenset(group.source for group in order_groups)
         shipping_rules = self._offer_catalog.shipping_rules_for(order_groups)
@@ -102,7 +104,9 @@ class CreateBuyPlanHandler:
 
         # Saved only after a successful solve, even when nothing can be bought: the list, then the plan. There is no
         # unit of work until the outbox (M7).
-        buy_plan = BuyPlan.from_solution(BuyPlanId.new(), shopping_list, problem, solution, now)
+        buy_plan = BuyPlan.from_solution(
+            BuyPlanId.new(), shopping_list, problem, solution, now, listings_awaiting_review=listings_awaiting_review
+        )
         self._shopping_lists.add(shopping_list)
         self._buy_plans.add(buy_plan)
         return Ok(

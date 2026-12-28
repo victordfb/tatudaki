@@ -289,6 +289,7 @@ class BuyPlan:
     proven_optimal: bool | None = None  # False: the time limit came first; None: saved before it was recorded
     single_store: SingleStoreBaseline | None = None  # None: no store covers the lines, unproven, or not recorded
     cheapest_per_item_total: Money | None = None  # None: saved before it was recorded
+    listings_awaiting_review: int | None = None  # when planned; None: saved before it was recorded
 
     def __post_init__(self) -> None:
         if not self.source_orders and not self.unfulfillable_lines:
@@ -310,6 +311,8 @@ class BuyPlan:
                     raise ValueError(
                         f"a buy plan with a deadline buys offer {item.offer_id.value}, which has no expected arrival"
                     )
+        if self.listings_awaiting_review is not None and self.listings_awaiting_review < 0:
+            raise ValueError(f"a buy plan cannot have {self.listings_awaiting_review} listings awaiting review")
 
     @property
     def late_items(self) -> tuple[LateItem, ...]:
@@ -394,6 +397,8 @@ class BuyPlan:
         problem: PlanProblem,
         solution: PlanSolution,
         created_at: datetime,
+        *,
+        listings_awaiting_review: int | None = None,
     ) -> BuyPlan:
         """Builds the plan in exact Decimal from a solver solution, re-checking it against the problem."""
         source_orders = _source_orders_of(
@@ -422,6 +427,7 @@ class BuyPlan:
             proven_optimal=solution.proven_optimal,
             single_store=_single_store_of(shopping_list, problem, solution),
             cheapest_per_item_total=cheapest_per_item_total(problem, solution.uncovered_lines, most_days_late),
+            listings_awaiting_review=listings_awaiting_review,
         )
 
 

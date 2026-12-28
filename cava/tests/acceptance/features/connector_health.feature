@@ -23,12 +23,15 @@ Feature: Connector health
     When a run reads 429.99
     Then the snapshot of 429.99 is stored as suspect
     And the run reports 1 suspect snapshot
-    And Terabyte is healthy and a plan can use 0 offers of it
+    And Terabyte is healthy and a plan can use 1 offer of it
+    And the usable offer of Terabyte has the price 4299.90, seen 3 h ago
     When a run reads 429.99
     Then the snapshot of 429.99 is stored as suspect
+    And the usable offer of Terabyte has the price 4299.90, seen 6 h ago
     When a run reads 4199.90
     Then the snapshot of 4199.90 is stored as valid
     And Terabyte is healthy and a plan can use 1 offer of it
+    And the usable offer of Terabyte has the price 4199.90, seen 0 h ago
 
   Scenario: Captcha
     Given every source has recent offers

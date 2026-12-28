@@ -15,3 +15,7 @@ class OfferCatalog(Protocol):
         """The given sources whose offers are all stale (BR-BP-4): the Failing ones, and the Blocked ones
         that were Failing before and have not given good data since."""
         ...
+
+    def listings_awaiting_review_for(self, product_ids: frozenset[ProductId]) -> int:
+        """How many listings may be of these products, but a person must decide (BR-IDN-9); each counts once."""
+        ...

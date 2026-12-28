@@ -135,3 +135,37 @@ def test_the_open_listings_of_every_source_come_oldest_first() -> None:
 
     assert listings.open_listings() == (first, second, third)
     assert listings.open_listings_of(KABUM) == (first, third)
+
+
+def test_the_open_listings_of_the_given_products_come_oldest_first() -> None:
+    listings = InMemoryListingRepository()
+    first, second, third = (a_listing(number).linked_to(product) for number, product in zip("123", "aba", strict=True))
+    closed, unlinked = a_listing("4").linked_to("a").closed(NOW), a_listing("5")
+    for listing in (third, closed, unlinked, second, first):
+        listings.save(listing)
+
+    assert listings.open_listings_linked_to({"a"}) == (first, third)
+    assert listings.open_listings_linked_to({"a", "b", "c"}) == (first, second, third)
+    assert listings.open_listings_linked_to(set()) == ()
+
+
+def test_the_newest_trusted_snapshot_of_each_listing_is_not_suspect_and_may_have_no_price() -> None:
+    listings, sold_out, priced, only_suspect = (InMemoryListingRepository(), *map(a_listing, "123"))
+    without_price = PriceSnapshot(sold_out.listing_id, CollectionRunId.new(), None, None, 0, NOW + timedelta(hours=1))
+    listings.record(sold_out, without_price)
+    listings.record(sold_out, a_snapshot(sold_out, CollectionRunId.new()))
+    tied = [a_snapshot(priced, CollectionRunId.new()) for _ in range(2)]
+    for snapshot in reversed(tied):
+        listings.record(priced, snapshot)
+    for listing in (priced, only_suspect):
+        later = a_snapshot(listing, CollectionRunId.new(), NOW + timedelta(hours=1))
+        listings.record(listing, dataclasses.replace(later, suspect=True))
+
+    asked_for = {listing.listing_id for listing in (sold_out, priced, only_suspect)}
+
+    assert listings.newest_trusted_snapshots_of(asked_for) == {
+        sold_out.listing_id: without_price,
+        priced.listing_id: tied[1],
+    }
+    assert listings.newest_trusted_snapshots_of({priced.listing_id}) == {priced.listing_id: tied[1]}
+    assert listings.newest_trusted_snapshots_of(set()) == {}

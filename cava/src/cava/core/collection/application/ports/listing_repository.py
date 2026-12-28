@@ -1,3 +1,4 @@
+from collections.abc import Mapping, Set
 from typing import Protocol
 
 from cava.core.collection.domain.listing import Listing, ListingId
@@ -21,6 +22,10 @@ class ListingRepository(Protocol):
         """Oldest listing first."""
         ...
 
+    def open_listings_linked_to(self, product_ids: Set[str]) -> tuple[Listing, ...]:
+        """Of every source, oldest listing first."""
+        ...
+
     def record(self, listing: Listing, snapshot: PriceSnapshot) -> None:
         """Stores the listing, its seller's latest public data and the snapshot, all or nothing."""
         ...
@@ -35,4 +40,8 @@ class ListingRepository(Protocol):
 
     def last_valid_snapshot_of(self, listing_id: ListingId) -> PriceSnapshot | None:
         """The newest one that has a price and is not suspect."""
+        ...
+
+    def newest_trusted_snapshots_of(self, listing_ids: Set[ListingId]) -> Mapping[ListingId, PriceSnapshot]:
+        """Per listing, the newest one that is not suspect, with or without a price; a listing without one is absent."""
         ...

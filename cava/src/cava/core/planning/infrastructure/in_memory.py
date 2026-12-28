@@ -9,7 +9,7 @@ from cava.core.planning.domain.values import OrderGroup, ProductId
 
 
 class InMemoryOfferCatalog:
-    """Offer catalog held in memory: the JSON fixture's real catalog until collected data arrives (M2-7)."""
+    """Offers held in memory, for the JSON fixture and for tests; `CollectedOfferCatalog` reads collected data."""
 
     def __init__(
         self,
@@ -17,11 +17,13 @@ class InMemoryOfferCatalog:
         shipping_rules: Iterable[ShippingRule],
         pix_rules: Iterable[PixDiscountRule] = (),
         failing_sources: Iterable[str] = (),
+        listings_awaiting_review: int = 0,
     ) -> None:
         self._offers = tuple(offers)
         self._shipping_rules = tuple(shipping_rules)
         self._pix_rules = tuple(pix_rules)
         self._failing_sources = frozenset(failing_sources)
+        self._listings_awaiting_review = listings_awaiting_review
 
     def offers_for(self, product_ids: frozenset[ProductId]) -> tuple[Offer, ...]:
         return tuple(offer for offer in self._offers if offer.product_id in product_ids)
@@ -34,6 +36,10 @@ class InMemoryOfferCatalog:
 
     def failing_sources_for(self, sources: frozenset[str]) -> frozenset[str]:
         return self._failing_sources & sources
+
+    def listings_awaiting_review_for(self, product_ids: frozenset[ProductId]) -> int:
+        """The number it was given, whatever the products."""
+        return self._listings_awaiting_review
 
 
 class InMemoryCouponCatalog:

@@ -202,6 +202,28 @@ def test_every_decision_is_replaced_whole(
         assert sum(value is not None for value in row) == filled
 
 
+def test_the_listings_in_conflict_over_a_product_name_it_by_either_code(
+    products: SqliteProductRepository, decisions: SqliteMatchDecisionRepository
+) -> None:
+    stored = [a_product(name=name) for name in ("One", "Two", "Three")]
+    for product in stored:
+        products.add(product)
+    one, two, three = (product.product_id for product in stored)
+    by_gtin, by_mpn, solved, linked, unmatched = (uuid.uuid7() for _ in range(5))
+    decisions.save(by_gtin, Conflict(one, two), NOW)
+    decisions.save(by_mpn, Conflict(three, one), NOW)
+    decisions.save(solved, Conflict(one, two), NOW)
+    decisions.save(solved, Linked(one, MatchBasis.EAN), NOW)
+    decisions.save(linked, Linked(one, MatchBasis.EAN), NOW)
+    decisions.save(unmatched, Unmatched(), NOW)
+
+    assert decisions.listings_in_conflict_over({one}) == {by_gtin, by_mpn}
+    assert decisions.listings_in_conflict_over({two}) == {by_gtin}
+    assert decisions.listings_in_conflict_over({one, two, three}) == {by_gtin, by_mpn}
+    assert decisions.listings_in_conflict_over({ProductId.new()}) == set()
+    assert decisions.listings_in_conflict_over(set()) == set()
+
+
 def test_a_decision_needs_a_stored_product(decisions: SqliteMatchDecisionRepository) -> None:
     with pytest.raises(IntegrityError):
         decisions.save(uuid.uuid7(), Linked(ProductId.new(), MatchBasis.EAN), NOW)

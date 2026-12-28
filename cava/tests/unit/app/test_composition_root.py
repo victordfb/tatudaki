@@ -5,7 +5,7 @@ from uuid import uuid7
 
 import pytest
 
-from cava.app.composition_root import build_mediator, build_source_connectors
+from cava.app.composition_root import build_collected_offer_catalog, build_mediator, build_source_connectors
 from cava.app.database import create_database_engine, upgrade_database
 from cava.core.collection.application.commands.collect_offers import (
     CollectOffers,
@@ -21,9 +21,10 @@ from cava.core.identification.application.commands.identify_product import (
     ListingsIdentified,
     UnknownListings,
 )
-from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan, InvalidShoppingList
+from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan, InvalidShoppingList, ShoppingListLine
 from cava.core.planning.application.queries.get_plan import GetPlan, PlanNotFound
 from cava.core.planning.application.queries.list_plans import ListPlans
+from cava.core.planning.infrastructure.collected_offer_catalog import SourceShippingRate
 from cava.core.planning.infrastructure.in_memory import (
     InMemoryCashbackCatalog,
     InMemoryCouponCatalog,
@@ -31,6 +32,7 @@ from cava.core.planning.infrastructure.in_memory import (
 )
 from cava.core.shared_kernel.clock import SaoPauloClock
 from cava.core.shared_kernel.messaging import Mediator, NoHandlerRegistered, Query
+from cava.core.shared_kernel.money import Money
 from cava.core.shared_kernel.result import Err, Ok
 
 
@@ -98,3 +100,33 @@ def test_every_source_is_registered_in_order(tmp_path: Path) -> None:
         Source(SourceId("terabyte"), "Terabyte"),
         Source(SourceId("mercado-livre"), "Mercado Livre"),
     )
+
+
+def test_a_mediator_can_plan_from_collected_data(tmp_path: Path) -> None:
+    engine = create_database_engine(tmp_path / "cava.db")
+    upgrade_database(engine)
+    kabum = Source(SourceId("kabum"), "Kabum")
+    catalog = build_collected_offer_catalog(engine, [kabum], [SourceShippingRate("Kabum", Money.of("25.00"))])
+    mediator = build_mediator(
+        engine=engine,
+        clock=SaoPauloClock(),
+        offer_catalog=catalog,
+        coupon_catalog=InMemoryCouponCatalog(),
+        cashback_catalog=InMemoryCashbackCatalog(),
+        source_connectors=InMemorySourceConnectors({}),
+    )
+
+    created = mediator.send(CreateBuyPlan("Upgrade", (ShoppingListLine("SSD", 1, (str(uuid7()),)),)))
+
+    assert isinstance(created, Ok)
+    view = mediator.send(GetPlan(created.value.buy_plan_id))
+    assert isinstance(view, Ok)
+    assert [line.reason for line in view.value.unfulfillable_lines] == ["no_offers"]
+    assert (view.value.listings_awaiting_review, view.value.awaiting_review_notice) == (0, None)
+
+
+def test_a_shipping_rate_of_a_source_that_is_not_registered_is_refused(tmp_path: Path) -> None:
+    engine = create_database_engine(tmp_path / "cava.db")
+
+    with pytest.raises(ValueError, match="unknown source Kabum"):
+        build_collected_offer_catalog(engine, [], [SourceShippingRate("Kabum", Money.zero())])

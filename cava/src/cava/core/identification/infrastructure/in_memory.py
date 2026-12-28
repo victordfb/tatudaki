@@ -1,12 +1,12 @@
 import dataclasses
-from collections.abc import Iterable
+from collections.abc import Iterable, Set
 from datetime import datetime
 from uuid import UUID
 
 from cava.core.identification.application.ports.collected_listings import CollectedListing
 from cava.core.identification.application.ports.match_decision_repository import StoredMatchDecision
 from cava.core.identification.application.ports.product_repository import CodeAlreadyTaken
-from cava.core.identification.domain.match_decision import MatchDecision
+from cava.core.identification.domain.match_decision import Conflict, MatchDecision
 from cava.core.identification.domain.product import Product, ProductId
 from cava.core.identification.domain.product_identifiers import BrandedMpn, Gtin
 from cava.core.shared_kernel.result import Err, Ok, Result
@@ -54,6 +54,14 @@ class InMemoryMatchDecisionRepository:
 
     def save(self, listing_id: UUID, decision: MatchDecision, decided_at: datetime) -> None:
         self._decisions[listing_id] = StoredMatchDecision(decision, decided_at)
+
+    def listings_in_conflict_over(self, product_ids: Set[ProductId]) -> frozenset[UUID]:
+        return frozenset(
+            listing_id
+            for listing_id, stored in self._decisions.items()
+            if isinstance(stored.decision, Conflict)
+            and not product_ids.isdisjoint({stored.decision.gtin_product, stored.decision.mpn_product})
+        )
 
 
 class InMemoryCollectedListings:

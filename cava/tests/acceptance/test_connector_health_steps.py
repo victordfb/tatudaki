@@ -9,7 +9,7 @@ import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 from sqlalchemy import Engine
 
-from cava.app.composition_root import build_mediator
+from cava.app.composition_root import build_collected_offer_catalog, build_mediator
 from cava.app.database import create_database_engine, upgrade_database
 from cava.core.collection.application.commands.collect_offers import CollectOffers, SourceRunOutcome
 from cava.core.collection.application.ports.source_connector import SourceConnector
@@ -29,11 +29,11 @@ from cava.core.collection.infrastructure.connectors.mercado_livre.mercado_livre_
 from cava.core.collection.infrastructure.connectors.pichau.pichau_connector import PICHAU, PichauConnector
 from cava.core.collection.infrastructure.connectors.terabyte.terabyte_connector import TERABYTE, TerabyteConnector
 from cava.core.collection.infrastructure.persistence.sqlite_listing_repository import SqliteListingRepository
-from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
+from cava.core.planning.domain.offer import Offer
 from cava.core.planning.domain.plan_problem import PlanProblem
 from cava.core.planning.domain.shopping_list import Line
-from cava.core.planning.domain.values import Condition as PlanningCondition
-from cava.core.planning.domain.values import OrderGroup, PaymentMethod, ProductId, Quantity
+from cava.core.planning.domain.values import PaymentMethod, ProductId, Quantity
+from cava.core.planning.infrastructure.collected_offer_catalog import SourceShippingRate
 from cava.core.planning.infrastructure.in_memory import (
     InMemoryCashbackCatalog,
     InMemoryCouponCatalog,
@@ -67,7 +67,7 @@ KABUM_URL = f"{SITES[KABUM]}/produto/520369/exemplo"
 TERABYTE_URL = f"{SITES[TERABYTE]}/produto/21621/exemplo"
 RTX_URL = f"{SITES[TERABYTE]}/produto/21700/exemplo"
 MERCADO_LIVRE_SEARCH_URL = f"https://lista.mercadolivre.com.br/{SEARCH}"
-PRODUCT_ID = ProductId("part")
+PRODUCT_ID = ProductId("01a2b9f8-ad20-7417-b734-e983affe9b82")
 
 
 class SavedSites:
@@ -148,21 +148,20 @@ class World:
         ]
 
     def usable_offers(self, source: Source, *, after: timedelta = timedelta()) -> list[Offer]:
-        """The offers a plan made now, or later, could buy; built from the stored data as #20 will do it."""
+        """The offers a plan made now, or later, could buy, when every listing is of one product."""
         listings = SqliteListingRepository(self.engine)
-        offers = [
-            offer
-            for each in CONNECTORS
-            for listing in listings.open_listings_of(each.source_id)
-            for offer in _offers_of(each, listing.seller.public_name, listings.snapshots_of(listing.listing_id)[-1])
-        ]
-        stale_sources = frozenset(name for name, view in self.health().items() if view.offers_are_stale)
+        for listing in listings.open_listings():
+            if listing.product_id is None:
+                listings.save(listing.linked_to(PRODUCT_ID.value))
+        rates = [SourceShippingRate(name, Money.zero()) for name in SOURCES]
+        catalog = build_collected_offer_catalog(self.engine, CONNECTORS, rates)
+        offers = catalog.offers_for(frozenset({PRODUCT_ID}))
         problem = PlanProblem.build(
             [Line(1, "Part", Quantity(1), (PRODUCT_ID,), used_allowed=True, refs=())],
             offers,
-            [ShippingRule(group, Money.zero()) for group in {offer.order_group for offer in offers}],
+            catalog.shipping_rules_for(frozenset(offer.order_group for offer in offers)),
             planned_at=self.clock.now() + after,
-            failing_sources=stale_sources,
+            failing_sources=catalog.failing_sources_for(frozenset(SOURCES)),
         )
         assert isinstance(problem, Ok)
         return [offer for offer in problem.value.offers if offer.order_group.source == source.name]
@@ -208,26 +207,6 @@ def rtx_page(price: str) -> str:
     page = terabyte_page("product_card_only").replace("Fonte Exemplo 850W, 80 Plus Gold, Modular", "RTX 4070 Super")
     page = changed(page, '"price": 899.00', f'"price": {price}')
     return changed(page, "R$ 899,00", format_brl(Money.of(price)))
-
-
-def _offers_of(source: Source, seller: str, snapshot: PriceSnapshot) -> list[Offer]:
-    """None for a suspect price (D7)."""
-    shown = {PaymentMethod.CARD: snapshot.card_price, PaymentMethod.PIX: snapshot.pix_price}
-    if snapshot.suspect or not any(shown.values()):
-        return []
-    return [
-        Offer(
-            offer_id=OfferId(str(snapshot.listing_id.value)),
-            product_id=PRODUCT_ID,
-            order_group=OrderGroup(source.name, seller if source == MERCADO_LIVRE else None),
-            condition=PlanningCondition.NEW,
-            unit_prices=frozendict({method: price for method, price in shown.items() if price is not None}),
-            stock=snapshot.stock,
-            per_customer_limit=None,
-            seen_at=snapshot.seen_at,
-            expected_arrival=None,
-        )
-    ]
 
 
 @pytest.fixture
@@ -395,6 +374,13 @@ def healthy_with_offers(world: World, name: str, count: str) -> None:
     assert view.checked_at == view.last_healthy_at == world.clock.now()
     assert world.outcome(SOURCES[name]).status == "completed"
     assert len(world.usable_offers(SOURCES[name])) == int(count)
+
+
+@then(parsers.parse("the usable offer of Terabyte has the price {price}, seen {hours:d} h ago"))
+def the_price_of_the_offer(world: World, price: str, hours: int) -> None:
+    [offer] = world.usable_offers(TERABYTE)
+    assert offer.unit_prices == {PaymentMethod.CARD: Money.of(price)}
+    assert offer.seen_at == world.clock.now() - timedelta(hours=hours)
 
 
 @then(parsers.re(r"the snapshot of (?P<price>[\d.]+) is stored as (?P<mark>suspect|valid)"))

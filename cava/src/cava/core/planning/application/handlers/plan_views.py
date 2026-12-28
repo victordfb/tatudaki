@@ -43,6 +43,8 @@ def to_buy_plan_view(plan: BuyPlan, shopping_list_name: str) -> BuyPlanView:
         proven_optimal=plan.proven_optimal,
         single_store=_to_single_store_view(plan),
         cheapest_per_item=_to_cheapest_per_item_view(plan),
+        listings_awaiting_review=plan.listings_awaiting_review,
+        awaiting_review_notice=_awaiting_review_notice(plan.listings_awaiting_review),
     )
 
 
@@ -73,6 +75,12 @@ def shopping_list_of(plan: BuyPlan, shopping_lists: ShoppingListRepository) -> S
             f"buy plan {plan.buy_plan_id.value} references the missing shopping list {plan.shopping_list_id.value}"
         )
     return shopping_list
+
+
+def _awaiting_review_notice(listings: int | None) -> str | None:
+    if not listings:
+        return None
+    return "1 anúncio aguardando revisão" if listings == 1 else f"{listings} anúncios aguardando revisão"
 
 
 def _to_source_order_view(order: SourceOrder) -> SourceOrderView:

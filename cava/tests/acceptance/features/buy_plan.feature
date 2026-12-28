@@ -14,3 +14,7 @@ Feature: Plan a shopping list from a fixture file
   Scenario: Plan is persisted
     When a plan is created
     Then the ListPlans query returns it with its total and creation time
+
+  Scenario: A plan from a fixture has no listings awaiting review
+    When a plan is created
+    Then the plan shows 0 listings awaiting review and no notice
