@@ -14,9 +14,16 @@ from cava.core.collection.domain.price_snapshot import PriceSnapshot
 from cava.core.collection.domain.source import Source, SourceId
 from cava.core.collection.domain.source_health import SourceHealth
 from cava.core.collection.infrastructure.in_memory import InMemoryListingRepository, InMemorySourceHealthRepository
-from cava.core.identification.domain.match_decision import Conflict, Linked, MatchBasis, MatchDecision, Unmatched
+from cava.core.identification.domain.match_decision import MatchBasis
 from cava.core.identification.domain.product import ProductId as IdentifiedProductId
-from cava.core.identification.infrastructure.in_memory import InMemoryMatchDecisionRepository
+from cava.core.identification.domain.review_item import (
+    AnswerKind,
+    JudgedCodes,
+    ReviewAnswer,
+    ReviewCandidate,
+    ReviewItem,
+)
+from cava.core.identification.infrastructure.in_memory import InMemoryProductRepository, InMemoryReviewItemRepository
 from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
 from cava.core.planning.domain.plan_problem import (
     MissingShippingRules,
@@ -42,6 +49,10 @@ SOURCES = (KABUM, PICHAU, MERCADO_LIVRE)
 FREE_EVERYWHERE = tuple(SourceShippingRate(source.name, Money.zero()) for source in SOURCES)
 IDENTIFIED_SSD, IDENTIFIED_GPU, IDENTIFIED_CABLE = (IdentifiedProductId(UUID(int=number)) for number in (1, 2, 3))
 SSD, GPU, CABLE = (ProductId(str(product.value)) for product in (IDENTIFIED_SSD, IDENTIFIED_GPU, IDENTIFIED_CABLE))
+CONFLICT = (
+    ReviewCandidate(IDENTIFIED_SSD, MatchBasis.EAN),
+    ReviewCandidate(IDENTIFIED_GPU, MatchBasis.MPN),
+)
 CARD, PIX = PaymentMethod.CARD, PaymentMethod.PIX
 
 
@@ -55,7 +66,7 @@ class CollectedData:
     def __init__(self) -> None:
         self.listings = InMemoryListingRepository()
         self.source_health = InMemorySourceHealthRepository()
-        self.decisions = InMemoryMatchDecisionRepository()
+        self.review_items = InMemoryReviewItemRepository(InMemoryProductRepository())
 
     def add_listing(
         self,
@@ -101,8 +112,10 @@ class CollectedData:
         self.see(listing)
         return listing
 
-    def judge(self, listing: Listing, decision: MatchDecision) -> None:
-        self.decisions.save(listing.listing_id.value, decision, NOW)
+    def ask_about(self, listing: Listing, *candidates: ReviewCandidate) -> ReviewItem:
+        item = ReviewItem.opened(listing.listing_id.value, JudgedCodes(), candidates, NOW)
+        self.review_items.save(item)
+        return item
 
     def end_run(self, source: Source, failure: FailureKind | None = None) -> None:
         run = CollectionRun.start(source.source_id, NOW)
@@ -115,7 +128,7 @@ class CollectedData:
     def catalog(
         self, rates: Iterable[SourceShippingRate] = FREE_EVERYWHERE, sources: Iterable[Source] = SOURCES
     ) -> CollectedOfferCatalog:
-        return CollectedOfferCatalog(self.listings, self.source_health, self.decisions, sources, rates)
+        return CollectedOfferCatalog(self.listings, self.source_health, self.review_items, sources, rates)
 
     def offers(self, *products: ProductId) -> tuple[Offer, ...]:
         return self.catalog().offers_for(frozenset(products or {SSD}))
@@ -227,11 +240,17 @@ def test_no_product_asked_for_gives_nothing(data: CollectedData) -> None:
     assert data.awaiting_review() == 0
 
 
-@pytest.mark.parametrize("decision", [None, Unmatched(), Conflict(IDENTIFIED_SSD, IDENTIFIED_GPU)])
-def test_a_listing_without_a_product_gives_no_offer(data: CollectedData, decision: MatchDecision | None) -> None:
+@pytest.mark.parametrize(
+    "candidates",
+    [None, CONFLICT, (ReviewCandidate(IDENTIFIED_SSD, MatchBasis.TEXT, 80),)],
+    ids=["none", "codes", "text"],
+)
+def test_a_listing_without_a_product_gives_no_offer(
+    data: CollectedData, candidates: tuple[ReviewCandidate, ...] | None
+) -> None:
     listing = data.add_seen_listing(product=None)
-    if decision is not None:
-        data.judge(listing, decision)
+    if candidates is not None:
+        data.ask_about(listing, *candidates)
 
     assert data.offers(SSD, GPU) == ()
     assert reason_of(data.problem(include_stale=True)) is UnfulfillableReason.NO_OFFERS
@@ -301,7 +320,7 @@ def test_a_product_id_that_identification_cannot_have_gives_nothing_and_no_error
     data: CollectedData, text: str
 ) -> None:
     data.add_seen_listing()
-    data.judge(data.add_seen_listing(product=None), Conflict(IDENTIFIED_SSD, IDENTIFIED_GPU))
+    data.ask_about(data.add_seen_listing(product=None), *CONFLICT)
 
     assert data.offers(ProductId(text)) == ()
     assert data.awaiting_review(ProductId(text)) == 0
@@ -430,40 +449,50 @@ def test_a_linked_listing_without_snapshots_gives_no_offer(data: CollectedData) 
     [((SSD,), 1), ((GPU,), 1), ((SSD, GPU), 1), ((SSD, CABLE), 1), ((CABLE,), 0)],
     ids=["by EAN", "by MPN", "both", "with another", "neither"],
 )
-def test_a_conflict_over_a_planned_product_counts_once(
+def test_a_listing_with_planned_candidates_counts_once(
     data: CollectedData, planned: tuple[ProductId, ...], count: int
 ) -> None:
-    data.judge(data.add_seen_listing(product=None), Conflict(IDENTIFIED_SSD, IDENTIFIED_GPU))
+    data.ask_about(data.add_seen_listing(product=None), *CONFLICT)
 
     assert data.awaiting_review(*planned) == count
 
 
-def test_every_conflict_counts_however_old_or_sold_out(data: CollectedData) -> None:
+def test_every_open_item_counts_however_old_or_sold_out(data: CollectedData) -> None:
     old, sold_out, unseen = (data.add_listing(MERCADO_LIVRE, None) for _ in range(3))
     data.see(old, ago=timedelta(days=30))
     data.see(sold_out, None, stock=0)
     for listing in (old, sold_out, unseen):
-        data.judge(listing, Conflict(IDENTIFIED_GPU, IDENTIFIED_SSD))
+        data.ask_about(listing, *CONFLICT)
 
     assert data.awaiting_review(SSD) == 3
 
 
+@pytest.mark.parametrize("reason", [MatchBasis.TEXT, MatchBasis.ANSWER])
+def test_a_candidate_counts_whatever_its_reason(data: CollectedData, reason: MatchBasis) -> None:
+    similarity = 80 if reason is MatchBasis.TEXT else None
+    data.ask_about(data.add_seen_listing(product=None), ReviewCandidate(IDENTIFIED_SSD, reason, similarity))
+
+    assert (data.awaiting_review(SSD), data.awaiting_review(GPU)) == (1, 0)
+
+
 def test_what_needs_no_decision_does_not_count(data: CollectedData) -> None:
-    conflict = Conflict(IDENTIFIED_SSD, IDENTIFIED_GPU)
-    data.add_seen_listing(product=None)  # never judged
-    data.judge(data.add_seen_listing(product=None), Unmatched())
-    data.judge(data.add_seen_listing(), Linked(IDENTIFIED_SSD, MatchBasis.EAN))
+    data.add_seen_listing(product=None)  # nothing was asked
+    data.ask_about(data.add_seen_listing(product=None))  # no candidate at all
     closed = data.add_seen_listing(product=None)
-    data.judge(closed, conflict)
+    data.ask_about(closed, *CONFLICT)
     data.listings.save(closed.closed(NOW))
-    data.decisions.save(UUID(int=99), conflict, NOW)  # its listing no longer exists
+    for answered in (True, False):
+        item = data.ask_about(data.add_seen_listing(product=None), *CONFLICT)
+        ignore = ReviewAnswer(AnswerKind.IGNORE)
+        data.review_items.save(item.answered(ignore, NOW) if answered else item.withdrawn(NOW))
+    data.review_items.save(ReviewItem.opened(UUID(int=99), JudgedCodes(), CONFLICT, NOW))  # its listing is gone
 
     assert data.awaiting_review(SSD, GPU) == 0
 
 
-def test_a_conflict_whose_old_link_was_not_removed_yet_still_gives_its_offer(data: CollectedData) -> None:
+def test_a_listing_whose_old_link_was_not_removed_yet_still_gives_its_offer(data: CollectedData) -> None:
     listing = data.add_seen_listing()
-    data.judge(listing, Conflict(IDENTIFIED_SSD, IDENTIFIED_GPU))
+    data.ask_about(listing, *CONFLICT)
 
     assert ids_of(data.offers()) == [id_of(listing)]
     assert data.awaiting_review(SSD, GPU) == 0

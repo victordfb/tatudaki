@@ -34,4 +34,7 @@ def _collected_listing_from(listing: Listing) -> CollectedListing:
         model=listing.identifiers.model,
         mpn=listing.identifiers.mpn,
         product_id=None if listing.product_id is None else ProductId(UUID(listing.product_id)),
+        title=listing.title,
+        url=listing.url,
+        source=listing.source_id.value,
     )

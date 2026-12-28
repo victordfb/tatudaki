@@ -1,5 +1,5 @@
 from cava.core.identification.application.ports.product_repository import ProductRepository
-from cava.core.identification.domain.match_decision import MatchDecision, decide_match
+from cava.core.identification.domain.match_decision import Conflict, Linked, Unmatched, decide_match
 from cava.core.identification.domain.product import ProductId
 from cava.core.identification.domain.product_identifiers import BrandedMpn, Gtin, ProductIdentifiers
 
@@ -8,7 +8,7 @@ class CodesProductMatcher:
     def __init__(self, products: ProductRepository) -> None:
         self._products = products
 
-    def match(self, identifiers: ProductIdentifiers) -> MatchDecision:
+    def match(self, identifiers: ProductIdentifiers) -> Linked | Conflict | Unmatched:
         return decide_match(self._owner_of_gtins(identifiers.gtins), self._owner_of_mpn(identifiers.mpn))
 
     def _owner_of_gtins(self, gtins: frozenset[Gtin]) -> ProductId | None:

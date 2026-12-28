@@ -15,6 +15,9 @@ class CollectedListing:
     model: str | None = None
     mpn: str | None = None
     product_id: ProductId | None = None  # None: not linked
+    title: str = ""
+    url: str = ""
+    source: str = ""  # the source's id
 
 
 class CollectedListings(Protocol):

@@ -12,16 +12,20 @@ from cava.core.identification.application.commands.identify_product import (
     UnknownListings,
 )
 from cava.core.identification.application.handlers.identify_product_handler import IdentifyProductHandler
+from cava.core.identification.application.handlers.listing_judge import ListingJudge
 from cava.core.identification.application.ports.collected_listings import CollectedListing
 from cava.core.identification.application.ports.match_decision_repository import StoredMatchDecision
 from cava.core.identification.domain.match_decision import Conflict, Linked, MatchBasis, MatchDecision, Unmatched
 from cava.core.identification.domain.product import Product, ProductId
 from cava.core.identification.domain.product_identifiers import ProductIdentifiers
+from cava.core.identification.domain.text_match import TextMatchPolicy
+from cava.core.identification.infrastructure.brand_model_text_matcher import BrandModelTextMatcher
 from cava.core.identification.infrastructure.codes_product_matcher import CodesProductMatcher
 from cava.core.identification.infrastructure.in_memory import (
     InMemoryCollectedListings,
     InMemoryMatchDecisionRepository,
     InMemoryProductRepository,
+    InMemoryReviewItemRepository,
 )
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE, FakeClock
 from cava.core.shared_kernel.result import Err, Ok
@@ -67,9 +71,16 @@ class World:
         self.listings = RecordingListings()
         self.decisions = RecordingDecisions()
         self.clock = FakeClock(NOW)
-        self.handler = IdentifyProductHandler(
-            self.listings, CodesProductMatcher(self.products), self.decisions, self.clock
+        judge = ListingJudge(
+            self.listings,
+            self.products,
+            CodesProductMatcher(self.products),
+            BrandModelTextMatcher(self.products, TextMatchPolicy()),
+            self.decisions,
+            InMemoryReviewItemRepository(self.products),
+            self.clock,
         )
+        self.handler = IdentifyProductHandler(self.listings, judge)
 
     def has(self, *products: Product) -> None:
         for product in products:

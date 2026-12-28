@@ -10,9 +10,9 @@ from cava.core.shared_kernel.messaging import Command
 @dataclass(frozen=True, slots=True)
 class ListingIdentification:
     listing_id: UUID
-    outcome: Literal["linked", "unmatched", "conflict"]
+    outcome: Literal["linked", "unmatched", "conflict", "doubtful", "ignored"]
     product_id: UUID | None = None  # this and the basis: only when linked
-    basis: Literal["EAN", "MPN"] | None = None
+    basis: Literal["EAN", "MPN", "TEXT", "ANSWER"] | None = None
     gtin_product_id: UUID | None = None  # this and the next: only when in conflict
     mpn_product_id: UUID | None = None
 
@@ -33,6 +33,6 @@ class UnknownListings:
 
 @dataclass(frozen=True, slots=True)
 class IdentifyProduct(Command[ListingsIdentified, UnknownListings]):
-    """Links listings to the products their codes point to, and unlinks those whose codes no longer do."""
+    """Links listings by code, text or an earlier answer, and opens a review item for each doubtful one."""
 
     listing_ids: tuple[UUID, ...] = ()  # empty: every open listing of every source

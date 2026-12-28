@@ -24,20 +24,34 @@ from cava.core.collection.infrastructure.persistence.sqlite_listing_repository i
 from cava.core.collection.infrastructure.persistence.sqlite_source_health_repository import (
     SqliteSourceHealthRepository,
 )
-from cava.core.identification.domain.match_decision import Linked, MatchBasis
+from cava.core.identification.domain.match_decision import (
+    Conflict,
+    Doubtful,
+    Ignored,
+    Linked,
+    MatchBasis,
+    MatchDecision,
+    Unmatched,
+)
 from cava.core.identification.domain.product import Product, ProductId
 from cava.core.identification.domain.product_identifiers import ProductIdentifiers
+from cava.core.identification.domain.review_item import JudgedCodes, ReviewCandidate, ReviewItem
 from cava.core.identification.infrastructure.persistence.sqlite_match_decision_repository import (
     SqliteMatchDecisionRepository,
 )
 from cava.core.identification.infrastructure.persistence.sqlite_product_repository import SqliteProductRepository
+from cava.core.identification.infrastructure.persistence.sqlite_review_item_repository import (
+    SqliteReviewItemRepository,
+)
 from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId
 from cava.core.planning.domain.values import PlanningMode
 from cava.core.planning.infrastructure.persistence.sqlite_shopping_list_repository import SqliteShoppingListRepository
 from cava.core.shared_kernel.money import Money
 from cava.core.shared_kernel.result import Ok
 
-IDENTIFICATION_TABLES = {"products", "product_gtins", "match_decisions"}
+FIRST_TABLES = {"products", "product_gtins", "match_decisions"}
+REVIEW_TABLES = {"review_items", "review_item_candidates"}
+IDENTIFICATION_TABLES = FIRST_TABLES | REVIEW_TABLES
 NOW = datetime(2026, 12, 27, 11, 0, tzinfo=UTC)
 
 
@@ -65,13 +79,17 @@ def revisions_of(engine: Engine) -> set[str]:
         return set(connection.execute(text("SELECT version_num FROM alembic_version")).scalars())
 
 
-def older_rows_of(engine: Engine) -> dict[str, list[tuple[object, ...]]]:
-    """Everything outside the identification branch."""
+def rows_of(engine: Engine, tables: set[str]) -> dict[str, list[tuple[object, ...]]]:
     with engine.connect() as connection:
         return {
-            table: [tuple(row) for row in connection.execute(text(f"SELECT * FROM {table}"))]
-            for table in sorted(tables_of(engine) - IDENTIFICATION_TABLES - {"alembic_version"})
+            table: [tuple(row) for row in connection.execute(text(f"SELECT * FROM {table} ORDER BY 1"))]
+            for table in sorted(tables)
         }
+
+
+def older_rows_of(engine: Engine) -> dict[str, list[tuple[object, ...]]]:
+    """Everything outside the identification branch."""
+    return rows_of(engine, tables_of(engine) - IDENTIFICATION_TABLES - {"alembic_version"})
 
 
 def store_older_data(engine: Engine) -> Listing:
@@ -115,7 +133,7 @@ def test_the_branch_comes_and_goes_without_touching_older_data(engine: Engine) -
     upgrade_database(engine)
 
     assert tables_of(engine) == tables | IDENTIFICATION_TABLES
-    assert revisions_of(engine) == {"planning_0009", "collection_0002", "identification_0001"}
+    assert revisions_of(engine) == {"planning_0009", "collection_0002", "identification_0002"}
     assert older_rows_of(engine) == before
 
     product = Product(ProductId.new(), "Ryzen", ProductIdentifiers.from_texts(("0730143314442",), "AMD", mpn="100-1"))
@@ -147,3 +165,68 @@ def test_the_collection_branch_can_be_removed_while_decisions_exist(engine: Engi
     stored = SqliteMatchDecisionRepository(engine).get(listing_id)
     assert stored is not None
     assert stored.decision == decision
+
+
+def test_the_review_tables_come_and_go_and_only_unreadable_decisions_are_lost(engine: Engine) -> None:
+    for revision in ("planning_0009", "collection_0002", "identification_0001"):
+        migrate(engine, revision)
+    store_older_data(engine)
+    one, two = (
+        Product(ProductId.new(), "One", ProductIdentifiers.from_texts(("0730143314442",), "AMD", "Ryzen", "100-1")),
+        Product(ProductId.new(), "Two"),
+    )
+    decisions = SqliteMatchDecisionRepository(engine)
+    for product in (one, two):
+        assert SqliteProductRepository(engine).add(product) == Ok(None)
+    readable: tuple[MatchDecision, ...] = (
+        Linked(one.product_id, MatchBasis.EAN),
+        Linked(two.product_id, MatchBasis.MPN),
+        Conflict(one.product_id, two.product_id),
+        Unmatched(),
+    )
+    for decision in readable:
+        decisions.save(uuid.uuid7(), decision, NOW)
+    older_tables = tables_of(engine) - {"alembic_version"}
+    before = rows_of(engine, older_tables)
+    assert (len(before["match_decisions"]), len(before["products"]), len(before["product_gtins"])) == (4, 2, 1)
+
+    upgrade_database(engine)
+
+    assert tables_of(engine) - {"alembic_version"} == older_tables | REVIEW_TABLES
+    assert rows_of(engine, older_tables) == before
+    assert SqliteReviewItemRepository(engine).open_items() == ()
+
+    unreadable: tuple[MatchDecision, ...] = (
+        Doubtful(),
+        Ignored(),
+        Linked(one.product_id, MatchBasis.TEXT),
+        Linked(two.product_id, MatchBasis.ANSWER),
+    )
+    for decision in unreadable:
+        decisions.save(uuid.uuid7(), decision, NOW)
+    candidate = ReviewCandidate(one.product_id, MatchBasis.TEXT, 80)
+    SqliteReviewItemRepository(engine).save(ReviewItem.opened(uuid.uuid7(), JudgedCodes(), (candidate,), NOW))
+
+    migrate(engine, "identification_0001", down=True)
+
+    assert tables_of(engine) - {"alembic_version"} == older_tables
+    assert rows_of(engine, older_tables) == before
+    assert revisions_of(engine) == {"planning_0009", "collection_0002", "identification_0001"}
+
+    upgrade_database(engine)
+    assert SqliteReviewItemRepository(engine).open_items() == ()
+
+
+def test_the_remembered_answer_is_found_through_an_index(engine: Engine) -> None:
+    upgrade_database(engine)
+
+    indexes = {index["name"]: index for index in inspect(engine).get_indexes("review_items")}
+
+    assert indexes.keys() == {"uq_review_items_open_listing", "ix_review_items_listing_id"}
+    assert indexes["ix_review_items_listing_id"]["column_names"] == ["listing_id"]
+    assert not indexes["ix_review_items_listing_id"]["unique"]
+    with engine.connect() as connection:
+        plan = connection.execute(
+            text("EXPLAIN QUERY PLAN SELECT * FROM review_items WHERE listing_id = 'x' AND status = 'answered'")
+        ).all()
+    assert any("ix_review_items_listing_id" in row.detail for row in plan)

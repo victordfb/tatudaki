@@ -101,9 +101,9 @@ A single price off by 10× or more from the last valid one marks only that listi
 
 Generic, no category knowledge:
 1. **Exact codes first:** EAN/GTIN, then brand + manufacturer part number. Codes that point to two different products link nothing and go to review.
-2. **Brand + model text match** when codes are missing.
-3. **AI-assisted match** for what's left (a language model compares the title with the few closest known products). Optional, behind its own interface.
-4. **Review queue:** uncertain matches go to a person once; the answer is remembered.
+2. **Brand + model text match** when the codes match nothing. It links by itself only when the texts are almost equal and every number and variant word (Ti, Super, Pro) agrees. Bundles and kits are ignored, except a kit that exact codes link or a product that is itself one.
+3. **AI-assisted match** for what's left (a language model compares the title with the few closest known products). Optional, behind its own interface; not built.
+4. **Review queue:** uncertain matches (conflicting codes, or a text close to a known product) go to a person once; the answer is remembered until the listing's codes change. A listing that resembles no product is not asked about.
 
 **Alternatives come from the caller, not from Cava.** A shopping list line can say "item A, or B, or C are all acceptable". Cava buys whichever is cheapest overall.
 
@@ -339,7 +339,8 @@ Dependencies point **inward only**. The core (what Cava *is*) knows nothing abou
 |---|---|---|
 | `SourceConnector` (search, read offer, read shipping) | Playwright scrapers per store | Official APIs, affiliate feeds, HTTP scrapers |
 | `CouponProvider` | Scraped promo/aggregator pages, manual entry | Affiliate coupon feeds |
-| `ProductMatcher` | Codes + text rules | AI matcher |
+| `ProductMatcher` | Codes | None planned |
+| `ProductTextMatcher` | Brand, model and title words | AI matcher |
 | `PlanSolver` | HiGHS MILP | Any other solver |
 | `PlanPublisher` (outbound) | Kafka producer via outbox; no-op when Kafka is off | Webhooks, REST |
 | Inbound request adapters (call use cases) | Desktop screen, file import, Kafka consumer | REST API |
@@ -390,7 +391,9 @@ These tables are conceptual. The Alembic migrations in `cava/` are the real sche
 ```
 products         (id, name, brand, model, mpn)
 product_gtins    (gtin, product_id)                               ← a product may have several EANs
-match_decisions  (listing_id, outcome: linked/unmatched/conflict, basis: EAN/MPN, product_id, both products of a conflict, decided_at)
+match_decisions  (listing_id, outcome: linked/unmatched/conflict/doubtful/ignored, basis: EAN/MPN/TEXT/ANSWER, product_id, both products of a conflict, decided_at)
+review_items     (id, listing_id, status: open/answered/withdrawn, opened_at, closed_at, gtin, mpn_key, answer: same/different/new/ignore, answer_product_id)  ← one open per listing
+review_item_candidates (item_id, product_id, position, reason: EAN/MPN/TEXT/ANSWER, similarity)
 sources          (id, name, type, shipping_rule)
 sellers          (id, source_id, external_id)
 listings         (id, source_id, seller_id, product_id, url, condition, max_per_customer)
@@ -487,7 +490,13 @@ class CashbackProvider(Protocol):
     def fetch(self, source_id: str) -> list[CashbackRule]: ...
 
 class ProductMatcher(Protocol):
-    def match(self, identifiers: ProductIdentifiers) -> MatchDecision: ...  # Linked (product + basis), Conflict or Unmatched
+    def match(self, identifiers: ProductIdentifiers) -> Linked | Conflict | Unmatched: ...  # by codes only
+
+class ProductTextMatcher(Protocol):
+    def with_known_products(self) -> ProductTextComparison: ...  # once per run; an AI matcher would sit here
+
+class ProductTextComparison(Protocol):
+    def match(self, listing: CollectedListing, rejected: Set[ProductId] = frozenset()) -> TextMatch: ...  # linked product, if any, and candidates
 
 class PlanSolver(Protocol):
     def solve(self, problem: PlanProblem, time_limit: timedelta) -> Result[PlanSolution, SolverGaveUp]: ...
@@ -512,11 +521,11 @@ Domain objects are plain dataclasses with no imports from adapters. Money is alw
 |---|---|---|
 | `CollectOffers` | sources, product/watchlist | new price snapshots (suspect ones marked), health status |
 | `ListSourcesHealth` | nothing | per source: health, reason, since when, last run and last healthy run, whether its offers are stale |
-| `IdentifyProduct` | listing ids (none: every open listing) | per listing: linked product and basis, unmatched, or conflict with both products (review items come with #22) |
+| `IdentifyProduct` | listing ids (none: every open listing) | per listing: linked product and basis, unmatched, conflict with both products, doubtful, or ignored; review items opened, updated or withdrawn |
 | `CreateBuyPlan` | shopping list (mode, deadline, refs), options | `BuyPlan` (orders, coupons, payment, shipping, cashback, extras, expected arrivals, deadline met, unfulfillable lines, saving, listings awaiting review), from collected offers or the JSON fixture; published if it came from Kafka |
 | `MonitorWatchlists` | schedule tick | collections run, plans refreshed, alerts raised |
 | `RaiseAlert` | alert rule result | alert stored + sent to every enabled channel |
-| `ReviewMatch` | person's yes/no/new | match saved and reused |
+| `ReviewMatch` (`ListReviewItems`, `AnswerReviewItem`) | review item, and the person's same/different/new/ignore | open items with their candidates; answer saved, applied at once and reused until the codes change |
 | `RecordPurchase` | person marks source orders placed | purchase saved, `tatudaki.cava.purchases-recorded` published, plan stops being re-planned |
 
 ### 17.3 Quality targets
