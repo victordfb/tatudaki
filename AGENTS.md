@@ -20,7 +20,7 @@ Product document: [docs/product.md](docs/product.md) (problem, language, archite
 | `contracts/` | Protobuf contracts (`tatudaki.contracts.v1`), Gradle included build | `buf lint`, `buf breaking`, `buf generate`, `./gradlew :contracts:registerSchemas` |
 | `deploy/` | Compose project `tatudaki`, provisioning and release scripts | `deploy/create-databases.ps1`, `deploy/release.ps1` |
 
-The `cava/` commands exist since M1-1, the `store/` commands since M4-2 (run them in `store/`; the Testcontainers tests are skipped without a Docker daemon, and CI sets `REQUIRE_DOCKER=true`) and `./gradlew build` in `contracts/` since M7-1 (`registerSchemas` comes with #69). The others are planned and come with M7-2, M7-5 and ML-3.
+The `cava/` commands exist since M1-1, the `store/` commands since M4-2 (run them in `store/`; the Testcontainers tests are skipped without a Docker daemon, and CI sets `REQUIRE_DOCKER=true`) and `./gradlew build` in `contracts/` since M7-1 (`./gradlew :contracts:registerSchemas` since M7-2). The others are planned and come with M7-5 and ML-3.
 
 ## Rules specific to this project
 

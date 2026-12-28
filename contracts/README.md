@@ -7,7 +7,7 @@ Protobuf contracts of package `tatudaki.contracts.v1`; created in #68 [M7-1]. `c
 - `proto/tatudaki/contracts/v1/`: `envelope.proto`, `product.proto` (`ProductIdentifier`, `Line`), `purchase_request.proto`, `quote_request.proto`, `plan.proto` (types shared by plans and quotes), `buy_plan.proto`, `quote.proto`, `purchases_recorded.proto`, `relay_gateway.proto` (gRPC `RelayGateway`).
 - Every top-level message has `Envelope envelope = 1` (`message_id`, `occurred_at`, `producer`). `message_id` is the consumer's idempotency key: a repeated one has no effect.
 - `buf.yaml` (lint `STANDARD`, breaking `FILE`; the only lint exception is an inline `buf:lint:ignore SERVICE_SUFFIX` in `relay_gateway.proto`, because the service is named `RelayGateway`), `buf.gen.yaml` (Python plugin pinned to `v37.1`, protoc 37.1, the line of Java protobuf 4.37.1; its Python runtime is `protobuf` 7.37.1, so stubs need `protobuf>=7.37.1,<8`), `scripts/generate-python.{sh,ps1}`.
-- A standalone Gradle build (`settings.gradle.kts`, `build.gradle.kts`, `gradle/libs.versions.toml`) that generates Java, gRPC-Java and gRPC-Kotlin classes. The store and the relay use it with `includeBuild("../contracts")`. `registerSchemas` (#69) will live in this build.
+- A standalone Gradle build (`settings.gradle.kts`, `build.gradle.kts`, `gradle/libs.versions.toml`) that generates Java, gRPC-Java and gRPC-Kotlin classes. The store and the relay use it with `includeBuild("../contracts")`. `registerSchemas` (#69) lives in this build (see below); it is not part of `build`.
 
 ## Topics and keys
 
@@ -19,7 +19,7 @@ Protobuf contracts of package `tatudaki.contracts.v1`; created in #68 [M7-1]. `c
 | `tatudaki.cava.quotes` | `Quote` | `quote_request_id` |
 | `tatudaki.cava.purchases-recorded` | `PurchasesRecorded` | `request_id` (batch id) |
 
-Gateway `payload` fields hold plain Protobuf bytes of the topic's message; the relay adds the Confluent framing (#69).
+Gateway `payload` fields hold plain Protobuf bytes of the topic's message; the relay adds the Confluent framing (#72, #73).
 
 ## Money
 
@@ -41,3 +41,19 @@ The Python stubs need the `protobuf` runtime, which is not a dependency of Cava 
 ## Evolution rules
 
 Add fields only; never renumber a field, and never reuse a number or a name: when a field is removed, `reserve` its number and its name. Add enum values at the end, never change a value, and keep `_UNSPECIFIED = 0` (consumers reject it; unknown values from a newer producer are preserved and the consumer decides). Never change a field type. No customer location or personal data (CEP, address, assembly center, name, email, document, ...) may enter any message: a test scans the field names.
+
+## Schema registration (M7-2)
+
+Schemas enter the registry only through `./gradlew :contracts:registerSchemas` (run in `contracts/`) or its wrappers `scripts/register-schemas.ps1` (`-RegistryUrl`, `-DryRun`, `-RequireRegistry`) and `scripts/register-schemas.sh` (env `REGISTRY_URL`, `DRY_RUN`, `REQUIRE_REGISTRY`). It is not a dependency of `build` or `check`, so `./gradlew build` never needs a network or a registry.
+
+- **Registry.** Apicurio Registry 3 through its Confluent-compatible API; the URL is the ccompat root (LocalPlatform: `https://<host>/apis/ccompat/v7`). Set it with `-PregistryUrl=...` or the env `TATUDAKI_SCHEMA_REGISTRY_URL` (the property wins). An optional bearer token comes only from the env `TATUDAKI_SCHEMA_REGISTRY_TOKEN` (never a Gradle property, never printed). Plain `http` is accepted only for `localhost` and `127.0.0.1`.
+- **Dry run.** Without a URL (or with `-PdryRun=true`) the task validates the local protos, prints the 5 subjects it would register with the SHA-256 of each schema text, makes no network call and exits 0. `-PrequireRegistry=true` (CI) turns the missing URL into a failure.
+- **Subjects.** `<topic>-value` for the 5 topics (the table is `Topics.kt`), each with `BACKWARD_TRANSITIVE` set by the step. The schema sent is the `.proto` source of the message's file from `proto/` (type `PROTOBUF`). Imported files are registered first as reference subjects (each also with `BACKWARD_TRANSITIVE`) named by import path (`tatudaki/contracts/v1/envelope.proto`, `product.proto`, `plan.proto`, `google/protobuf/timestamp.proto`) and passed as `references`.
+- **Order.** Read and validate the local protos, set the compatibility level, check every subject and reference against the registry, and register only if all checks passed, so a refused change leaves nothing registered. Registration is idempotent. A reference subject is checked like any other: identical text is idempotent, changed text gets the same `BACKWARD_TRANSITIVE` check and a new version only if compatible; an incompatible change to a shared file is refused naming the subject and the reason, and nothing is registered. Topic subjects reference the latest version of each reference. Known limit: a topic subject is checked against the references' existing versions, while registration uses the new reference versions, so a refusal in the last phase can leave a partial registration; the message names what was registered and running the step again is safe.
+- **Clients.** Producers and consumers never auto-register: Python `ProtobufSerializer` with `auto.register.schemas=False` and `use.latest.version=True`; the Apicurio serde with `apicurio.registry.auto-register=false` and `apicurio.registry.find-latest=true`, content ids, the 4-byte id handler, message indexes on and type ref off (Confluent framing).
+
+## Cross-language round trip
+
+- **Goldens (hermetic).** `src/test/resources/roundtrip/jvm/<file>.bin` (written by the JVM) and `python/<file>.bin` (written by Python) hold plain Protobuf payloads (no Confluent header) of the 5 messages, named after the proto file (`purchase_request`, `quote_request`, `buy_plan`, `quote`, `purchases_recorded`). `./gradlew build` parses the Python files and compares the JVM ones byte for byte; the `python-stubs` CI job runs `scripts/roundtrip/check_goldens.py` in an isolated virtual environment (`TATUDAKI_STUBS_DIR` points at the generated stubs, default `cava/build/generated`; locally the Gradle build also writes Python stubs to `build/generated/sources/proto/main/python`).
+- **Regeneration is explicit.** Python: `python -I scripts/roundtrip/regenerate_goldens.py`; JVM: `./gradlew test -PregenerateGoldens=true`. Review the diff; CI never regenerates.
+- **Live (CI job `registry`).** `scripts/roundtrip/run-live.sh` against an Apicurio service container: register, register again, check that an incompatible copy of the protos is refused and the registry is unchanged, JVM writes `PurchaseRequest` and Python reads it, Python writes `BuyPlan` and the JVM reads it, unregistered schemas are refused and unknown schema ids are rejected on both clients. Locally: `TATUDAKI_SCHEMA_REGISTRY_URL=... PYTHON=<venv>/bin/python sh scripts/roundtrip/run-live.sh` (`./gradlew registryRoundTrip` is skipped without the URL, and fails with `REQUIRE_REGISTRY=true`).

@@ -1,0 +1,612 @@
+package br.com.tatudaki.contracts.registry
+
+import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
+import java.io.ByteArrayOutputStream
+import java.io.PrintStream
+import java.nio.file.Files
+import java.nio.file.Path
+import java.security.MessageDigest
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Test
+
+class RegistrarTest {
+    private val closeables = mutableListOf<AutoCloseable>()
+    private val protoDir: Path = Path.of("proto").toAbsolutePath()
+
+    private val topicSubjects = listOf(
+        "tatudaki.purchase-requests-value",
+        "tatudaki.quote-requests-value",
+        "tatudaki.cava.buy-plans-value",
+        "tatudaki.cava.quotes-value",
+        "tatudaki.cava.purchases-recorded-value",
+    )
+    private val v1 = "tatudaki/contracts/v1"
+    private val referenceSubjects = listOf(
+        "google/protobuf/timestamp.proto",
+        "$v1/envelope.proto",
+        "$v1/product.proto",
+        "$v1/plan.proto",
+    )
+
+    private class Result(val code: Int, val out: String, val err: String)
+
+    @AfterEach
+    fun cleanUp() = closeables.forEach { it.close() }
+
+    private fun fake(
+        requiredToken: String? = null,
+        incompatibility: (String, String) -> String? = { _, _ -> null },
+        incompatibleAs409: Boolean = false,
+        configRefused: (String) -> Boolean = { false },
+        failRegisterOf: (String) -> Boolean = { false },
+        alwaysStatus: Int? = null,
+    ): FakeRegistry {
+        val registry = FakeRegistry(
+            requiredToken, incompatibility, incompatibleAs409, configRefused, failRegisterOf, alwaysStatus,
+        )
+        closeables += registry
+        return registry
+    }
+
+    private fun run(
+        args: List<String>,
+        env: Map<String, String> = emptyMap(),
+        factory: (String, String?) -> RegistryClient = ::HttpRegistryClient,
+    ): Result {
+        val out = ByteArrayOutputStream()
+        val err = ByteArrayOutputStream()
+        val code = Main.run(args, env, PrintStream(out, true, "UTF-8"), PrintStream(err, true, "UTF-8"), factory)
+        return Result(code, out.toString("UTF-8"), err.toString("UTF-8"))
+    }
+
+    private fun register(
+        registry: FakeRegistry,
+        dir: Path = protoDir,
+        env: Map<String, String> = emptyMap(),
+    ): Result = run(listOf("--proto-dir=$dir", "--registry-url=${registry.baseUrl}"), env)
+
+    private fun sha256(text: String): String =
+        MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+    private fun protoCopy(edit: (Path) -> Unit): Path {
+        val dir = Files.createTempDirectory("tatudaki-proto")
+        Files.walk(protoDir).use { stream ->
+            stream.forEach {
+                val target = dir.resolve(protoDir.relativize(it).toString())
+                if (Files.isDirectory(it)) Files.createDirectories(target) else Files.copy(it, target)
+            }
+        }
+        edit(dir)
+        return dir
+    }
+
+    private fun Path.rewrite(file: String, change: (String) -> String) {
+        val path = resolve("$v1/$file")
+        Files.writeString(path, change(Files.readString(path)))
+    }
+
+    @Test
+    fun `AC1_1 fresh registry gets exactly the 5 subjects plus the reference subjects at version 1`() {
+        val registry = fake()
+        val result = register(registry)
+        result.code shouldBe 0
+        registry.subjects shouldContainExactlyInAnyOrder topicSubjects + referenceSubjects
+        topicSubjects.forEach { registry.versionsOf(it).map { v -> v.version } shouldContainExactly listOf(1) }
+        result.out shouldContain "tatudaki.cava.buy-plans-value"
+    }
+
+    @Test
+    fun `AC1_2 running again changes nothing`() {
+        val registry = fake()
+        register(registry).code shouldBe 0
+        val before = registry.snapshot()
+        val idsBefore = registry.subjects.associateWith { registry.latestOf(it)!!.id }
+        val second = register(registry)
+        second.code shouldBe 0
+        registry.snapshot() shouldBe before
+        registry.subjects.associateWith { registry.latestOf(it)!!.id } shouldBe idsBefore
+        before.values.toSet() shouldBe setOf(1)
+        second.out shouldContain "tatudaki.cava.buy-plans-value id=${idsBefore.getValue("tatudaki.cava.buy-plans-value")} version=1"
+    }
+
+    @Test
+    fun `AC1_4 the schema sent is the proto source of the message file with type PROTOBUF`() {
+        val registry = fake()
+        register(registry).code shouldBe 0
+        Topics.all.forEach {
+            val stored = registry.latestOf(it.subject)!!
+            stored.schemaType shouldBe "PROTOBUF"
+            stored.schema shouldBe Files.readString(protoDir.resolve(it.protoFile))
+        }
+        registry.latestOf("$v1/envelope.proto")!!.schema shouldBe Files.readString(protoDir.resolve("$v1/envelope.proto"))
+        registry.latestOf("google/protobuf/timestamp.proto")!!.schema shouldContain "message Timestamp"
+    }
+
+    @Test
+    fun `AC2_1 BACKWARD_TRANSITIVE is set on each of the 5 subjects and on the references`() {
+        val registry = fake()
+        register(registry).code shouldBe 0
+        (topicSubjects + referenceSubjects).forEach { registry.configs[it] shouldBe "BACKWARD_TRANSITIVE" }
+    }
+
+    @Test
+    fun `AC3_1 reference subjects are registered before every file that imports them`() {
+        val registry = fake()
+        register(registry).code shouldBe 0
+        val order = registry.registrationOrder
+        order.toSet().size shouldBe order.size
+        order.first() shouldBe "google/protobuf/timestamp.proto"
+        fun before(a: String, b: String) = (order.indexOf(a) in 0 until order.indexOf(b)) shouldBe true
+        before("google/protobuf/timestamp.proto", "$v1/envelope.proto")
+        before("$v1/product.proto", "$v1/plan.proto")
+        before("$v1/envelope.proto", "tatudaki.purchase-requests-value")
+        before("$v1/product.proto", "tatudaki.purchase-requests-value")
+        before("$v1/product.proto", "tatudaki.quote-requests-value")
+        before("$v1/plan.proto", "tatudaki.cava.buy-plans-value")
+        before("$v1/plan.proto", "tatudaki.cava.quotes-value")
+        before("google/protobuf/timestamp.proto", "tatudaki.cava.purchases-recorded-value")
+        order.take(3).toSet().all { it in referenceSubjects } shouldBe true
+    }
+
+    @Test
+    fun `AC3_1 topic subjects pass their imports as references named by import path with the registered version`() {
+        val registry = fake()
+        register(registry).code shouldBe 0
+        val buyPlan = registry.latestOf("tatudaki.cava.buy-plans-value")!!
+        buyPlan.references.map { it.name } shouldContainExactlyInAnyOrder
+            listOf("google/protobuf/timestamp.proto", "$v1/envelope.proto", "$v1/plan.proto")
+        buyPlan.references.forEach {
+            it.subject shouldBe it.name
+            it.version shouldBe registry.latestOf(it.name)!!.version
+        }
+        registry.latestOf("google/protobuf/timestamp.proto")!!.references.shouldBeEmpty()
+        registry.latestOf("$v1/plan.proto")!!.references.map { it.name } shouldContainExactly listOf("$v1/product.proto")
+    }
+
+    @Test
+    fun `AC2_3 a refused change names subject and reason, exits non-zero and registers nothing`() {
+        val registry = fake(incompatibility = { subject, schema ->
+            if (subject == "tatudaki.cava.buy-plans-value" && !schema.contains("string pay_now = 9;")) {
+                "field pay_now (9) was removed"
+            } else {
+                null
+            }
+        })
+        register(registry).code shouldBe 0
+        val before = registry.snapshot()
+        val broken = protoCopy { it.rewrite("buy_plan.proto") { text -> text.replace("string pay_now = 9;", "") } }
+        val result = register(registry, broken)
+        result.code shouldNotBe 0
+        result.err shouldContain "tatudaki.cava.buy-plans-value"
+        result.err shouldContain "field pay_now (9) was removed"
+        registry.snapshot() shouldBe before
+    }
+
+    @Test
+    fun `AC2_2 a refusal on one subject stops compatible changes to other subjects from registering`() {
+        val registry = fake(incompatibility = { subject, schema ->
+            if (subject == "tatudaki.cava.buy-plans-value" && !schema.contains("string pay_now = 9;")) "removed" else null
+        })
+        register(registry).code shouldBe 0
+        val before = registry.snapshot()
+        val dir = protoCopy {
+            it.rewrite("buy_plan.proto") { text -> text.replace("string pay_now = 9;", "") }
+            it.rewrite("envelope.proto") { text -> text + "\n// harmless trailing comment\n" }
+        }
+        register(registry, dir).code shouldBe 1
+        registry.snapshot() shouldBe before
+        registry.versionsOf("$v1/envelope.proto").size shouldBe 1
+    }
+
+    @Test
+    fun `AC2_2 a subject unknown to the registry counts as compatible when the others are checked`() {
+        val registry = fake()
+        register(registry).code shouldBe 0
+        registry.requests.filter { it.method == "POST" && it.path.contains("/compatibility/") }.size shouldBe 0
+        register(registry).code shouldBe 0
+        val checks = registry.requests.filter { it.method == "POST" && it.path.contains("/compatibility/") }
+        checks.size shouldBe 5
+        checks.forEach { it.path shouldContain "versions/latest" }
+    }
+
+    @Test
+    fun `AC2_2 checks happen before any registration`() {
+        val registry = fake()
+        register(registry).code shouldBe 0
+        register(registry).code shouldBe 0
+        val log = registry.requests
+        val secondRunStart = log.withIndex().filter { it.value.method == "PUT" }.map { it.index }.drop(9).first()
+        val second = log.drop(secondRunStart)
+        val firstCheck = second.indexOfFirst { it.path.contains("/compatibility/") }
+        val firstRegister = second.indexOfFirst { it.method == "POST" && it.path.endsWith("/versions") }
+        val lastCheck = second.indexOfLast { it.path.contains("/compatibility/") }
+        (firstCheck >= 0 && firstRegister >= 0) shouldBe true
+        (lastCheck < firstRegister) shouldBe true
+    }
+
+    @Test
+    fun `AC3_2 a changed compatible reference gets version 2 and the topics reference it`() {
+        val registry = fake()
+        register(registry).code shouldBe 0
+        val dir = protoCopy { it.rewrite("envelope.proto") { text -> text + "\n// compatible change\n" } }
+        val result = register(registry, dir)
+        result.code shouldBe 0
+        registry.versionsOf("$v1/envelope.proto").map { it.version } shouldContainExactly listOf(1, 2)
+        registry.latestOf("$v1/envelope.proto")!!.schema shouldContain "compatible change"
+        listOf("tatudaki.purchase-requests-value", "tatudaki.quote-requests-value", "tatudaki.cava.buy-plans-value")
+            .forEach { subject ->
+                val ref = registry.latestOf(subject)!!.references.single { it.name == "$v1/envelope.proto" }
+                (subject to ref.version) shouldBe (subject to 2)
+            }
+        registry.versionsOf("$v1/product.proto").size shouldBe 1
+        registry.versionsOf("google/protobuf/timestamp.proto").size shouldBe 1
+    }
+
+    @Test
+    fun `AC3_2 a changed incompatible reference is refused naming the subject and reason, nothing registered`() {
+        val registry = fake(incompatibility = { subject, schema ->
+            if (subject == "$v1/product.proto" && schema.contains("INCOMPATIBLE")) "product field removed" else null
+        })
+        register(registry).code shouldBe 0
+        val before = registry.snapshot()
+        val dir = protoCopy { it.rewrite("product.proto") { text -> text + "\n// INCOMPATIBLE\n" } }
+        val result = register(registry, dir)
+        result.code shouldBe 1
+        result.err shouldContain "$v1/product.proto"
+        result.err shouldContain "product field removed"
+        result.err shouldContain "nothing was registered"
+        registry.snapshot() shouldBe before
+    }
+
+    @Test
+    fun `AC3_2 an identical reference creates no new version`() {
+        val registry = fake()
+        register(registry).code shouldBe 0
+        register(registry).code shouldBe 0
+        referenceSubjects.forEach { registry.versionsOf(it).size shouldBe 1 }
+        topicSubjects.forEach { registry.versionsOf(it).size shouldBe 1 }
+    }
+
+    @Test
+    fun `a topic subject whose imported file is not registered fails naming the reference`() {
+        val registry = fake()
+        register(registry).code shouldBe 0
+        registry.dropSubject("$v1/plan.proto")
+        val result = register(registry)
+        result.code shouldBe 1
+        result.err shouldContain "references not registered"
+        result.err shouldContain "$v1/plan.proto"
+    }
+
+    @Test
+    fun `a config refused before first registration is deferred and set after registering`() {
+        val registry = fake(configRefused = { it.endsWith(".proto") })
+        val result = register(registry)
+        result.code shouldBe 0
+        referenceSubjects.forEach { registry.configs[it] shouldBe "BACKWARD_TRANSITIVE" }
+        topicSubjects.forEach { registry.configs[it] shouldBe "BACKWARD_TRANSITIVE" }
+        referenceSubjects.forEach { subject ->
+            val log = registry.requests
+            val firstPost = log.indexOfFirst { it.method == "POST" && it.path.contains(encode(subject)) }
+            val lastPut = log.indexOfLast { it.method == "PUT" && it.path.contains(encode(subject)) }
+            (firstPost >= 0 && lastPut > firstPost) shouldBe true
+        }
+    }
+
+    @Test
+    fun `when every config is refused before registration all are set afterwards`() {
+        val registry = fake(configRefused = { true })
+        register(registry).code shouldBe 0
+        (topicSubjects + referenceSubjects).forEach { registry.configs[it] shouldBe "BACKWARD_TRANSITIVE" }
+        register(registry).code shouldBe 0
+        registry.snapshot().values.toSet() shouldBe setOf(1)
+    }
+
+    @Test
+    fun `AC4_1 the URL property wins over the environment variable`() {
+        val chosen = fake()
+        val ignored = fake()
+        val env = mapOf("TATUDAKI_SCHEMA_REGISTRY_URL" to ignored.baseUrl)
+        val result = run(listOf("--proto-dir=$protoDir", "--registry-url=${chosen.baseUrl}"), env)
+        result.code shouldBe 0
+        chosen.subjects.size shouldBe 9
+        ignored.requests.shouldBeEmpty()
+    }
+
+    @Test
+    fun `AC4_1 the environment variable is used when no property is given`() {
+        val registry = fake()
+        val result = run(listOf("--proto-dir=$protoDir"), mapOf("TATUDAKI_SCHEMA_REGISTRY_URL" to registry.baseUrl))
+        result.code shouldBe 0
+        registry.subjects.size shouldBe 9
+    }
+
+    @Test
+    fun `AC4_1 the bearer token comes from the environment, is sent, and is never printed`() {
+        val token = "tok-ABC-123-secret"
+        val registry = fake(requiredToken = token)
+        val result = register(registry, env = mapOf("TATUDAKI_SCHEMA_REGISTRY_TOKEN" to token))
+        result.code shouldBe 0
+        registry.requests.forEach { it.authorization shouldBe "Bearer $token" }
+        result.out shouldNotContain token
+        result.err shouldNotContain token
+    }
+
+    @Test
+    fun `no token means no Authorization header`() {
+        val registry = fake()
+        register(registry).code shouldBe 0
+        registry.requests.forEach { it.authorization shouldBe null }
+    }
+
+    @Test
+    fun `AC4_1 a 500 never leaks the token`() {
+        val token = "tok-LEAK-CHECK-999"
+        val registry = fake(alwaysStatus = 500)
+        val result = register(registry, env = mapOf("TATUDAKI_SCHEMA_REGISTRY_TOKEN" to token))
+        result.code shouldBe 1
+        result.err shouldContain "HTTP 500"
+        result.err shouldNotContain token
+        result.out shouldNotContain token
+        result.err shouldNotContain "Bearer"
+    }
+
+    @Test
+    fun `a 401 reports rejected credentials without echoing the token`() {
+        val token = "tok-WRONG-401"
+        val registry = fake(requiredToken = "another-token")
+        val result = register(registry, env = mapOf("TATUDAKI_SCHEMA_REGISTRY_TOKEN" to token))
+        result.code shouldBe 1
+        result.err shouldContain "registry rejected the credentials"
+        result.err shouldNotContain token
+        result.err shouldNotContain "Bearer"
+        registry.subjects.shouldBeEmpty()
+    }
+
+    @Test
+    fun `a 403 is also reported as rejected credentials`() {
+        val registry = fake(alwaysStatus = 403)
+        val result = register(registry, env = mapOf("TATUDAKI_SCHEMA_REGISTRY_TOKEN" to "t0k"))
+        result.code shouldBe 1
+        result.err shouldContain "registry rejected the credentials"
+    }
+
+    @Test
+    fun `an unreachable registry fails naming the host only, nothing registered`() {
+        val registry = fake()
+        val url = registry.baseUrl
+        registry.close()
+        val result = run(
+            listOf("--proto-dir=$protoDir", "--registry-url=$url"),
+            mapOf("TATUDAKI_SCHEMA_REGISTRY_TOKEN" to "tok-unreach"),
+        )
+        result.code shouldBe 1
+        result.err shouldContain "127.0.0.1"
+        result.err shouldContain "unreachable"
+        result.err shouldNotContain "tok-unreach"
+        result.err shouldNotContain "/apis/ccompat"
+    }
+
+    @Test
+    fun `a 404 on the base path points at the Confluent-compatible root`() {
+        val registry = fake()
+        val result = run(listOf("--proto-dir=$protoDir", "--registry-url=${registry.rawUrl}/wrong"))
+        result.code shouldBe 1
+        result.err shouldContain "/apis/ccompat/v7"
+        registry.subjects.shouldBeEmpty()
+    }
+
+    @Test
+    fun `a 409 from the compatibility check reports the registry message per subject`() {
+        val registry = fake(
+            incompatibility = { subject, schema ->
+                if (subject == "tatudaki.cava.quotes-value" && schema.contains("MARK")) "409 says no" else null
+            },
+            incompatibleAs409 = true,
+        )
+        register(registry).code shouldBe 0
+        val before = registry.snapshot()
+        val dir = protoCopy { it.rewrite("quote.proto") { text -> text + "\n// MARK\n" } }
+        val result = register(registry, dir)
+        result.code shouldBe 1
+        result.err shouldContain "tatudaki.cava.quotes-value"
+        result.err shouldContain "409 says no"
+        registry.snapshot() shouldBe before
+    }
+
+    @Test
+    fun `a failure while registering reports what was registered and a re-run completes it`() {
+        var broken = true
+        val registry = fake(failRegisterOf = { broken && it == "tatudaki.cava.quotes-value" })
+        val first = register(registry)
+        first.code shouldBe 1
+        first.err shouldContain "registered before the failure"
+        first.err shouldContain "re-run is idempotent"
+        first.err shouldContain "google/protobuf/timestamp.proto v1"
+        broken = false
+        val second = register(registry)
+        second.code shouldBe 0
+        registry.snapshot().values.toSet() shouldBe setOf(1)
+        registry.subjects.size shouldBe 9
+    }
+
+    @Test
+    fun `AC4_2 without a URL it prints a dry run with the 5 subjects and SHA-256 and makes no call`() {
+        val result = run(listOf("--proto-dir=$protoDir"), factory = { _, _ -> error("must not be called") })
+        result.code shouldBe 0
+        result.out shouldContain "no registry configured: dry run"
+        Topics.all.forEach {
+            val hash = sha256(Files.readString(protoDir.resolve(it.protoFile)))
+            result.out shouldContain "${it.subject}  sha256:$hash"
+        }
+        result.out.lines().count { it.contains("sha256:") } shouldBe 5
+    }
+
+    @Test
+    fun `AC4_2 dryRun forces a dry run even with a URL and sends nothing`() {
+        val registry = fake()
+        val result = run(listOf("--proto-dir=$protoDir", "--registry-url=${registry.baseUrl}", "--dry-run"))
+        result.code shouldBe 0
+        result.out shouldContain "sha256:"
+        registry.requests.shouldBeEmpty()
+    }
+
+    @Test
+    fun `AC4_2 the dry run still validates the local protos`() {
+        val dir = protoCopy { it.rewrite("buy_plan.proto") { text -> text.replace("import \"tatudaki/contracts/v1/plan.proto\";", "import \"tatudaki/contracts/v1/nope.proto\";") } }
+        val result = run(listOf("--proto-dir=$dir"))
+        result.code shouldBe 1
+        result.err shouldContain "tatudaki/contracts/v1/nope.proto"
+        result.out shouldNotContain "sha256"
+    }
+
+    @Test
+    fun `AC4_3 requireRegistry without a URL fails and does not print a dry run`() {
+        val result = run(listOf("--proto-dir=$protoDir", "--require-registry"))
+        result.code shouldBe 1
+        result.err shouldContain "requireRegistry"
+        result.out shouldNotContain "dry run"
+    }
+
+    @Test
+    fun `AC4_3 requireRegistry with a URL registers normally`() {
+        val registry = fake()
+        val result = run(listOf("--proto-dir=$protoDir", "--registry-url=${registry.baseUrl}", "--require-registry"))
+        result.code shouldBe 0
+        registry.subjects.size shouldBe 9
+    }
+
+    @Test
+    fun `AC4_4 plain http to a remote host is rejected before a client or token exists`() {
+        var created = false
+        val result = run(
+            listOf("--proto-dir=$protoDir", "--registry-url=http://example.com/apis/ccompat/v7"),
+            mapOf("TATUDAKI_SCHEMA_REGISTRY_TOKEN" to "tok-http"),
+            factory = { _, _ ->
+                created = true
+                error("must not be called")
+            },
+        )
+        result.code shouldBe 1
+        result.err shouldContain "https"
+        result.err shouldNotContain "tok-http"
+        created shouldBe false
+    }
+
+    @Test
+    fun `AC4_4 https is accepted and reaches the client factory`() {
+        var seen: Pair<String, String?>? = null
+        val result = run(
+            listOf("--proto-dir=$protoDir", "--registry-url=https://registry.example.com/apis/ccompat/v7"),
+            mapOf("TATUDAKI_SCHEMA_REGISTRY_TOKEN" to "tok-https"),
+            factory = { url, token ->
+                seen = url to token
+                throw RegistryException("stop here")
+            },
+        )
+        result.code shouldBe 1
+        seen shouldBe ("https://registry.example.com/apis/ccompat/v7" to "tok-https")
+    }
+
+    @Test
+    fun `AC4_4 http is accepted for localhost and loopback only`() {
+        listOf("http://localhost:8080/x", "http://127.0.0.1:8080/x", "https://example.com")
+            .forEach { Main.checkUrl(it) }
+        listOf(
+            "http://example.com",
+            "http://localhost.evil.com/",
+            "http://127.0.0.1.evil.com/",
+            "http://localhost@evil.com/",
+            "http://evil.com/localhost",
+            "ftp://localhost/",
+            "localhost:8080",
+            "not a url",
+            "",
+        ).forEach { url ->
+            val failure = shouldThrow<ConfigException> { Main.checkUrl(url) }
+            (url to failure.message!!.contains("https")) shouldBe (url to true)
+        }
+    }
+
+    @Test
+    fun `a missing proto dir argument is a configuration error`() {
+        val result = run(emptyList())
+        result.code shouldBe 1
+        result.err shouldContain "--proto-dir"
+    }
+
+    @Test
+    fun `Registrar register returns the registered subjects with ids and versions`() {
+        val registry = fake()
+        val registrar = Registrar(HttpRegistryClient(registry.baseUrl, null), ProtoSources(protoDir))
+        val done = registrar.register()
+        done.map { it.subject } shouldContainExactlyInAnyOrder topicSubjects + referenceSubjects
+        done.forEach {
+            it.version shouldBe 1
+            it.id shouldBe registry.latestOf(it.subject)!!.id
+        }
+    }
+
+    @Test
+    fun `Registrar throws RegistrarException on a refusal`() {
+        val registry = fake(incompatibility = { subject, schema ->
+            if (subject == "tatudaki.cava.quotes-value" && schema.contains("MARK")) "no way" else null
+        })
+        val registrar = Registrar(HttpRegistryClient(registry.baseUrl, null), ProtoSources(protoDir))
+        registrar.register()
+        val dir = protoCopy { it.rewrite("quote.proto") { text -> text + "\n// MARK\n" } }
+        val failure = shouldThrow<RegistrarException> {
+            Registrar(HttpRegistryClient(registry.baseUrl, null), ProtoSources(dir)).register()
+        }
+        failure.message!! shouldContain "tatudaki.cava.quotes-value"
+        failure.message!! shouldContain "no way"
+    }
+
+    @Test
+    fun `Registrar dryRunListing needs no registry and hashes the schema text`() {
+        val listing = Registrar(NoCalls, ProtoSources(protoDir)).dryRunListing()
+        listing.size shouldBe 5
+        listing.map { it.substringBefore(' ') } shouldContainExactly topicSubjects
+    }
+
+    @Test
+    fun `non-ASCII schema text is hashed from its UTF-8 bytes`() {
+        val dir = protoCopy { it.rewrite("quote.proto") { text -> text + "\n// ação – 日本\n" } }
+        val text = Files.readString(dir.resolve("$v1/quote.proto"), Charsets.UTF_8)
+        val listing = Registrar(NoCalls, ProtoSources(dir)).dryRunListing()
+        listing.single { it.startsWith("tatudaki.cava.quotes-value") } shouldContain sha256(text)
+        Registrar.sha256("ação") shouldBe sha256("ação")
+        Registrar.sha256("ação") shouldNotBe Registrar.sha256("acao")
+    }
+
+    @Test
+    fun `non-ASCII schema text is sent to the registry as UTF-8`() {
+        val registry = fake()
+        val dir = protoCopy { it.rewrite("quote.proto") { text -> text + "\n// ação – 日本\n" } }
+        register(registry, dir).code shouldBe 0
+        registry.latestOf("tatudaki.cava.quotes-value")!!.schema shouldContain "ação – 日本"
+    }
+
+    private fun encode(subject: String) = java.net.URLEncoder.encode(subject, Charsets.UTF_8).replace("+", "%20")
+
+    private object NoCalls : RegistryClient {
+        override fun subjects(): List<String> = error("no call expected")
+
+        override fun latest(subject: String): RegisteredSchema? = error("no call expected")
+
+        override fun setCompatibility(subject: String, level: String): Boolean = error("no call expected")
+
+        override fun checkCompatibility(subject: String, payload: SchemaPayload): Compatibility =
+            error("no call expected")
+
+        override fun register(subject: String, payload: SchemaPayload): RegisteredSchema = error("no call expected")
+    }
+}
