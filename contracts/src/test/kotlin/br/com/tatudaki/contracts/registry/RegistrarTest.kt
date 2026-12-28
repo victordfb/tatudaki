@@ -3,6 +3,7 @@ package br.com.tatudaki.contracts.registry
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
@@ -46,9 +47,11 @@ class RegistrarTest {
         configRefused: (String) -> Boolean = { false },
         failRegisterOf: (String) -> Boolean = { false },
         alwaysStatus: Int? = null,
+        refuseRegisterOf: (String, String) -> String? = { _, _ -> null },
     ): FakeRegistry {
         val registry = FakeRegistry(
             requiredToken, incompatibility, incompatibleAs409, configRefused, failRegisterOf, alwaysStatus,
+            refuseRegisterOf = refuseRegisterOf,
         )
         closeables += registry
         return registry
@@ -169,9 +172,17 @@ class RegistrarTest {
         registry.latestOf("$v1/plan.proto")!!.references.map { it.name } shouldContainExactly listOf("$v1/product.proto")
     }
 
+    private fun refuseWhen(subject: String, marker: String, reason: String): (String, String) -> String? =
+        { s, schema -> if (s == subject && schema.contains(marker)) reason else null }
+
+    private fun compatChecks(registry: FakeRegistry) = registry.requests.filter { it.path.contains("/compatibility/") }
+
+    private fun posts(registry: FakeRegistry) =
+        registry.requests.filter { it.method == "POST" && it.path.endsWith("/versions") }
+
     @Test
     fun `AC2_3 a refused change names subject and reason, exits non-zero and registers nothing`() {
-        val registry = fake(incompatibility = { subject, schema ->
+        val registry = fake(refuseRegisterOf = { subject, schema ->
             if (subject == "tatudaki.cava.buy-plans-value" && !schema.contains("string pay_now = 9;")) {
                 "field pay_now (9) was removed"
             } else {
@@ -183,51 +194,183 @@ class RegistrarTest {
         val broken = protoCopy { it.rewrite("buy_plan.proto") { text -> text.replace("string pay_now = 9;", "") } }
         val result = register(registry, broken)
         result.code shouldNotBe 0
-        result.err shouldContain "tatudaki.cava.buy-plans-value"
+        result.err shouldContain "registry refused tatudaki.cava.buy-plans-value"
+        result.err shouldContain "error_code 40901"
         result.err shouldContain "field pay_now (9) was removed"
+        result.err shouldContain "registered before the failure: none; re-run is idempotent"
         registry.snapshot() shouldBe before
     }
 
     @Test
-    fun `AC2_2 a refusal on one subject stops compatible changes to other subjects from registering`() {
-        val registry = fake(incompatibility = { subject, schema ->
-            if (subject == "tatudaki.cava.buy-plans-value" && !schema.contains("string pay_now = 9;")) "removed" else null
-        })
+    fun `AC2_2 a refusal on one subject stops the run, earlier changes stay registered and are listed`() {
+        val registry = fake(refuseRegisterOf = refuseWhen("tatudaki.cava.buy-plans-value", "MARK", "removed"))
+        register(registry).code shouldBe 0
+        val dir = protoCopy {
+            it.rewrite("buy_plan.proto") { text -> text + "\n// MARK\n" }
+            it.rewrite("envelope.proto") { text -> text + "\n// harmless trailing comment\n" }
+            it.rewrite("quote.proto") { text -> text + "\n// harmless quote comment\n" }
+        }
+        val result = register(registry, dir)
+        result.code shouldBe 1
+        result.err shouldContain "$v1/envelope.proto v2"
+        registry.versionsOf("$v1/envelope.proto").size shouldBe 2
+        registry.versionsOf("tatudaki.cava.buy-plans-value").size shouldBe 1
+        registry.versionsOf("tatudaki.cava.quotes-value").size shouldBe 1
+        registry.versionsOf("tatudaki.cava.purchases-recorded-value").size shouldBe 1
+    }
+
+    @Test
+    fun `AC2_2 no remote compatibility check is made on the first or the second run`() {
+        val registry = fake()
+        register(registry).code shouldBe 0
+        compatChecks(registry).size shouldBe 0
+        register(registry).code shouldBe 0
+        compatChecks(registry).size shouldBe 0
+    }
+
+    @Test
+    fun `AC2_2 the second run makes no POST calls and creates no new versions`() {
+        val registry = fake()
         register(registry).code shouldBe 0
         val before = registry.snapshot()
-        val dir = protoCopy {
-            it.rewrite("buy_plan.proto") { text -> text.replace("string pay_now = 9;", "") }
-            it.rewrite("envelope.proto") { text -> text + "\n// harmless trailing comment\n" }
-        }
-        register(registry, dir).code shouldBe 1
+        val ids = registry.subjects.associateWith { registry.latestOf(it)!!.id }
+        val mark = registry.requests.size
+        register(registry).code shouldBe 0
+        registry.requests.drop(mark).filter { it.method == "POST" }.shouldBeEmpty()
         registry.snapshot() shouldBe before
-        registry.versionsOf("$v1/envelope.proto").size shouldBe 1
+        registry.subjects.associateWith { registry.latestOf(it)!!.id } shouldBe ids
+        registry.registrationOrder.size shouldBe 8
     }
 
     @Test
-    fun `AC2_2 a subject unknown to the registry counts as compatible when the others are checked`() {
-        val registry = fake()
+    fun `AC2_2 registration is leaf-first and stops at the refused subject`() {
+        val registry = fake(refuseRegisterOf = refuseWhen("tatudaki.cava.quotes-value", "MARK", "no way"))
         register(registry).code shouldBe 0
-        registry.requests.filter { it.method == "POST" && it.path.contains("/compatibility/") }.size shouldBe 0
-        register(registry).code shouldBe 0
-        val checks = registry.requests.filter { it.method == "POST" && it.path.contains("/compatibility/") }
-        checks.size shouldBe 5
-        checks.forEach { it.path shouldContain "versions/latest" }
+        val dir = protoCopy {
+            it.rewrite("plan.proto") { text -> text + "\n// compatible plan change\n" }
+            it.rewrite("quote.proto") { text -> text + "\n// MARK\n" }
+        }
+        val result = register(registry, dir)
+        result.code shouldBe 1
+        val second = registry.registrationOrder.drop(8)
+        second.indexOf("$v1/plan.proto") shouldBe 0
+        second shouldContain "tatudaki.cava.buy-plans-value"
+        second.none { it == "tatudaki.cava.quotes-value" } shouldBe true
+        val lastPost = posts(registry).last()
+        lastPost.path shouldContain encode("tatudaki.cava.quotes-value")
+        compatChecks(registry).size shouldBe 0
     }
 
     @Test
-    fun `AC2_2 checks happen before any registration`() {
+    fun `a changed topic is registered and a refusal names what was registered before and leaves later ones`() {
+        val registry = fake(refuseRegisterOf = refuseWhen("tatudaki.cava.buy-plans-value", "MARK", "incompatible bump"))
+        register(registry).code shouldBe 0
+        val dir = protoCopy {
+            it.rewrite("plan.proto") { text -> text + "\n// compatible plan change\n" }
+            it.rewrite("buy_plan.proto") { text -> text + "\n// MARK\n" }
+        }
+        val result = register(registry, dir)
+        result.code shouldBe 1
+        result.err shouldContain "registry refused tatudaki.cava.buy-plans-value: error_code 40901: incompatible bump"
+        result.err shouldContain "registered before the failure: $v1/plan.proto v2; re-run is idempotent"
+        registry.versionsOf("$v1/plan.proto").map { it.version } shouldContainExactly listOf(1, 2)
+        registry.versionsOf("tatudaki.cava.buy-plans-value").size shouldBe 1
+        registry.versionsOf("tatudaki.cava.quotes-value").size shouldBe 1
+
+        val fixed = protoCopy { it.rewrite("plan.proto") { text -> text + "\n// compatible plan change\n" } }
+        val rerun = register(registry, fixed)
+        rerun.code shouldBe 0
+        registry.versionsOf("$v1/plan.proto").size shouldBe 2
+        val after = registry.snapshot()
+        val mark = registry.requests.size
+        register(registry, fixed).code shouldBe 0
+        registry.snapshot() shouldBe after
+        registry.requests.drop(mark).filter { it.method == "POST" }.shouldBeEmpty()
+    }
+
+    @Test
+    fun `a re-run after a failure binds topics to the reference version registered by the failed run`() {
+        var broken = false
+        val registry = fake(failRegisterOf = { broken && it == "tatudaki.cava.buy-plans-value" })
+        register(registry).code shouldBe 0
+        val dir = protoCopy { it.rewrite("plan.proto") { text -> text + "\n// compatible plan change\n" } }
+        broken = true
+        register(registry, dir).code shouldBe 1
+        registry.versionsOf("$v1/plan.proto").map { it.version } shouldContainExactly listOf(1, 2)
+        broken = false
+        register(registry, dir).code shouldBe 0
+        listOf("tatudaki.cava.buy-plans-value", "tatudaki.cava.quotes-value").forEach { subject ->
+            registry.latestOf(subject)!!.references.single { it.name == "$v1/plan.proto" }.version shouldBe 2
+        }
+    }
+
+    @Test
+    fun `an identical subject whose stored references differ from the latest import versions is re-registered`() {
         val registry = fake()
         register(registry).code shouldBe 0
+        val dir = protoCopy { it.rewrite("envelope.proto") { text -> text + "\n// compatible change\n" } }
+        val stale = Topics.all.map { it.subject }.filter { subject ->
+            registry.latestOf(subject)!!.references.any { it.name == "$v1/envelope.proto" }
+        }
+        stale.isNotEmpty() shouldBe true
+        val mark = registry.requests.size
+        register(registry, dir).code shouldBe 0
+        stale.forEach { registry.versionsOf(it).size shouldBe 2 }
+        val posted = registry.requests.drop(mark).filter { it.method == "POST" && it.path.endsWith("/versions") }
+        stale.forEach { subject -> posted.any { it.path.contains(subject) } shouldBe true }
+    }
+
+    @Test
+    fun `an identical subject whose stored references match the latest import versions is skipped`() {
+        val registry = fake()
         register(registry).code shouldBe 0
+        val before = registry.snapshot()
+        val mark = registry.requests.size
+        register(registry).code shouldBe 0
+        registry.snapshot() shouldBe before
+        registry.requests.drop(mark).filter { it.method == "POST" }.shouldBeEmpty()
+    }
+
+    @Test
+    fun `a topic whose reference got a new version is re-registered against it`() {
+        val registry = fake()
+        register(registry).code shouldBe 0
+        val dir = protoCopy { it.rewrite("envelope.proto") { text -> text + "\n// compatible change\n" } }
+        register(registry, dir).code shouldBe 0
+        Topics.all.forEach {
+            val first = registry.versionsOf(it.subject).first()
+            val importsEnvelope = first.references.any { ref -> ref.name == "$v1/envelope.proto" }
+            registry.versionsOf(it.subject).size shouldBe (if (importsEnvelope) 2 else 1)
+            if (importsEnvelope) {
+                registry.latestOf(it.subject)!!.references.single { ref -> ref.name == "$v1/envelope.proto" }
+                    .version shouldBe 2
+            }
+        }
+        registry.versionsOf("$v1/product.proto").size shouldBe 1
+    }
+
+    @Test
+    fun `config is set after registration and a refusal defers it until the re-run`() {
+        var refuse = true
+        val registry = fake(
+            configRefused = { true },
+            refuseRegisterOf = { subject, _ -> if (refuse && subject == "tatudaki.cava.quotes-value") "no" else null },
+        )
+        register(registry).code shouldBe 1
+        val unregistered = (topicSubjects + referenceSubjects).filter { it !in registry.subjects }
+        unregistered.isNotEmpty() shouldBe true
+        unregistered.forEach { registry.configs[it] shouldBe null }
+        registry.configs["tatudaki.cava.quotes-value"] shouldBe null
+        refuse = false
+        register(registry).code shouldBe 0
+        (topicSubjects + referenceSubjects).forEach { registry.configs[it] shouldBe "BACKWARD_TRANSITIVE" }
+        registry.snapshot().values.toSet() shouldBe setOf(1)
         val log = registry.requests
-        val secondRunStart = log.withIndex().filter { it.value.method == "PUT" }.map { it.index }.drop(8).first()
-        val second = log.drop(secondRunStart)
-        val firstCheck = second.indexOfFirst { it.path.contains("/compatibility/") }
-        val firstRegister = second.indexOfFirst { it.method == "POST" && it.path.endsWith("/versions") }
-        val lastCheck = second.indexOfLast { it.path.contains("/compatibility/") }
-        (firstCheck >= 0 && firstRegister >= 0) shouldBe true
-        (lastCheck < firstRegister) shouldBe true
+        referenceSubjects.forEach { subject ->
+            val firstPost = log.indexOfFirst { it.method == "POST" && it.path.contains(encode(subject)) }
+            val lastPut = log.indexOfLast { it.method == "PUT" && it.path.contains(encode(subject)) }
+            (firstPost >= 0 && lastPut > firstPost) shouldBe true
+        }
     }
 
     @Test
@@ -250,9 +393,7 @@ class RegistrarTest {
 
     @Test
     fun `AC3_2 a changed incompatible reference is refused naming the subject and reason, nothing registered`() {
-        val registry = fake(incompatibility = { subject, schema ->
-            if (subject == "$v1/product.proto" && schema.contains("INCOMPATIBLE")) "product field removed" else null
-        })
+        val registry = fake(refuseRegisterOf = refuseWhen("$v1/product.proto", "INCOMPATIBLE", "product field removed"))
         register(registry).code shouldBe 0
         val before = registry.snapshot()
         val dir = protoCopy { it.rewrite("product.proto") { text -> text + "\n// INCOMPATIBLE\n" } }
@@ -260,7 +401,8 @@ class RegistrarTest {
         result.code shouldBe 1
         result.err shouldContain "$v1/product.proto"
         result.err shouldContain "product field removed"
-        result.err shouldContain "nothing was registered"
+        result.err shouldContain "error_code 40901"
+        result.err shouldContain "registered before the failure: none"
         registry.snapshot() shouldBe before
     }
 
@@ -274,19 +416,24 @@ class RegistrarTest {
     }
 
     @Test
-    fun `an existing topic subject whose reference is not registered skips its check and does not fail`() {
-        val registry = fake(incompatibility = { subject, _ ->
-            if (subject == "tatudaki.cava.buy-plans-value" || subject == "tatudaki.cava.quotes-value") "boom" else null
-        })
+    fun `an existing topic subject whose reference was dropped is re-registered after its reference`() {
+        val registry = fake()
         register(registry).code shouldBe 0
         registry.dropSubject("$v1/plan.proto")
         val mark = registry.requests.size
         val result = register(registry)
         result.code shouldBe 0
-        val checked = registry.requests.drop(mark).filter { it.path.contains("/compatibility/") }.map { it.path }
-        checked.none { it.contains("buy-plans-value") || it.contains("quotes-value") } shouldBe true
-        checked.any { it.contains("purchase-requests-value") } shouldBe true
-        registry.latestOf("$v1/plan.proto") shouldNotBe null
+        registry.requests.drop(mark).filter { it.path.contains("/compatibility/") }.shouldBeEmpty()
+        registry.latestOf("$v1/plan.proto")!!.version shouldBe 1
+        val order = registry.registrationOrder.drop(8)
+        order.indexOf("$v1/plan.proto") shouldBe 0
+        val reposted = posts(registry).drop(8).map { it.path }
+        reposted.size shouldBe 1
+        listOf("tatudaki.cava.buy-plans-value", "tatudaki.cava.quotes-value").forEach { subject ->
+            registry.versionsOf(subject).size shouldBe 1
+            registry.latestOf(subject)!!.references.single { ref -> ref.name == "$v1/plan.proto" }.version shouldBe 1
+        }
+        registry.versionsOf("tatudaki.purchase-requests-value").size shouldBe 1
     }
 
     @Test
@@ -318,17 +465,17 @@ class RegistrarTest {
     }
 
     @Test
-    fun `an existing subject is checked with references built from the latest registered versions`() {
+    fun `a changed subject is registered with references built from the latest registered versions`() {
         val registry = fake()
         register(registry).code shouldBe 0
         val dir = protoCopy { it.rewrite("envelope.proto") { text -> text + "\n// compatible change\n" } }
         register(registry, dir).code shouldBe 0
         val mapper = com.fasterxml.jackson.databind.ObjectMapper()
-        val firstRunChecks = registry.requests.filter { it.path.contains("/compatibility/") }
-        val buyPlanCheck = firstRunChecks.single { it.path.contains("buy-plans-value") }
-        val refs = mapper.readTree(buyPlanCheck.body)["references"].map { it["name"].asText() to it["version"].asInt() }
-        refs shouldContainExactlyInAnyOrder listOf("$v1/envelope.proto" to 1, "$v1/plan.proto" to 1)
-        firstRunChecks.any { it.path.contains(encode("$v1/envelope.proto")) } shouldBe true
+        compatChecks(registry).shouldBeEmpty()
+        val buyPlanPost = posts(registry).last { it.path.contains(encode("tatudaki.cava.buy-plans-value")) }
+        val refs = mapper.readTree(buyPlanPost.body)["references"].map { it["name"].asText() to it["version"].asInt() }
+        refs shouldContainExactlyInAnyOrder listOf("$v1/envelope.proto" to 2, "$v1/plan.proto" to 1)
+        posts(registry).any { it.path.contains(encode("$v1/envelope.proto")) } shouldBe true
     }
 
     @Test
@@ -518,20 +665,14 @@ class RegistrarTest {
     }
 
     @Test
-    fun `a 409 from the compatibility check reports the registry message per subject`() {
-        val registry = fake(
-            incompatibility = { subject, schema ->
-                if (subject == "tatudaki.cava.quotes-value" && schema.contains("MARK")) "409 says no" else null
-            },
-            incompatibleAs409 = true,
-        )
+    fun `a 409 from register reports the registry error_code and message per subject`() {
+        val registry = fake(refuseRegisterOf = refuseWhen("tatudaki.cava.quotes-value", "MARK", "409 says no"))
         register(registry).code shouldBe 0
         val before = registry.snapshot()
         val dir = protoCopy { it.rewrite("quote.proto") { text -> text + "\n// MARK\n" } }
         val result = register(registry, dir)
         result.code shouldBe 1
-        result.err shouldContain "tatudaki.cava.quotes-value"
-        result.err shouldContain "409 says no"
+        result.err shouldContain "registry refused tatudaki.cava.quotes-value: error_code 40901: 409 says no"
         registry.snapshot() shouldBe before
     }
 
@@ -671,17 +812,15 @@ class RegistrarTest {
 
     @Test
     fun `Registrar throws RegistrarException on a refusal`() {
-        val registry = fake(incompatibility = { subject, schema ->
-            if (subject == "tatudaki.cava.quotes-value" && schema.contains("MARK")) "no way" else null
-        })
+        val registry = fake(refuseRegisterOf = refuseWhen("tatudaki.cava.quotes-value", "MARK", "no way"))
         val registrar = Registrar(HttpRegistryClient(registry.baseUrl, null), ProtoSources(protoDir))
         registrar.register()
         val dir = protoCopy { it.rewrite("quote.proto") { text -> text + "\n// MARK\n" } }
         val failure = shouldThrow<RegistrarException> {
             Registrar(HttpRegistryClient(registry.baseUrl, null), ProtoSources(dir)).register()
         }
-        failure.message!! shouldContain "tatudaki.cava.quotes-value"
-        failure.message!! shouldContain "no way"
+        failure.message!! shouldContain "registry refused tatudaki.cava.quotes-value: error_code 40901: no way"
+        failure.message!! shouldContain "registered before the failure: none; re-run is idempotent"
     }
 
     @Test

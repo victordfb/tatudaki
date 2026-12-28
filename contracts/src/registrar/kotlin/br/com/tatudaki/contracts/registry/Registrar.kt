@@ -23,38 +23,29 @@ class Registrar(
             if (!client.setCompatibility(it, level)) deferred += it
         }
 
-        val existing = files.associate { it.path to client.latest(subjectOf(it, topicPaths)) }
-        val failures = mutableListOf<String>()
-        files.forEach { file ->
-            val subject = subjectOf(file, topicPaths)
-            val current = existing[file.path] ?: return@forEach
-            if (current.schema == file.text && file.path !in topicPaths) return@forEach
-            val refs = file.referenceImports().map { it to existing[it] }
-            if (refs.any { it.second == null }) return@forEach
-            val payload = SchemaPayload(file.text, refs.map { SchemaRef(it.first, it.first, it.second!!.version) })
-            val verdict = client.checkCompatibility(subject, payload)
-            if (verdict is Compatibility.Incompatible) {
-                failures += "$subject: ${verdict.reasons.joinToString("; ")}"
-            }
-        }
-        if (failures.isNotEmpty()) {
-            throw RegistrarException(
-                "registry refused the change, nothing was registered:\n" + failures.joinToString("\n") { "  - $it" },
-            )
-        }
-
         val done = mutableListOf<RegisteredSubject>()
+        val changed = mutableListOf<RegisteredSubject>()
         val versions = HashMap<String, Int>()
         try {
             files.forEach { file ->
-                val refs = file.referenceImports().map { SchemaRef(it, it, versions.getValue(it)) }
-                val stored = client.register(subjectOf(file, topicPaths), SchemaPayload(file.text, refs))
+                val subject = subjectOf(file, topicPaths)
+                val refImports = file.referenceImports()
+                val current = client.latest(subject)
+                val refs = refImports.map { SchemaRef(it, it, versions.getValue(it)) }
+                if (current != null && current.schema == file.text && current.references.toSet() == refs.toSet()) {
+                    versions[file.path] = current.version
+                    done += RegisteredSubject(subject, current.id, current.version)
+                    return@forEach
+                }
+                val stored = client.register(subject, SchemaPayload(file.text, refs))
                 versions[file.path] = stored.version
-                done += RegisteredSubject(subjectOf(file, topicPaths), stored.id, stored.version)
+                val registered = RegisteredSubject(subject, stored.id, stored.version)
+                done += registered
+                changed += registered
             }
             deferred.forEach { client.setCompatibility(it, level) }
         } catch (e: RuntimeException) {
-            val registered = done.joinToString { "${it.subject} v${it.version}" }.ifEmpty { "none" }
+            val registered = changed.joinToString { "${it.subject} v${it.version}" }.ifEmpty { "none" }
             throw RegistrarException("${e.message}; registered before the failure: $registered; re-run is idempotent")
         }
         return done

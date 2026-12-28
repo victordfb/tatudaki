@@ -29,7 +29,15 @@ class HttpRegistryClient(baseUrl: String, private val token: String?) : Registry
         if (response.statusCode() == 404 && isSubjectMissing(response)) return null
         ensure(response, "read the latest version of $subject")
         val node = json(response)
-        return RegisteredSchema(intField(node, "id"), intField(node, "version"), node["schema"]?.asText().orEmpty())
+        val references = node["references"]?.filter { it.isObject }?.map {
+            SchemaRef(it["name"]?.asText().orEmpty(), it["subject"]?.asText().orEmpty(), it["version"]?.asInt() ?: 0)
+        }.orEmpty()
+        return RegisteredSchema(
+            intField(node, "id"),
+            intField(node, "version"),
+            node["schema"]?.asText().orEmpty(),
+            references,
+        )
     }
 
     override fun setCompatibility(subject: String, level: String): Boolean {
@@ -59,7 +67,7 @@ class HttpRegistryClient(baseUrl: String, private val token: String?) : Registry
         ensure(response, "register $subject")
         val id = intField(json(response), "id")
         val stored = latest(subject) ?: throw RegistryException("$subject not found after registering it")
-        return RegisteredSchema(id, stored.version, stored.schema)
+        return RegisteredSchema(id, stored.version, stored.schema, stored.references)
     }
 
     private fun body(payload: SchemaPayload): String {

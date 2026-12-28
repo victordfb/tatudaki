@@ -43,6 +43,28 @@ class HardeningTest {
 
     private fun refused(block: () -> Unit): RegistryException = shouldThrow<RegistryException> { block() }
 
+    private fun latestBody(extra: String) =
+        """{"subject":"s","id":7,"version":3,"schema":"x"$extra}"""
+
+    @Test
+    fun `latest parses the references of the stored version`() {
+        val body = latestBody(
+            ""","references":[{"name":"a.proto","subject":"a.proto","version":2},""" +
+                """{"name":"b.proto","subject":"b.proto","version":5}]""",
+        )
+        val registry = registry(body) { method, path -> method == "GET" && path.endsWith("/versions/latest") }
+        val latest = client(registry).latest("s")!!
+        latest.id shouldBe 7
+        latest.version shouldBe 3
+        latest.references shouldBe listOf(SchemaRef("a.proto", "a.proto", 2), SchemaRef("b.proto", "b.proto", 5))
+    }
+
+    @Test
+    fun `latest treats absent references as empty`() {
+        val registry = registry(latestBody("")) { method, path -> method == "GET" && path.endsWith("/versions/latest") }
+        client(registry).latest("s")!!.references shouldBe emptyList()
+    }
+
     @Test
     fun `a token with a trailing newline is trimmed and sent`() {
         val registry = fake(requiredToken = "tok")

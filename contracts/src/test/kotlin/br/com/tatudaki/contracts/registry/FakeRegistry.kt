@@ -33,6 +33,7 @@ internal class FakeRegistry(
     private val failRegisterOf: (String) -> Boolean = { false },
     private val alwaysStatus: Int? = null,
     private val rawBody: ((method: String, path: String) -> String?)? = null,
+    private val refuseRegisterOf: (subject: String, schema: String) -> String? = { _, _ -> null },
 ) : AutoCloseable {
     private val mapper = ObjectMapper()
     private val versions = LinkedHashMap<String, MutableList<StoredVersion>>()
@@ -122,6 +123,8 @@ internal class FakeRegistry(
             ?: return 404 to json("error_code" to 40401, "message" to "Subject '$subject' not found.")
         val node = mapper.createObjectNode()
         node.put("subject", subject).put("id", v.id).put("version", v.version).put("schema", v.schema)
+        val refs = node.putArray("references")
+        v.references.forEach { refs.addObject().put("name", it.name).put("subject", it.subject).put("version", it.version) }
         return 200 to mapper.writeValueAsString(node)
     }
 
@@ -148,6 +151,10 @@ internal class FakeRegistry(
         val list = versions.getOrPut(subject) { mutableListOf() }
         val same = list.firstOrNull { it.schema == schema && it.references == refs }
         if (same != null) return 200 to json("id" to same.id)
+        refuseRegisterOf(subject, schema)?.let {
+            if (list.isEmpty()) versions.remove(subject)
+            return 409 to json("error_code" to 40901, "message" to it)
+        }
         refs.forEach { ref ->
             val known = versions[ref.subject]?.any { it.version == ref.version } == true
             if (!known) {
