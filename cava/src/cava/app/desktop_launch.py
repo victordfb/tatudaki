@@ -1,5 +1,6 @@
 import getpass
 import logging
+import logging.handlers
 import os
 import sys
 from collections.abc import Callable, Mapping
@@ -14,6 +15,7 @@ from cava.app.composition_root import (
     build_coupon_providers,
     build_discounts_cashback_catalog,
     build_mediator,
+    build_offer_refresher,
     build_recorded_shipping_estimates,
     build_scheduler,
     build_shipping_quoter,
@@ -37,6 +39,12 @@ FALLBACK_OPERATOR = "cava"
 MONITORING_FILE = "monitoring-settings.json"
 ALERT_FILE = "alert-settings.json"
 SHIPPING_FILE = "shipping-settings.json"
+LOG_DIRECTORY = "logs"
+LOG_FILE = "cava.log"
+LOG_MAX_BYTES = 1_000_000
+LOG_BACKUPS = 3
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+START_FAILED = "Não foi possível iniciar o Cava (could not start). Veja o registro: {log}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +58,10 @@ class AppPaths:
     @property
     def browser_profiles(self) -> Path:
         return self.data_directory / "browser-profiles"
+
+    @property
+    def log_file(self) -> Path:
+        return self.data_directory / LOG_DIRECTORY / LOG_FILE
 
     @property
     def monitoring_settings(self) -> Path:
@@ -126,6 +138,7 @@ def build_desktop_runtime(
         shipping_quoter=None
         if shipping is None
         else build_shipping_quoter(engine, connectors, shipping.workshop_cep, clock),
+        offer_refresher=build_offer_refresher(engine, connectors, clock),
         monitoring_settings=settings.monitoring,
         alert_channels=build_alert_channels(settings.alerts, platform),
     )
@@ -176,6 +189,28 @@ def _load_settings(paths: AppPaths) -> _Settings:
     return _Settings(monitoring, alerts, shipping, tuple(problems), planning_enabled=not malformed)
 
 
+def configure_logging(paths: AppPaths) -> logging.Handler | None:
+    """A rotating UTF-8 file under the data folder; returns None (and logs to stderr) when it cannot be opened."""
+    try:
+        paths.log_file.parent.mkdir(parents=True, exist_ok=True)
+        handler = logging.handlers.RotatingFileHandler(
+            paths.log_file, maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUPS, encoding="utf-8"
+        )
+    except OSError as unwritable:
+        print(f"Não foi possível abrir o registro em {paths.log_file}: {unwritable}", file=sys.stderr)
+        return None
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    root = logging.getLogger()
+    for existing in root.handlers:
+        if isinstance(existing, logging.handlers.RotatingFileHandler) and existing.baseFilename == handler.baseFilename:
+            handler.close()
+            return existing
+    if root.level == logging.NOTSET or root.level > logging.INFO:
+        root.setLevel(logging.INFO)
+    root.addHandler(handler)
+    return handler
+
+
 def main(
     paths: AppPaths | None = None,
     runtime_builder: Callable[[AppPaths], DesktopRuntime] = build_desktop_runtime,
@@ -189,9 +224,14 @@ def main(
         _logger.error("%s", message)
         print(message, file=sys.stderr)
         return 1
+    configure_logging(app_paths)
     try:
         return run(runtime_builder(app_paths))
     except DesktopUnavailable as unavailable:
         _logger.error("%s", unavailable)
         print(unavailable, file=sys.stderr)
+        return 1
+    except Exception:
+        _logger.exception("The application could not start or stopped with an error")
+        print(START_FAILED.format(log=app_paths.log_file), file=sys.stderr)
         return 1

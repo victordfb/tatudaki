@@ -32,6 +32,14 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('store/gradle/libs.versions.toml') }}
+
+      - name: Install Playwright Chromium
+        run: ./gradlew :app:installPlaywrightChromium
+
       - name: Build and test
         run: ./gradlew build
 
