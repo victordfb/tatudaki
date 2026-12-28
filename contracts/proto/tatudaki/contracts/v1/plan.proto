@@ -1,0 +1,96 @@
+syntax = "proto3";
+
+package tatudaki.contracts.v1;
+
+import "tatudaki/contracts/v1/product.proto";
+
+option java_multiple_files = true;
+option java_package = "br.com.tatudaki.contracts.v1";
+
+// Money convention (applies to every money field of the contract).
+//
+// A money field is a string holding a decimal amount in BRL, in the format -?\d+\.\d{2}, for
+// example "1234.56": exactly 2 decimal places, "." as separator, no thousands separator, no
+// currency symbol, no exponent. Amounts are non-negative unless the field comment says otherwise
+// (only BuyPlan.savings and Quote.savings can be negative). Rounding is the producer's (half-up).
+// Floating point is never used for money.
+//
+// Fields of a plan or quote with status REJECTED leave the money fields, items and totals empty.
+
+enum PlanStatus {
+  PLAN_STATUS_UNSPECIFIED = 0;
+  PLAN_STATUS_PLANNED = 1;
+  PLAN_STATUS_REJECTED = 2;
+}
+
+enum PaymentMethod {
+  PAYMENT_METHOD_UNSPECIFIED = 0;
+  PAYMENT_METHOD_PIX = 1;
+  PAYMENT_METHOD_CARD = 2;
+}
+
+// How the shipping amount of a source order was obtained.
+enum ShippingBasis {
+  SHIPPING_BASIS_UNSPECIFIED = 0;
+  SHIPPING_BASIS_QUOTE = 1;
+  SHIPPING_BASIS_RULE = 2;
+  SHIPPING_BASIS_ESTIMATE = 3;
+}
+
+enum UnfulfillableReason {
+  UNFULFILLABLE_REASON_UNSPECIFIED = 0;
+  UNFULFILLABLE_REASON_IDENTIFIER_CONFLICT = 1;
+  UNFULFILLABLE_REASON_NO_USABLE_IDENTIFIER = 2;
+  UNFULFILLABLE_REASON_AMBIGUOUS_MODEL = 3;
+  UNFULFILLABLE_REASON_ONLY_STALE_OFFERS = 4;
+  UNFULFILLABLE_REASON_ONLY_UNDATED_OFFERS = 5;
+  UNFULFILLABLE_REASON_NO_OFFERS = 6;
+  UNFULFILLABLE_REASON_INSUFFICIENT_STOCK = 7;
+  UNFULFILLABLE_REASON_NO_VALID_COMBINATION = 8;
+}
+
+// One item bought in a source order.
+message PlanItem {
+  string line_id = 1;
+  // The product as offered, with role MAIN or ALTERNATIVE.
+  ProductIdentifier identifier = 2;
+  uint32 quantity = 3;
+  // Money, decimal text, per unit.
+  string unit_price = 4;
+  // Order numbers of the units (see Line.refs).
+  repeated string refs = 5;
+  // Expected arrival, YYYY-MM-DD. Empty means unknown.
+  string expected_arrival = 6;
+  // True when the item is an extra the request did not ask for.
+  bool is_extra = 7;
+}
+
+// One order to place at one source (seller group).
+message SourceOrder {
+  // Source or seller group key.
+  string group = 1;
+  PaymentMethod payment_method = 2;
+  // Coupon codes applied.
+  repeated string coupons = 3;
+  // Money, decimal text.
+  string shipping = 4;
+  ShippingBasis shipping_basis = 5;
+  // Money, decimal text.
+  string cashback = 6;
+  repeated PlanItem items = 7;
+}
+
+// An item expected after the deadline.
+message LateItem {
+  string line_id = 1;
+  string ref = 2;
+}
+
+// A line the plan could not cover.
+message UnfulfillableLine {
+  string line_id = 1;
+  UnfulfillableReason reason = 2;
+  repeated string refs = 3;
+  // Units available, when known and fewer than requested.
+  optional uint32 available_units = 4;
+}
