@@ -788,3 +788,79 @@ def test_planning_again_navigates_again_after_the_user_went_back_to_the_list(ope
     dispatcher.run_next()
 
     assert screens.window.current_screen_id() == PLAN_SCREEN
+
+
+def test_review_queue_and_sources_are_the_last_two_screens_with_unique_ids() -> None:
+    from cava.desktop.qt.screens import REVIEW_ID, SOURCES_ID
+
+    ids = [screen.id for screen in default_screens()]
+
+    assert ids[-2:] == [REVIEW_ID, SOURCES_ID] == ["review-queue", "sources"]
+    assert len(set(ids)) == len(ids)
+    assert [screen.title for screen in default_screens()][-2:] == ["Fila de revisão", "Fontes"]
+
+
+def test_the_window_creates_the_review_and_sources_widgets_without_sending_any_request(
+    open_screens: Any,
+) -> None:
+    from cava.desktop.qt.review_widget import ReviewWidget
+    from cava.desktop.qt.screens import REVIEW_ID, SOURCES_ID
+    from cava.desktop.qt.sources_widget import SourcesWidget
+
+    mediator = FakeMediator()
+
+    screens = open_screens(mediator)
+
+    assert isinstance(screens.window.widgets[REVIEW_ID], ReviewWidget)
+    assert isinstance(screens.window.widgets[SOURCES_ID], SourcesWidget)
+    assert mediator.sent == []
+
+
+def test_opening_the_review_screen_and_the_sources_screen_loads_them_then(
+    open_screens: Any, qapp: QApplication
+) -> None:
+    from cava.core.collection.application.queries.list_sources_health import ListSourcesHealth
+    from cava.core.discounts.application.queries.list_cashback_rules import ListCashbackRules
+    from cava.core.discounts.application.queries.list_coupons import ListCoupons
+    from cava.core.identification.application.queries.list_review_items import ListReviewItems
+    from cava.desktop.qt.screens import REVIEW_ID, SOURCES_ID
+
+    mediator = (
+        FakeMediator()
+        .reply(ListReviewItems, ())
+        .reply(ListSourcesHealth, ())
+        .reply(ListCoupons, ())
+        .reply(ListCashbackRules, ())
+    )
+    screens = open_screens(mediator)
+    screens.window.show()
+    qapp.processEvents()
+    assert mediator.sent == []
+
+    screens.window.show_screen(REVIEW_ID)
+    qapp.processEvents()
+    assert mediator.sent_of(ListReviewItems) != []
+    assert mediator.sent_of(ListCoupons) == []
+
+    screens.window.show_screen(SOURCES_ID)
+    qapp.processEvents()
+    assert mediator.sent_of(ListCoupons) != []
+    assert mediator.sent_of(ListCashbackRules) != []
+
+
+def test_the_sources_screen_gets_the_runtime_browser_launcher(open_screens: Any) -> None:
+    from cava.desktop.qt.screens import SOURCES_ID
+    from tests.desktop_review_world import FakeLauncher
+
+    screens = open_screens(FakeMediator(), browser_launcher=FakeLauncher())
+
+    sources = screens.window.widgets[SOURCES_ID]
+    assert sources.sources_tab._vm.can_open_browser is True
+
+
+def test_without_a_launcher_the_runtime_still_builds_the_sources_screen(open_screens: Any) -> None:
+    from cava.desktop.qt.screens import SOURCES_ID
+
+    screens = open_screens(FakeMediator())
+
+    assert screens.window.widgets[SOURCES_ID].sources_tab._vm.can_open_browser is False

@@ -24,7 +24,9 @@ from cava.app.composition_root import (
 )
 from cava.app.database import create_database_engine, upgrade_database
 from cava.app.monitoring_settings import MonitoringSettings, default_monitoring_settings, load_monitoring_settings
+from cava.app.profile_browser_launcher import ProfileBrowserLauncher
 from cava.app.shipping_settings import ShippingSettings, load_shipping_settings
+from cava.app.source_homes import SOURCE_HOMES
 from cava.core.collection.infrastructure.browser.browser_settings import BrowserSettings
 from cava.core.shared_kernel.clock import Clock, SaoPauloClock
 from cava.core.shared_kernel.result import Err, Ok
@@ -150,6 +152,7 @@ def build_desktop_runtime(
         data_directory=paths.data_directory,
         settings_problems=settings.problems,
         planning_enabled=settings.planning_enabled,
+        browser_launcher=ProfileBrowserLauncher(browser.profiles_directory, SOURCE_HOMES),
     )
 
 
