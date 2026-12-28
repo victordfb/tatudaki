@@ -1,4 +1,5 @@
 from collections.abc import Mapping, Set
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -8,9 +9,11 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from cava.core.collection.domain.collection_run import CollectionRunId
 from cava.core.collection.domain.listing import Listing, ListingId
 from cava.core.collection.domain.listing_details import Condition, ListingIdentifiers, ListingKey, Seller
+from cava.core.collection.domain.price_point import PricePoint
 from cava.core.collection.domain.price_snapshot import PriceSnapshot
 from cava.core.collection.domain.source import SourceId
 from cava.core.collection.infrastructure.persistence.tables import listings, price_snapshots, sellers
+from cava.core.shared_kernel.money import Money
 from cava.core.shared_kernel.stored_values import (
     instant_to_text,
     optional_instant_to_text,
@@ -112,6 +115,43 @@ class SqliteListingRepository:
             ]
         return {snapshot.listing_id: snapshot for snapshot in snapshots}
 
+    def price_points_linked_to(
+        self, product_ids: Set[str], since: datetime, before: datetime
+    ) -> tuple[PricePoint, ...]:
+        if not product_ids:
+            return ()
+        query = (
+            select(
+                listings.c.product_id,
+                listings.c.source_id,
+                price_snapshots.c.card_price,
+                price_snapshots.c.pix_price,
+                price_snapshots.c.seen_at,
+            )
+            .join_from(price_snapshots, listings, price_snapshots.c.listing_id == listings.c.id)
+            .where(
+                listings.c.product_id.in_(sorted(product_ids)),
+                listings.c.condition == Condition.NEW.value,
+                price_snapshots.c.suspect.is_(False),
+                or_(price_snapshots.c.card_price.is_not(None), price_snapshots.c.pix_price.is_not(None)),
+                or_(price_snapshots.c.stock.is_(None), price_snapshots.c.stock > 0),
+                price_snapshots.c.seen_at >= instant_to_text(since),
+                price_snapshots.c.seen_at < instant_to_text(before),
+            )
+        )
+        with self._engine.connect() as connection:
+            rows = connection.execute(query).all()
+        points = [
+            PricePoint(
+                product_id=row.product_id,
+                source_id=SourceId(row.source_id),
+                seen_at=text_to_instant(row.seen_at),
+                price=min(price for price in _prices_of(row.card_price, row.pix_price)),
+            )
+            for row in rows
+        ]
+        return tuple(sorted(points, key=lambda point: (point.seen_at, point.product_id, point.source_id.value)))
+
     def _open_listings_where(self, *criteria: ColumnElement[bool]) -> tuple[Listing, ...]:
         with self._engine.connect() as connection:
             rows = connection.execute(
@@ -120,6 +160,10 @@ class SqliteListingRepository:
                 .order_by(listings.c.id)  # uuid7 ids sort by creation time
             )
             return tuple(_listing_from(row) for row in rows)
+
+
+def _prices_of(card_price: str | None, pix_price: str | None) -> list[Money]:
+    return [money for money in (text_to_optional_money(card_price), text_to_optional_money(pix_price)) if money]
 
 
 def _listings_with_sellers() -> Select[Any]:

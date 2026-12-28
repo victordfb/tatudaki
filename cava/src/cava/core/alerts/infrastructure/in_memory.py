@@ -41,9 +41,17 @@ class InMemoryAlertRepository:
         with self._lock:
             self._deliveries.append(delivery)
 
-    def list_recent(self, unseen_only: bool, limit: int) -> tuple[Alert, ...]:
+    def list_recent(
+        self, unseen_only: bool, limit: int, open_only: bool = False, alert_type: AlertType | None = None
+    ) -> tuple[Alert, ...]:
         with self._lock:
-            alerts = [a for a in self._alerts.values() if not unseen_only or a.seen_at is None]
+            alerts = [
+                a
+                for a in self._alerts.values()
+                if (not unseen_only or a.seen_at is None)
+                and (not open_only or a.is_open)
+                and (alert_type is None or a.type is alert_type)
+            ]
         alerts.sort(key=lambda a: (a.raised_at, a.alert_id.value), reverse=True)
         return tuple(alerts[:limit])
 
