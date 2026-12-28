@@ -8,7 +8,7 @@ from typing import Literal
 from cava.core.planning.domain.baselines import Saving, SingleStoreBaseline, cheapest_per_item_total
 from cava.core.planning.domain.cashback import CashbackKind, CashbackRule, EarnedCashback, earned_cashback
 from cava.core.planning.domain.coupon import Coupon, CouponCode
-from cava.core.planning.domain.offer import Offer, OfferId
+from cava.core.planning.domain.offer import Offer, OfferId, ShippingBasis
 from cava.core.planning.domain.plan_problem import (
     Allocation,
     CouponUse,
@@ -42,6 +42,11 @@ class PlannedItem:
     unit_price: Money
     refs: tuple[str, ...]
     expected_arrival: date | None = None  # None: unknown, or saved before it was recorded
+    arrival_is_estimated: bool = False
+
+    def __post_init__(self) -> None:
+        if self.arrival_is_estimated and self.expected_arrival is None:
+            raise ValueError(f"offer {self.offer_id.value} cannot be marked as an estimated arrival without a date")
 
     @property
     def subtotal(self) -> Money:
@@ -60,6 +65,11 @@ class ExtraItem:
     quantity: Quantity
     unit_price: Money
     expected_arrival: date | None = None  # None: unknown, or saved before it was recorded
+    arrival_is_estimated: bool = False
+
+    def __post_init__(self) -> None:
+        if self.arrival_is_estimated and self.expected_arrival is None:
+            raise ValueError(f"offer {self.offer_id.value} cannot be marked as an estimated arrival without a date")
 
     @property
     def subtotal(self) -> Money:
@@ -80,6 +90,7 @@ class LateItem:
     expected_arrival: date
     days_late: int  # calendar days
     refs: tuple[str, ...] = ()  # the line's; none for extras, which nobody ordered (BR-BP-27)
+    arrival_is_estimated: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +138,7 @@ class SourceOrder:
     optimistic_outcome: CouponOutcome | None = None  # None: unverified coupons change nothing on this order
     earned_cashback: tuple[EarnedCashback, ...] = ()
     extras: tuple[ExtraItem, ...] = ()
+    shipping_basis: ShippingBasis | None = None  # None: saved before the basis was recorded
 
     def __post_init__(self) -> None:
         if not self.bought_items:
@@ -328,6 +340,7 @@ class BuyPlan:
                 expected_arrival=item.expected_arrival,
                 days_late=(item.expected_arrival - self.deadline).days,
                 refs=item.refs if isinstance(item, PlannedItem) else (),
+                arrival_is_estimated=item.arrival_is_estimated,
             )
             for item in self._bought_items
             if item.expected_arrival is not None and item.expected_arrival > self.deadline
@@ -508,7 +521,9 @@ def _source_orders_of(
         )
         bought_items: tuple[BoughtItem, ...] = (*order_items, *order_extras)
         subtotal = Money.total(item.subtotal for item in bought_items)
-        shipping_before_coupons = problem.shipping_for(group, subtotal)
+        units = sum(item.quantity.units for item in bought_items)
+        shipping_before_coupons = problem.shipping_for(group, subtotal, units)
+        shipping_basis = problem.shipping_rule_for(group).basis
         cashback_rules = problem.cashback_rules_for(group)
         primary_coupons = coupons_by_group.get(group, [])
         optimistic_coupons = optimistic_coupons_by_group.get(group, [])
@@ -537,6 +552,7 @@ def _source_orders_of(
                 None if optimistic_is_worse else optimistic,
                 primary.earned_cashback,
                 order_extras,
+                shipping_basis,
             )
         )
     return tuple(source_orders)
@@ -657,6 +673,7 @@ def _needed_items_and_extras(
                         unit_price=unit_price,
                         refs=line.refs,
                         expected_arrival=offer.expected_arrival,
+                        arrival_is_estimated=offer.arrival_is_estimated,
                     )
                 )
         extra_units = allocation.units.units - needed_units
@@ -671,6 +688,7 @@ def _needed_items_and_extras(
                     quantity=Quantity(extra_units),
                     unit_price=unit_price,
                     expected_arrival=offer.expected_arrival,
+                    arrival_is_estimated=offer.arrival_is_estimated,
                 )
             )
     return items, extras

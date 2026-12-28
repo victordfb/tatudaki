@@ -38,7 +38,7 @@ EVERY_TABLE = (
     | DISCOUNTS_TABLES
     | {"alembic_version"}
 )
-HEADS = {"planning_0010", "collection_0002", "identification_0002", "monitoring_0001", "discounts_0001"}
+HEADS = {"planning_0011", "collection_0002", "identification_0002", "monitoring_0001", "discounts_0001"}
 
 
 @pytest.fixture

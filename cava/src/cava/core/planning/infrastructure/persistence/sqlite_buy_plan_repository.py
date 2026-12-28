@@ -16,7 +16,7 @@ from cava.core.planning.domain.buy_plan import (
 )
 from cava.core.planning.domain.cashback import CashbackKind, EarnedCashback
 from cava.core.planning.domain.coupon import CouponCode
-from cava.core.planning.domain.offer import OfferId
+from cava.core.planning.domain.offer import OfferId, ShippingBasis
 from cava.core.planning.domain.plan_problem import UnfulfillableLine, UnfulfillableReason
 from cava.core.planning.domain.shopping_list import ShoppingListId
 from cava.core.planning.domain.values import OrderGroup, PaymentMethod, ProductId, Quantity
@@ -173,6 +173,7 @@ def _load_buy_plan(connection: Connection, plan_row: Row[Any]) -> BuyPlan:
                 ),
                 earned_cashback=tuple(cashback_by_order_number[order_row.order_number]),
                 extras=tuple(extras_by_order_number[order_row.order_number]),
+                shipping_basis=None if order_row.shipping_basis is None else ShippingBasis(order_row.shipping_basis),
             )
             for order_row in order_rows
         ),
@@ -226,6 +227,7 @@ def _insert_orders(connection: Connection, buy_plan_id: str, numbered_orders: li
             "optimistic_free_shipping_coupon": None
             if source_order.optimistic_outcome is None
             else _code_text(source_order.optimistic_outcome.free_shipping_coupon),
+            "shipping_basis": None if source_order.shipping_basis is None else source_order.shipping_basis.value,
         }
         for order_number, source_order in numbered_orders
     ]
@@ -248,6 +250,7 @@ def _insert_items(connection: Connection, buy_plan_id: str, numbered_orders: lis
             "unit_price": money_to_text(item.unit_price),
             "refs": list(item.refs),
             "expected_arrival": optional_date_to_text(item.expected_arrival),
+            "arrival_is_estimated": item.arrival_is_estimated,
         }
         for order_number, source_order in numbered_orders
         for item_number, item in enumerate(source_order.items, start=1)
@@ -270,6 +273,7 @@ def _insert_extras(connection: Connection, buy_plan_id: str, numbered_orders: li
             "quantity": extra.quantity.units,
             "unit_price": money_to_text(extra.unit_price),
             "expected_arrival": optional_date_to_text(extra.expected_arrival),
+            "arrival_is_estimated": extra.arrival_is_estimated,
         }
         for order_number, source_order in numbered_orders
         for extra_number, extra in enumerate(source_order.extras, start=1)
@@ -372,6 +376,7 @@ def _planned_item_from(item_row: Row[Any]) -> PlannedItem:
         unit_price=text_to_money(item_row.unit_price),
         refs=tuple(item_row.refs),
         expected_arrival=text_to_optional_date(item_row.expected_arrival),
+        arrival_is_estimated=item_row.arrival_is_estimated,
     )
 
 
@@ -385,6 +390,7 @@ def _extra_item_from(extra_row: Row[Any]) -> ExtraItem:
         quantity=Quantity(extra_row.quantity),
         unit_price=text_to_money(extra_row.unit_price),
         expected_arrival=text_to_optional_date(extra_row.expected_arrival),
+        arrival_is_estimated=extra_row.arrival_is_estimated,
     )
 
 

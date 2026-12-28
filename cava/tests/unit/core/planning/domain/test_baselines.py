@@ -6,7 +6,7 @@ import pytest
 from cava.core.planning.domain.baselines import Saving, cheapest_per_item_total
 from cava.core.planning.domain.cashback import CashbackKind, CashbackRule
 from cava.core.planning.domain.coupon import AmountOff, Coupon, CouponCode, CouponVerification
-from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
+from cava.core.planning.domain.offer import FeeCharge, Offer, OfferId, ShippingRule
 from cava.core.planning.domain.plan_problem import PlanProblem
 from cava.core.planning.domain.shopping_list import Line
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, ProductId, Quantity
@@ -53,6 +53,7 @@ def cheapest_total(
     *,
     kabum: tuple[str, str | None] = ("0.00", None),
     pichau: tuple[str, str | None] = ("0.00", None),
+    charge: FeeCharge = FeeCharge.PER_ORDER,
     coupons: tuple[Coupon, ...] = (),
     cashback_rules: tuple[CashbackRule, ...] = (),
     deadline: date | None = None,
@@ -61,7 +62,7 @@ def cheapest_total(
 ) -> Money:
     """The baseline with each source's (shipping fee, free-shipping threshold)."""
     rules = [
-        ShippingRule(group, Money.of(fee), None if threshold is None else Money.of(threshold))
+        ShippingRule(group, Money.of(fee), None if threshold is None else Money.of(threshold), charge)
         for group, (fee, threshold) in ((KABUM, kabum), (PICHAU, pichau))
     ]
     result = PlanProblem.build(
@@ -103,6 +104,49 @@ def test_two_payment_methods_at_one_source_are_two_orders_with_their_own_shippin
 
     # Together they would reach the threshold, but they cannot be one order.
     assert cheapest_total(X_AND_Y, offers, kabum=("30.00", "150.00")) == Money.of("210.00")
+
+
+def test_a_per_item_fee_is_multiplied_by_every_unit_of_the_order() -> None:
+    # AC2.3: the baseline charges per-item fees too.
+    offers = [an_offer(KABUM, "x", "100.00"), an_offer(KABUM, "y", "50.00")]
+
+    baseline = cheapest_total(
+        [a_line(1, "x", 2), a_line(2, "y", 3)], offers, kabum=("10.00", None), charge=FeeCharge.PER_ITEM
+    )
+
+    assert baseline == Money.of("400.00")  # 2 x 100 + 3 x 50 + 5 x 10
+
+
+def test_a_per_item_fee_is_waived_at_the_threshold_on_the_units_subtotal() -> None:
+    offers = [an_offer(KABUM, "x", "100.00"), an_offer(KABUM, "y", "50.00")]
+    lines = [a_line(1, "x", 2), a_line(2, "y", 2)]
+
+    # Subtotal is 300.00: exactly at the threshold ships free; one centavo above the items still pays 4 x 10.
+    assert cheapest_total(lines, offers, kabum=("10.00", "300.00"), charge=FeeCharge.PER_ITEM) == Money.of("300.00")
+    assert cheapest_total(lines, offers, kabum=("10.00", "300.01"), charge=FeeCharge.PER_ITEM) == Money.of("340.00")
+
+
+def test_units_from_two_offers_of_the_same_order_are_counted_for_the_per_item_fee() -> None:
+    line = Line(1, "X", Quantity(3), (ProductId("x"), ProductId("x-pro")), False, ())
+    offers = [an_offer(KABUM, "x", "100.00", stock=2), an_offer(KABUM, "x-pro", "101.00", stock=2)]
+
+    baseline = cheapest_total([line], offers, kabum=("10.00", None), charge=FeeCharge.PER_ITEM)
+
+    assert baseline == Money.of("331.00")  # 2 x 100 + 1 x 101 + 3 x 10
+
+
+def test_per_item_and_per_order_groups_are_charged_by_their_own_rule() -> None:
+    offers = [an_offer(KABUM, "x", "100.00"), an_offer(PICHAU, "y", "50.00")]
+    lines = [a_line(1, "x", 3), a_line(2, "y", 2)]
+
+    rules = [
+        ShippingRule(KABUM, Money.of("10.00"), charge=FeeCharge.PER_ITEM),
+        ShippingRule(PICHAU, Money.of("20.00")),
+    ]
+    result = PlanProblem.build(lines, offers, rules, planned_at=NOW)
+    assert isinstance(result, Ok)
+
+    assert cheapest_per_item_total(result.value, frozenset(), 0) == Money.of("450.00")  # 300 + 30 + 100 + 20
 
 
 def test_a_line_takes_the_next_cheapest_offer_when_the_stock_ends() -> None:

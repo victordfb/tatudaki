@@ -68,7 +68,7 @@ def test_upgrade_reaches_the_discounts_head_together_with_the_other_branches(eng
     upgrade_database(engine)
 
     assert "discounts_0001" in revisions_of(engine)
-    assert {"planning_0010", "collection_0002", "identification_0002", "monitoring_0001"} <= revisions_of(engine)
+    assert {"planning_0011", "collection_0002", "identification_0002", "monitoring_0001"} <= revisions_of(engine)
 
 
 def test_the_migration_is_its_own_branch_with_no_parent() -> None:

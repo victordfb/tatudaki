@@ -22,7 +22,7 @@ from cava.core.planning.domain.coupon import (
     FreeShipping,
     PercentOff,
 )
-from cava.core.planning.domain.offer import OfferId, PixDiscountRule, ShippingRule
+from cava.core.planning.domain.offer import FeeCharge, OfferId, PixDiscountRule, ShippingBasis, ShippingRule
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, ProductId
 from cava.core.planning.infrastructure.fixture.planning_fixture import (
     FixtureRejected,
@@ -162,6 +162,33 @@ def test_a_free_shipping_threshold_is_read_into_the_shipping_rule() -> None:
     assert parsed(document).offer_catalog.shipping_rules_for(frozenset({KABUM})) == (
         ShippingRule(KABUM, Money.zero(), Money.of("300.00")),
     )
+
+
+@pytest.mark.parametrize(
+    ("charge", "expected"),
+    [("per_order", FeeCharge.PER_ORDER), ("per_item", FeeCharge.PER_ITEM), ("absent", FeeCharge.PER_ORDER)],
+)
+def test_a_charge_is_read_into_the_shipping_rule_and_defaults_to_per_order(charge: str, expected: FeeCharge) -> None:
+    document = copy.deepcopy(PINNED_EXAMPLE)
+    if charge != "absent":
+        document["order_groups"][0]["charge"] = charge
+
+    [rule] = parsed(document).offer_catalog.shipping_rules_for(frozenset({KABUM}))
+
+    assert (rule.charge, rule.basis) == (expected, ShippingBasis.RULE)
+
+
+def test_an_unknown_charge_is_rejected() -> None:
+    document = copy.deepcopy(PINNED_EXAMPLE)
+    document["order_groups"][0]["charge"] = "per_kilo"
+
+    assert "per_kilo" in rejection_of(document)
+
+
+def test_a_fixture_arrival_is_never_estimated() -> None:
+    [offer] = parsed(PINNED_EXAMPLE).offer_catalog.offers_for(frozenset({RYZEN}))
+
+    assert (offer.expected_arrival, offer.arrival_is_estimated) == (date(2026, 12, 24), False)
 
 
 @pytest.mark.parametrize("threshold", ["absent", None])

@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -45,13 +45,20 @@ from cava.core.identification.infrastructure.persistence.sqlite_product_reposito
 from cava.core.identification.infrastructure.persistence.sqlite_review_item_repository import (
     SqliteReviewItemRepository,
 )
-from cava.core.planning.domain.values import OrderGroup, PaymentMethod, ProductId
-from cava.core.planning.infrastructure.collected_offer_catalog import CollectedOfferCatalog, SourceShippingRate
+from cava.core.planning.domain.offer import FeeCharge, ShippingBasis, ShippingRule
+from cava.core.planning.domain.plan_problem import MissingShippingRules, PlanProblem
+from cava.core.planning.domain.shopping_list import Line
+from cava.core.planning.domain.source_shipping import SourceShippingEstimate, SourceShippingRate
+from cava.core.planning.domain.values import OrderGroup, PaymentMethod, ProductId, Quantity
+from cava.core.planning.infrastructure.collected_offer_catalog import CollectedOfferCatalog
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
 from cava.core.shared_kernel.money import Money
-from cava.core.shared_kernel.result import Ok
+from cava.core.shared_kernel.result import Err, Ok
 
 NOW = datetime(2026, 12, 20, 10, 0, 0, 123456, tzinfo=BUSINESS_TIME_ZONE)
+FRIDAY = datetime(2026, 12, 18, 9, 0, tzinfo=BUSINESS_TIME_ZONE)
+MONDAY = datetime(2026, 12, 21, 9, 0, tzinfo=BUSINESS_TIME_ZONE)
+KABUM_ESTIMATE = SourceShippingEstimate("Kabum", Money.of("45.00"), 2, 5)
 KABUM, MERCADO_LIVRE = Source(SourceId("kabum"), "Kabum"), Source(SourceId("mercado-livre"), "Mercado Livre")
 SOURCES = (KABUM, MERCADO_LIVRE)
 RATES = (
@@ -204,3 +211,181 @@ def test_an_empty_database_gives_nothing(engine: Engine) -> None:
     assert catalog.offers_for(frozenset()) == ()
     assert catalog.listings_awaiting_review_for(PLANNED) == 0
     assert catalog.failing_sources_for(frozenset({"Kabum"})) == frozenset()
+
+
+def record(
+    listings: ListingRepository,
+    listing: Listing,
+    *,
+    card_price: str = "300.00",
+    seen_at: datetime = NOW,
+    suspect: bool = False,
+) -> None:
+    run = CollectionRun.start(listing.source_id, NOW)
+    snapshot = PriceSnapshot(listing.listing_id, run.run_id, Money.of(card_price), None, None, seen_at, suspect)
+    listings.record(listing, snapshot)
+
+
+def an_in_memory_catalog(
+    listings: ListingRepository,
+    *,
+    rates: tuple[SourceShippingRate, ...] = RATES,
+    estimates: tuple[SourceShippingEstimate, ...] = (),
+) -> CollectedOfferCatalog:
+    return CollectedOfferCatalog(
+        listings,
+        InMemorySourceHealthRepository(),
+        InMemoryReviewItemRepository(InMemoryProductRepository()),
+        SOURCES,
+        rates,
+        estimates,
+    )
+
+
+def test_an_offer_arrives_from_the_estimate_of_its_source() -> None:
+    listings = InMemoryListingRepository()
+    record(listings, a_listing("1", KABUM, Seller("kabum", "KaBuM!")), seen_at=FRIDAY)
+    catalog = an_in_memory_catalog(listings, estimates=(KABUM_ESTIMATE,))
+
+    [offer] = catalog.offers_for(PLANNED)
+
+    assert (offer.expected_arrival, offer.arrival_is_estimated) == (date(2026, 12, 30), True)
+    [rule] = catalog.shipping_rules_for(frozenset({offer.order_group}))
+    assert (rule.fee, rule.free_shipping_threshold, rule.charge, rule.basis) == (
+        Money.of("25.00"),
+        Money.of("500.00"),
+        FeeCharge.PER_ORDER,
+        ShippingBasis.RULE,
+    )
+
+
+def test_the_arrival_comes_from_the_trusted_snapshot_after_a_suspect_one() -> None:
+    listings = InMemoryListingRepository()
+    listing = a_listing("1", KABUM, Seller("kabum", "KaBuM!"))
+    record(listings, listing, card_price="300.00", seen_at=FRIDAY)
+    record(listings, listing, card_price="250.00", seen_at=MONDAY, suspect=True)
+    catalog = an_in_memory_catalog(listings, estimates=(KABUM_ESTIMATE,))
+
+    [offer] = catalog.offers_for(PLANNED)
+
+    assert offer.unit_prices == {PaymentMethod.CARD: Money.of("300.00")}
+    assert (offer.expected_arrival, offer.arrival_is_estimated) == (date(2026, 12, 30), True)
+
+
+def test_two_sellers_of_one_source_share_the_estimate_each_from_its_own_snapshot() -> None:
+    listings = InMemoryListingRepository()
+    seller_a, seller_b = Seller("123", "Loja X"), Seller("456", "Loja X")
+    record(listings, a_listing("1", MERCADO_LIVRE, seller_a), seen_at=FRIDAY)
+    record(listings, a_listing("2", MERCADO_LIVRE, seller_b), seen_at=MONDAY)
+    estimate = SourceShippingEstimate("Mercado Livre", Money.of("45.00"), 2, 5)
+    catalog = an_in_memory_catalog(listings, rates=(), estimates=(estimate,))
+
+    offers = catalog.offers_for(PLANNED)
+
+    assert [(offer.order_group, offer.expected_arrival, offer.arrival_is_estimated) for offer in offers] == [
+        (OrderGroup("Mercado Livre", "Loja X (123)"), date(2026, 12, 30), True),
+        (OrderGroup("Mercado Livre", "Loja X (456)"), date(2026, 12, 31), True),
+    ]
+    assert catalog.shipping_rules_for(frozenset(offer.order_group for offer in offers)) == (
+        ShippingRule(
+            OrderGroup("Mercado Livre", "Loja X (123)"),
+            Money.of("45.00"),
+            None,
+            FeeCharge.PER_ORDER,
+            ShippingBasis.ESTIMATE,
+        ),
+        ShippingRule(
+            OrderGroup("Mercado Livre", "Loja X (456)"),
+            Money.of("45.00"),
+            None,
+            FeeCharge.PER_ORDER,
+            ShippingBasis.ESTIMATE,
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("estimates", "message"),
+    [
+        (
+            (SourceShippingEstimate("Amazon", Money.of("10.00"), 1, 1),),
+            "a shipping estimate for the unknown source Amazon",
+        ),
+        (
+            (
+                SourceShippingEstimate("Kabum", Money.of("10.00"), 1, 1),
+                SourceShippingEstimate("Kabum", Money.of("12.00"), 2, 2),
+            ),
+            "two shipping estimates for Kabum",
+        ),
+    ],
+    ids=["unknown", "duplicate"],
+)
+def test_a_shipping_estimate_for_an_unknown_or_repeated_source_is_rejected(
+    estimates: tuple[SourceShippingEstimate, ...], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        an_in_memory_catalog(InMemoryListingRepository(), estimates=estimates)
+
+
+def test_shipping_rules_take_the_rule_over_the_estimate_and_omit_a_source_with_neither() -> None:
+    listings = InMemoryListingRepository()
+    record(listings, a_listing("1", KABUM, Seller("kabum", "KaBuM!")))
+    record(listings, a_listing("2", MERCADO_LIVRE, Seller("123", "Loja X")))
+    catalog = an_in_memory_catalog(
+        listings,
+        rates=(
+            SourceShippingRate("Kabum", Money.of("25.00")),
+            SourceShippingRate("Mercado Livre", Money.of("19.90")),
+        ),
+        estimates=(KABUM_ESTIMATE,),
+    )
+    groups = frozenset({OrderGroup("Kabum"), OrderGroup("Mercado Livre", "Loja X"), OrderGroup("Amazon")})
+
+    assert catalog.shipping_rules_for(groups) == (
+        ShippingRule(OrderGroup("Kabum"), Money.of("25.00"), None, FeeCharge.PER_ORDER, ShippingBasis.RULE),
+        ShippingRule(
+            OrderGroup("Mercado Livre", "Loja X"),
+            Money.of("19.90"),
+            None,
+            FeeCharge.PER_ORDER,
+            ShippingBasis.RULE,
+        ),
+    )
+
+
+def test_a_source_without_rate_or_estimate_has_no_rule_and_no_arrival() -> None:
+    listings = InMemoryListingRepository()
+    record(listings, a_listing("1", KABUM, Seller("kabum", "KaBuM!")))
+    catalog = an_in_memory_catalog(listings, rates=(), estimates=())
+
+    [offer] = catalog.offers_for(PLANNED)
+    rules = catalog.shipping_rules_for(frozenset({offer.order_group}))
+
+    assert rules == ()
+    assert (offer.expected_arrival, offer.arrival_is_estimated) == (None, False)
+    result = PlanProblem.build(
+        [Line(1, "SSD", Quantity(1), (ProductId(str(SSD.value)),), False, ())],
+        (offer,),
+        rules,
+        planned_at=NOW,
+    )
+    assert isinstance(result, Err)
+    assert isinstance(result.error, MissingShippingRules)
+    assert result.error.order_groups == (OrderGroup("Kabum"),)
+
+
+def test_the_database_catalog_reads_the_shipping_estimates(engine: Engine) -> None:
+    run = CollectionRun.start(KABUM.source_id, NOW)
+    listing = a_listing("1", KABUM, Seller("kabum", "KaBuM!"))
+    snapshot = PriceSnapshot(listing.listing_id, run.run_id, Money.of("300.00"), None, None, FRIDAY, False)
+    SqliteCollectionRunRepository(engine).add(run)
+    SqliteListingRepository(engine).record(listing, snapshot)
+    catalog = build_collected_offer_catalog(engine, SOURCES, (), (KABUM_ESTIMATE,))
+
+    [offer] = catalog.offers_for(PLANNED)
+
+    assert (offer.expected_arrival, offer.arrival_is_estimated) == (date(2026, 12, 30), True)
+    assert [rule.basis for rule in catalog.shipping_rules_for(frozenset({offer.order_group}))] == [
+        ShippingBasis.ESTIMATE
+    ]

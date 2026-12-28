@@ -32,8 +32,8 @@ from cava.core.collection.infrastructure.persistence.sqlite_listing_repository i
 from cava.core.planning.domain.offer import Offer
 from cava.core.planning.domain.plan_problem import PlanProblem
 from cava.core.planning.domain.shopping_list import Line
+from cava.core.planning.domain.source_shipping import SourceShippingRate
 from cava.core.planning.domain.values import PaymentMethod, ProductId, Quantity
-from cava.core.planning.infrastructure.collected_offer_catalog import SourceShippingRate
 from cava.core.planning.infrastructure.in_memory import (
     InMemoryCashbackCatalog,
     InMemoryCouponCatalog,
