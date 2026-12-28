@@ -154,6 +154,21 @@ def test_without_a_usable_code_the_brand_and_model_find_the_only_product_with_th
     assert line == accepted(CORE, ignored=() if ean is None else (ean,))
 
 
+def test_a_brand_and_model_that_are_not_equal_create_a_product_even_when_close() -> None:
+    world = World(CORE)
+
+    [line] = world.resolve((RequestedItem(brand="Intel", model="Core i5 12400"),))
+
+    [product] = world.products.added
+    assert (product.name, line.created_product_ids, line.product_ids) == (
+        "Intel Core i5 12400",
+        (product.product_id.value,),
+        (product.product_id.value,),
+    )
+    assert world.products.get(CORE.product_id) == CORE
+    assert world.watched.list_all() == (WatchedProduct(product.product_id.value, NOW),)
+
+
 # Codes that cannot be used
 
 

@@ -107,3 +107,40 @@ Feature: Shopping-list lines by product identifiers
     When a list with a blank name and the unknown EAN "4711081234562" is sent
     Then the request is refused as an invalid shopping list
     And nothing is created, watched or saved
+
+  Scenario: A text candidate never resolves a line by itself
+    Given product "P1" is "WD Black SN770 1TB" with brand "WD" and model "Black SN770 1TB"
+    And listing "L1" is shown as "WD BLACK SN770 2TB NVMe"
+    When the listings are collected and identified
+    Then L1 is "doubtful" and has no product
+    And the queue asks about L1 with the candidates "P1 by TEXT"
+    When a list with this row is planned
+      | qty | brand | model          |
+      | 1   | WD    | Black SN770 2TB |
+    Then line 1 creates and accepts the product "WD Black SN770 2TB"
+    And the plan has no orders and is listed as incomplete
+
+  Scenario: Creating a product opens review items for close listings
+    Given product "P1" is "WD Black SN770 1TB" with EAN "0730143314442"
+    And listing "L1" is shown as "WD BLACK SN770 2TB NVMe"
+    When the listings are collected
+    Then the queue is empty
+    When a list with these rows is planned
+      | qty | EAN           | brand | model    |
+      | 1   | 4711081234562 | Galax | RTX 4070 |
+      | 1   | 0730143314442 |       |          |
+    Then the queue asks about L1 with the candidates "P1 by TEXT"
+    And the plan shows 1 listing awaiting review
+
+  Scenario: A remembered answer still wins when planning creates a product
+    Given product "P1" is "WD Black SN770 1TB"
+    And listing "L1" is shown as "WD BLACK SN770 2TB NVMe"
+    When the listings are collected and identified
+    And a person answers "same" as "P1" about L1
+    Then L1 is linked to "P1" with basis "ANSWER"
+    And the queue is empty
+    When a list with this row is planned
+      | qty | EAN           | brand | model    |
+      | 1   | 4711081234562 | Galax | RTX 4070 |
+    Then L1 is linked to "P1" with basis "ANSWER"
+    And the queue is empty
