@@ -401,7 +401,8 @@ sellers          (id, source_id, external_id)
 listings         (id, source_id, seller_id, product_id, url, condition, max_per_customer)
 price_snapshots  (listing_id, seen_at, price_card, price_pix, stock)
 coupons          (id, source_id, code, type, value, cap, min_order, eligibility, stackable, expires_at, verified_at)
-cashback_rules   (id, source_id, provider, percent, cap, min_order, valid_until)
+cashback_rules   (id, source, provider, provider_key, kind, percent, cap, minimum, valid_until, void_with_outside_coupons, origin manual|portal, version, created_at, ended_at; one current version per source and provider)
+cashback_providers (provider_key, provider, enabled, changed_at) + cashback_provider_changes (append-only log)
 shopping_lists   (id, name, constraints, mode: purchase/quote, deadline, request_id, batch_id)
 list_lines       (list_id, quantity, acceptable product_ids, used_allowed, refs, rejection)
 plans            (id, list_id, version, created_at, pay_now, cashback, total, deadline_met, data_as_of, listings_awaiting_review, orders JSON with shipping basis per order and expected arrival and estimated mark per item)
@@ -489,8 +490,12 @@ class SourceConnectors(Protocol):
 class CouponProvider(Protocol):
     def fetch(self, source_id: str) -> list[Coupon]: ...
 
+class CashbackProviders(Protocol):
+    def names(self) -> tuple[str, ...]: ...
+    def open(self, name: str) -> AbstractContextManager[CashbackProvider]: ...  # one run of one portal
+
 class CashbackProvider(Protocol):
-    def fetch(self, source_id: str) -> list[CashbackRule]: ...
+    def fetch(self) -> Result[tuple[PortalRate, ...], CashbackFetchFailure]: ...  # every store the portal lists, one read
 
 class ProductMatcher(Protocol):
     def match(self, identifiers: ProductIdentifiers) -> Linked | Conflict | Unmatched: ...  # by codes only
@@ -528,6 +533,10 @@ Domain objects are plain dataclasses with no imports from adapters. Money is alw
 | `ResolveProducts` | per line, its items (EAN, MPN, brand, model) | per line: products, those created, ignored codes, or the rejection; every accepted product is watched |
 | `ReadShoppingList` | pasted text or file bytes | the lines, or every problem with its row number; creates nothing |
 | `CreateBuyPlan` | shopping list (lines by product id or by identifiers, mode, deadline, refs), options | what the identifiers of each line turned out to be, and `BuyPlan` (orders, coupons, payment, shipping, cashback, extras, expected arrivals, deadline met, unfulfillable lines, saving, listings awaiting review), from collected offers or the JSON fixture; published if it came from Kafka |
+| `AddCashbackRule` | source, provider, kind, percent, optional cap, minimum, last valid day, void flag | rule added, changed (new version) or unchanged; refused when invalid, unknown source or provider kind conflict |
+| `SetCashbackEnabled` | provider, on or off | the switch (rules and versions stay); one logged change per real change |
+| `RefreshCashbackRules` | portal name | counts: added, changed, unchanged, ended, skipped (manual wins), ignored stores, unreadable entries; or the failure, with nothing changed |
+| `ListCashbackRules` | include history | rules with origin, version, validity and whether their provider is on |
 | `MonitorWatchlists` | schedule tick | collections run, plans refreshed, alerts raised |
 | `RaiseAlert` | alert rule result | alert stored + sent to every enabled channel |
 | `ReviewMatch` (`ListReviewItems`, `AnswerReviewItem`) | review item, and the person's same/different/new/ignore | open items with their candidates; answer saved, applied at once and reused until the codes change |

@@ -8,7 +8,7 @@ from cava.core.collection.application.handlers.collect_offers_handler import Col
 from cava.core.collection.application.handlers.list_sources_health_handler import ListSourcesHealthHandler
 from cava.core.collection.application.ports.source_connectors import SourceConnectors
 from cava.core.collection.application.queries.list_sources_health import ListSourcesHealth
-from cava.core.collection.domain.source import Source
+from cava.core.collection.domain.source import Source, SourceId
 from cava.core.collection.infrastructure.browser.browser_settings import BrowserSettings
 from cava.core.collection.infrastructure.browser.playwright_source_connectors import PlaywrightSourceConnectors
 from cava.core.collection.infrastructure.connectors.kabum.kabum_connector import KABUM, KabumConnector
@@ -24,6 +24,28 @@ from cava.core.collection.infrastructure.persistence.sqlite_collection_run_repos
 from cava.core.collection.infrastructure.persistence.sqlite_listing_repository import SqliteListingRepository
 from cava.core.collection.infrastructure.persistence.sqlite_source_health_repository import (
     SqliteSourceHealthRepository,
+)
+from cava.core.discounts.application.commands.add_cashback_rule import AddCashbackRule
+from cava.core.discounts.application.commands.refresh_cashback_rules import RefreshCashbackRules
+from cava.core.discounts.application.commands.set_cashback_enabled import SetCashbackEnabled
+from cava.core.discounts.application.handlers.add_cashback_rule_handler import AddCashbackRuleHandler
+from cava.core.discounts.application.handlers.list_cashback_rules_handler import ListCashbackRulesHandler
+from cava.core.discounts.application.handlers.refresh_cashback_rules_handler import RefreshCashbackRulesHandler
+from cava.core.discounts.application.handlers.set_cashback_enabled_handler import SetCashbackEnabledHandler
+from cava.core.discounts.application.ports.cashback_providers import CashbackProviders
+from cava.core.discounts.application.queries.list_cashback_rules import ListCashbackRules
+from cava.core.discounts.infrastructure.in_memory import InMemoryCashbackProviders
+from cava.core.discounts.infrastructure.known_sources import SourceNames
+from cava.core.discounts.infrastructure.persistence.sqlite_cashback_rule_repository import (
+    SqliteCashbackRuleRepository,
+)
+from cava.core.discounts.infrastructure.providers.meliuz.meliuz_cashback_provider import (
+    MELIUZ,
+    MeliuzCashbackProvider,
+)
+from cava.core.discounts.infrastructure.providers.playwright_cashback_providers import (
+    CashbackPortal,
+    PlaywrightCashbackProviders,
 )
 from cava.core.identification.application.commands.answer_review_item import AnswerReviewItem
 from cava.core.identification.application.commands.identify_product import IdentifyProduct
@@ -64,6 +86,7 @@ from cava.core.planning.application.queries.read_shopping_list import ReadShoppi
 from cava.core.planning.domain.source_shipping import SourceShippingEstimate, SourceShippingRate
 from cava.core.planning.infrastructure.collected_offer_catalog import CollectedOfferCatalog
 from cava.core.planning.infrastructure.csv_shopping_list_reader import CsvShoppingListReader
+from cava.core.planning.infrastructure.discounts_cashback_catalog import DiscountsCashbackCatalog
 from cava.core.planning.infrastructure.identified_product_resolver import IdentifiedProductResolver
 from cava.core.planning.infrastructure.persistence.sqlite_buy_plan_repository import SqliteBuyPlanRepository
 from cava.core.planning.infrastructure.persistence.sqlite_shopping_list_repository import (
@@ -73,6 +96,8 @@ from cava.core.planning.infrastructure.solver.highs_plan_solver import HighsPlan
 from cava.core.shared_kernel.business_calendar import BusinessCalendar
 from cava.core.shared_kernel.clock import Clock
 from cava.core.shared_kernel.messaging import Mediator
+
+_NO_PORTALS = InMemoryCashbackProviders({})
 
 
 def build_mediator(
@@ -84,6 +109,7 @@ def build_mediator(
     cashback_catalog: CashbackCatalog,
     source_connectors: SourceConnectors,
     text_match_policy: TextMatchPolicy | None = None,
+    cashback_providers: CashbackProviders | None = None,
 ) -> Mediator:
     mediator = MediatrMediator()
     # Each bounded context registers its handlers here as it arrives.
@@ -98,6 +124,7 @@ def build_mediator(
         IdentifiedProductResolver(resolve_products),
     )
     _register_offer_collection(mediator, engine, clock, source_connectors)
+    _register_cashback_rules(mediator, engine, clock, source_connectors, cashback_providers or _NO_PORTALS)
     return mediator
 
 
@@ -110,6 +137,17 @@ def build_source_connectors(settings: BrowserSettings, clock: Clock) -> SourceCo
         MERCADO_LIVRE: MercadoLivreConnector,
     }
     return PlaywrightSourceConnectors(settings, clock, connectors)
+
+
+def build_cashback_providers(settings: BrowserSettings, clock: Clock) -> CashbackProviders:
+    """Build it once and keep it while the app is open: it holds each portal's wait between pages."""
+    meliuz = CashbackPortal(MELIUZ, SourceId("meliuz"), MeliuzCashbackProvider)
+    return PlaywrightCashbackProviders(settings, clock, (meliuz,))
+
+
+def build_discounts_cashback_catalog(engine: Engine) -> CashbackCatalog:
+    """Plans earn the cashback rules that were typed in or read from a portal."""
+    return DiscountsCashbackCatalog(SqliteCashbackRuleRepository(engine))
 
 
 def build_collected_offer_catalog(
@@ -197,3 +235,20 @@ def _register_product_identification(
     mediator.register(AnswerReviewItem, AnswerReviewItemHandler(review_items, products, listings, judge, clock))
     mediator.register(ListReviewItems, ListReviewItemsHandler(review_items, listings, products))
     return resolve_products
+
+
+def _register_cashback_rules(
+    mediator: MediatrMediator,
+    engine: Engine,
+    clock: Clock,
+    source_connectors: SourceConnectors,
+    cashback_providers: CashbackProviders,
+) -> None:
+    rules = SqliteCashbackRuleRepository(engine)
+    known_sources = SourceNames(source_connectors)
+    mediator.register(AddCashbackRule, AddCashbackRuleHandler(rules, known_sources, clock))
+    mediator.register(SetCashbackEnabled, SetCashbackEnabledHandler(rules, clock))
+    mediator.register(
+        RefreshCashbackRules, RefreshCashbackRulesHandler(rules, cashback_providers, known_sources, clock)
+    )
+    mediator.register(ListCashbackRules, ListCashbackRulesHandler(rules))

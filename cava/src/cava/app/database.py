@@ -8,6 +8,7 @@ from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.pool import ConnectionPoolEntry
 
 import cava.core.collection.infrastructure.persistence.migrations as collection_migrations
+import cava.core.discounts.infrastructure.persistence.migrations as discounts_migrations
 import cava.core.identification.infrastructure.persistence.migrations as identification_migrations
 import cava.core.monitoring.infrastructure.persistence.migrations as monitoring_migrations
 import cava.core.planning.infrastructure.persistence.migrations as planning_migrations
@@ -20,6 +21,7 @@ MIGRATION_VERSION_LOCATIONS: tuple[str, ...] = (
     str(Path(collection_migrations.__file__).parent),
     str(Path(identification_migrations.__file__).parent),
     str(Path(monitoring_migrations.__file__).parent),
+    str(Path(discounts_migrations.__file__).parent),
 )
 
 _ALEMBIC_ENVIRONMENT = Path(__file__).parent / "migrations"
