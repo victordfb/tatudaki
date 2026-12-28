@@ -1,5 +1,5 @@
 import os
-from pathlib import Path
+from pathlib import Path, PurePath
 
 import pytest
 from alembic import command
@@ -104,6 +104,5 @@ def test_the_migration_is_its_own_branch_with_no_parent() -> None:
 
 
 def test_the_discounts_migrations_folder_is_registered() -> None:
-    assert any(
-        location.endswith("discounts/infrastructure/persistence/migrations") for location in MIGRATION_VERSION_LOCATIONS
-    )
+    expected = ("discounts", "infrastructure", "persistence", "migrations")
+    assert any(PurePath(location).parts[-len(expected) :] == expected for location in MIGRATION_VERSION_LOCATIONS)
