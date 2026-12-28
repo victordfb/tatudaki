@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org" xmlns:layout="http://www.ultraq.net.nz/thymeleaf/layout">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title layout:title-pattern="$CONTENT_TITLE · $LAYOUT_TITLE" th:text="#{layout.brand}">TatuDaki</title>
+    <link rel="stylesheet" th:href="@{/css/app.css}">
+    <script defer th:src="@{/webjars/htmx.org/dist/htmx.min.js}"></script>
+    <script defer th:src="@{/webjars/alpinejs/dist/cdn.min.js}"></script>
+    <th:block layout:fragment="head-extras"></th:block>
+</head>
+<body class="bg-white">
+<header>
+    <a th:href="@{/}" th:text="#{layout.brand}"></a>
+    <th:block layout:fragment="header-extras"></th:block>
+</header>
+<main layout:fragment="content"></main>
+<footer>
+    <p th:text="#{layout.footer}"></p>
+</footer>
+<th:block layout:fragment="scripts"></th:block>
+</body>
+</html>

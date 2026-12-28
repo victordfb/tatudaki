@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org" xmlns:layout="http://www.ultraq.net.nz/thymeleaf/layout"
+      layout:decorate="~{layout/storefront}">
+<head>
+    <title th:text="#{error.404.title}"></title>
+</head>
+<body>
+<main layout:fragment="content">
+    <h1 th:text="#{error.404.title}"></h1>
+    <p th:text="#{error.404.message}"></p>
+    <a th:href="@{/}" th:text="#{error.back}"></a>
+</main>
+</body>
+</html>

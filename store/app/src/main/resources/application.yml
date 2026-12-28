@@ -15,6 +15,19 @@ spring:
   flyway:
     enabled: true
     baseline-on-migrate: false
+  thymeleaf:
+    cache: true
+  web:
+    resources:
+      chain:
+        enabled: true
+
+server:
+  error:
+    include-message: never
+    include-stacktrace: never
+    include-exception: never
+    include-binding-errors: never
 
 management:
   endpoints:
@@ -27,6 +40,8 @@ spring:
   config:
     activate:
       on-profile: dev
+  thymeleaf:
+    cache: false
   datasource:
     url: ${STORE_DB_URL:jdbc:postgresql://localhost:5432/tatudaki_store_dev}
     username: ${STORE_DB_USER:tatudaki_store_dev}

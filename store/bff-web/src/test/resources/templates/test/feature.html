@@ -1,0 +1,4 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<body><div id="guarded" th:if="${@features.enabled('sample')}">guarded content</div><p>always</p></body>
+</html>
