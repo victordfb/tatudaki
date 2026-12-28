@@ -25,6 +25,15 @@ from cava.core.collection.infrastructure.persistence.sqlite_listing_repository i
 from cava.core.collection.infrastructure.persistence.sqlite_source_health_repository import (
     SqliteSourceHealthRepository,
 )
+from cava.core.discounts.application.commands.add_coupon import AddCoupon
+from cava.core.discounts.application.commands.mark_coupon_failed import MarkCouponFailed
+from cava.core.discounts.application.commands.verify_coupon import VerifyCoupon
+from cava.core.discounts.application.handlers.add_coupon_handler import AddCouponHandler
+from cava.core.discounts.application.handlers.list_coupons_handler import ListCouponsHandler
+from cava.core.discounts.application.handlers.mark_coupon_failed_handler import MarkCouponFailedHandler
+from cava.core.discounts.application.handlers.verify_coupon_handler import VerifyCouponHandler
+from cava.core.discounts.application.queries.list_coupons import ListCoupons
+from cava.core.discounts.infrastructure.persistence.sqlite_coupon_repository import SqliteCouponRepository
 from cava.core.identification.application.commands.answer_review_item import AnswerReviewItem
 from cava.core.identification.application.commands.identify_product import IdentifyProduct
 from cava.core.identification.application.commands.resolve_products import ResolveProducts
@@ -61,6 +70,7 @@ from cava.core.planning.application.ports.product_resolver import ProductResolve
 from cava.core.planning.application.queries.get_plan import GetPlan
 from cava.core.planning.application.queries.list_plans import ListPlans
 from cava.core.planning.application.queries.read_shopping_list import ReadShoppingList
+from cava.core.planning.domain.coupon import CouponPriceBaseRule
 from cava.core.planning.infrastructure.collected_offer_catalog import CollectedOfferCatalog, SourceShippingRate
 from cava.core.planning.infrastructure.csv_shopping_list_reader import CsvShoppingListReader
 from cava.core.planning.infrastructure.identified_product_resolver import IdentifiedProductResolver
@@ -69,6 +79,7 @@ from cava.core.planning.infrastructure.persistence.sqlite_shopping_list_reposito
     SqliteShoppingListRepository,
 )
 from cava.core.planning.infrastructure.solver.highs_plan_solver import HighsPlanSolver
+from cava.core.planning.infrastructure.stored_coupon_catalog import StoredCouponCatalog
 from cava.core.shared_kernel.clock import Clock
 from cava.core.shared_kernel.messaging import Mediator
 
@@ -96,6 +107,7 @@ def build_mediator(
         IdentifiedProductResolver(resolve_products),
     )
     _register_offer_collection(mediator, engine, clock, source_connectors)
+    _register_discounts(mediator, engine, clock)
     return mediator
 
 
@@ -121,6 +133,19 @@ def build_collected_offer_catalog(
         sources,
         shipping_rates,
     )
+
+
+def build_stored_coupon_catalog(engine: Engine, price_bases: Iterable[CouponPriceBaseRule] = ()) -> CouponCatalog:
+    """Plans with the coupons people entered; `AddCoupon`, `VerifyCoupon` and `MarkCouponFailed` change them."""
+    return StoredCouponCatalog(SqliteCouponRepository(engine), price_bases)
+
+
+def _register_discounts(mediator: MediatrMediator, engine: Engine, clock: Clock) -> None:
+    coupons = SqliteCouponRepository(engine)
+    mediator.register(AddCoupon, AddCouponHandler(coupons, clock))
+    mediator.register(VerifyCoupon, VerifyCouponHandler(coupons, clock))
+    mediator.register(MarkCouponFailed, MarkCouponFailedHandler(coupons, clock))
+    mediator.register(ListCoupons, ListCouponsHandler(coupons, clock))
 
 
 def _register_buy_planning(

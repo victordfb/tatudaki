@@ -60,6 +60,9 @@ def engine(tmp_path: Path) -> Engine:
     return create_database_engine(tmp_path / "cava.db")
 
 
+DISCOUNTS_TABLES = {"coupons", "coupon_events", "coupon_eligible_products"}
+
+
 def migrate(engine: Engine, revision: str, *, down: bool = False) -> None:
     config = Config()
     config.set_main_option("script_location", str(Path(database.__file__).parent / "migrations"))
@@ -89,7 +92,7 @@ def rows_of(engine: Engine, tables: set[str]) -> dict[str, list[tuple[object, ..
 
 def older_rows_of(engine: Engine) -> dict[str, list[tuple[object, ...]]]:
     """Everything outside the identification branch."""
-    return rows_of(engine, tables_of(engine) - IDENTIFICATION_TABLES - {"alembic_version"})
+    return rows_of(engine, tables_of(engine) - IDENTIFICATION_TABLES - DISCOUNTS_TABLES - {"alembic_version"})
 
 
 def store_older_data(engine: Engine) -> Listing:
@@ -133,8 +136,14 @@ def test_the_branch_comes_and_goes_without_touching_older_data(engine: Engine) -
 
     upgrade_database(engine)
 
-    assert tables_of(engine) == tables | IDENTIFICATION_TABLES
-    assert revisions_of(engine) == {"planning_0010", "collection_0002", "monitoring_0001", "identification_0002"}
+    assert tables_of(engine) == tables | IDENTIFICATION_TABLES | DISCOUNTS_TABLES
+    assert revisions_of(engine) == {
+        "planning_0010",
+        "collection_0002",
+        "monitoring_0001",
+        "identification_0002",
+        "discounts_0001",
+    }
     assert older_rows_of(engine) == before
 
     product = Product(ProductId.new(), "Ryzen", ProductIdentifiers.from_texts(("0730143314442",), "AMD", mpn="100-1"))
@@ -144,8 +153,8 @@ def test_the_branch_comes_and_goes_without_touching_older_data(engine: Engine) -
 
     migrate(engine, "identification@base", down=True)
 
-    assert tables_of(engine) == tables
-    assert revisions_of(engine) == {"planning_0010", "collection_0002", "monitoring_0001"}
+    assert tables_of(engine) == tables | DISCOUNTS_TABLES
+    assert revisions_of(engine) == {"planning_0010", "collection_0002", "monitoring_0001", "discounts_0001"}
     assert older_rows_of(engine) == before
 
     upgrade_database(engine)
@@ -193,7 +202,7 @@ def test_the_review_tables_come_and_go_and_only_unreadable_decisions_are_lost(en
 
     upgrade_database(engine)
 
-    assert tables_of(engine) - {"alembic_version"} == older_tables | REVIEW_TABLES
+    assert tables_of(engine) - {"alembic_version"} == older_tables | REVIEW_TABLES | DISCOUNTS_TABLES
     assert rows_of(engine, older_tables) == before
     assert SqliteReviewItemRepository(engine).open_items() == ()
 
@@ -210,9 +219,15 @@ def test_the_review_tables_come_and_go_and_only_unreadable_decisions_are_lost(en
 
     migrate(engine, "identification_0001", down=True)
 
-    assert tables_of(engine) - {"alembic_version"} == older_tables
+    assert tables_of(engine) - {"alembic_version"} == older_tables | DISCOUNTS_TABLES
     assert rows_of(engine, older_tables) == before
-    assert revisions_of(engine) == {"planning_0010", "collection_0002", "monitoring_0001", "identification_0001"}
+    assert revisions_of(engine) == {
+        "planning_0010",
+        "collection_0002",
+        "monitoring_0001",
+        "identification_0001",
+        "discounts_0001",
+    }
 
     upgrade_database(engine)
     assert SqliteReviewItemRepository(engine).open_items() == ()
