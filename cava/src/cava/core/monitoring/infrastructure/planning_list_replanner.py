@@ -4,6 +4,7 @@ from cava.core.planning.application.commands.create_buy_plan import MissingShipp
 from cava.core.planning.application.commands.replan_shopping_list import (
     ReplanShoppingList,
     ReplanShoppingListError,
+    ShoppingListNotReplannable,
     ShoppingListReplanned,
     UnknownShoppingList,
 )
@@ -37,6 +38,8 @@ def _kind_of(error: ReplanShoppingListError) -> str:
     match error:
         case UnknownShoppingList():
             return "unknown_shopping_list"
+        case ShoppingListNotReplannable():
+            return "not_replannable"
         case MissingShippingFees():
             return "missing_shipping_fees"
         case PlanningFailed():

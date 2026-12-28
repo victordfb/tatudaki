@@ -73,7 +73,8 @@ type = "forbidden"
 source_modules = ["cava.core.shared_kernel"]
 forbidden_modules = [
   "cava.core.collection", "cava.core.identification", "cava.core.discounts",
-  "cava.core.planning", "cava.core.monitoring", "cava.core.integration", "cava.core.alerts",
+  "cava.core.planning", "cava.core.monitoring", "cava.core.purchasing", "cava.core.integration",
+  "cava.core.alerts",
   "cava.desktop", "cava.app",
   "sqlalchemy", "alembic", "highspy", "mediatr", "PySide6", "shiboken6", "playwright", "protego",
   "confluent_kafka", "httpx", "requests",
@@ -112,6 +113,6 @@ name = "Bounded-context domains are independent"
 type = "independence"
 modules = [
   "cava.core.collection.domain", "cava.core.identification.domain", "cava.core.discounts.domain",
-  "cava.core.planning.domain", "cava.core.monitoring.domain", "cava.core.integration.domain",
-  "cava.core.alerts.domain",
+  "cava.core.planning.domain", "cava.core.monitoring.domain", "cava.core.purchasing.domain",
+  "cava.core.integration.domain", "cava.core.alerts.domain",
 ]

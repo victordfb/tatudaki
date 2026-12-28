@@ -1,4 +1,4 @@
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 
@@ -116,6 +116,47 @@ def expected_arrival_of(
         is_estimated = False
     total_business_days = estimate.handling_business_days + shipping_days
     return ExpectedArrival(calendar.to_calendar_date(collected_at, total_business_days), is_estimated)
+
+
+ACTUALS_WINDOW = 5  # the newest recorded purchases of a source that correct its estimate (Q51 D13)
+MINIMUM_ACTUALS = 3  # recorded fees, or arrivals, needed before they replace the file's value
+
+
+@dataclass(frozen=True, slots=True)
+class ShippingActual:
+    """What one recorded purchase really paid for shipping and waited, when the person said so."""
+
+    fee: Money | None = None
+    business_days: int | None = None  # from the day it was placed to the day it arrived
+
+
+def adjusted_estimate(base: SourceShippingEstimate, actuals: Sequence[ShippingActual]) -> SourceShippingEstimate:
+    """The hand-filled estimate corrected by what recorded purchases really paid and waited, newest first.
+
+    Of the newest `ACTUALS_WINDOW` actuals, the fee becomes the median of the fees when at least `MINIMUM_ACTUALS` are
+    known; the shipping days become the median of the business days from order to arrival minus the handling days,
+    never below zero, on the same condition. Anything else keeps the file's value (Q51 D13).
+    """
+    recent = actuals[:ACTUALS_WINDOW]
+    recent_fees = [actual.fee for actual in recent if actual.fee is not None]
+    recent_days = [actual.business_days for actual in recent if actual.business_days is not None]
+    fee = base.fee
+    if len(recent_fees) >= MINIMUM_ACTUALS:
+        sorted_fees = sorted(recent_fees)
+        middle = len(sorted_fees) // 2
+        if len(sorted_fees) % 2:
+            fee = sorted_fees[middle]
+        else:
+            fee = Money.rounded_half_up((sorted_fees[middle - 1].amount + sorted_fees[middle].amount) / 2)
+    shipping_days = base.shipping_business_days
+    if len(recent_days) >= MINIMUM_ACTUALS:
+        sorted_days = sorted(recent_days)
+        middle = len(sorted_days) // 2
+        median_days = (
+            sorted_days[middle] if len(sorted_days) % 2 else (sorted_days[middle - 1] + sorted_days[middle] + 1) // 2
+        )
+        shipping_days = max(0, median_days - base.handling_business_days)
+    return SourceShippingEstimate(base.source, fee, base.handling_business_days, shipping_days)
 
 
 def _check_days(days: int, kind: str, owner: str) -> None:

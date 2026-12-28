@@ -120,3 +120,42 @@ def test_to_calendar_date_uses_the_sao_paulo_local_date() -> None:
 def test_to_calendar_date_rejects_naive_datetimes() -> None:
     with pytest.raises(ValueError, match="naive"):
         BusinessCalendar().to_calendar_date(datetime(2026, 12, 22, 1, 0), 1)
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "expected"),
+    [
+        (date(2026, 12, 21), date(2026, 12, 21), 0),  # same day
+        (date(2026, 12, 18), date(2026, 12, 21), 1),  # Friday to Monday
+        (date(2026, 12, 21), date(2026, 12, 22), 1),
+        (date(2026, 12, 21), date(2026, 12, 29), 5),  # Natal on the 25th and the weekend are skipped
+        (date(2026, 12, 24), date(2026, 12, 28), 1),  # Natal and the weekend in between
+        (date(2026, 12, 18), date(2026, 12, 19), 1),  # a Saturday counts up to the next business day
+        (date(2026, 12, 18), date(2026, 12, 20), 1),  # a Sunday too
+        (date(2026, 12, 19), date(2026, 12, 20), 1),  # starting on a weekend
+        (date(2026, 12, 19), date(2026, 12, 19), 0),
+    ],
+)
+def test_business_days_between_counts_the_business_days_after_the_start(start: date, end: date, expected: int) -> None:
+    assert BusinessCalendar().business_days_between(start, end) == expected
+
+
+def test_business_days_between_goes_over_a_holiday_and_an_extra_holiday() -> None:
+    calendar = BusinessCalendar(extra_holidays=[date(2026, 12, 22)])
+
+    assert calendar.business_days_between(date(2026, 12, 21), date(2026, 12, 23)) == 1  # 22nd is skipped
+    assert calendar.business_days_between(date(2026, 12, 21), date(2026, 12, 24)) == 2  # 22nd skipped: 23rd, 24th
+
+
+def test_business_days_between_refuses_an_end_before_the_start() -> None:
+    with pytest.raises(ValueError, match="before start"):
+        BusinessCalendar().business_days_between(date(2026, 12, 22), date(2026, 12, 21))
+
+
+@pytest.mark.parametrize("start", [date(2026, 12, 18), date(2026, 12, 19), date(2026, 12, 23), date(2027, 1, 1)])
+def test_business_days_between_is_the_inverse_of_add_business_days(start: date) -> None:
+    calendar = BusinessCalendar()
+
+    for business_days in range(31):
+        arrival = calendar.add_business_days(start, business_days)
+        assert calendar.business_days_between(start, arrival) == business_days

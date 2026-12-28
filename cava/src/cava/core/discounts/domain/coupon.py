@@ -101,6 +101,21 @@ class CouponIsExpired:
     expired_at: datetime
 
 
+class CouponUseOutcome(StrEnum):
+    VERIFIED = "verified"
+    ALREADY_VERIFIED_LATER = "already_verified_later"
+    SUPERSEDED = "superseded"
+
+
+@dataclass(frozen=True, slots=True)
+class CouponUse:
+    """What a purchase did to a coupon; the event is set only when the coupon changed."""
+
+    outcome: CouponUseOutcome
+    coupon: Coupon
+    event: CouponEvent | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class Coupon:
     """A coupon someone gave to Cava, with how it got here and whether it worked (BR-DSC-1, BR-DSC-4)."""
@@ -233,6 +248,26 @@ class Coupon:
         event = CouponEvent(self.coupon_id.value, CouponEventKind.VERIFIED, now, by)
         verified = replace(self, verification=CouponVerificationState.VERIFIED, verified_at=now)
         return Ok((verified, event))
+
+    def verify_by_use(
+        self, by: str, used_at: datetime, last_failure_at: datetime | None, note: str | None = None
+    ) -> Result[CouponUse, CouponIsExpired]:
+        """A purchase placed at `used_at` proves the code worked then (BR-DSC-4). It never moves a verification back
+        and never undoes a failure noted after the purchase."""
+        if self.is_expired_at(used_at):
+            assert self.expires_at is not None
+            return Err(CouponIsExpired(self.coupon_id, self.expires_at))
+        if last_failure_at is not None and last_failure_at > used_at:
+            return Ok(CouponUse(CouponUseOutcome.SUPERSEDED, self))
+        if (
+            self.verification is CouponVerificationState.VERIFIED
+            and self.verified_at is not None
+            and self.verified_at >= used_at
+        ):
+            return Ok(CouponUse(CouponUseOutcome.ALREADY_VERIFIED_LATER, self))
+        event = CouponEvent(self.coupon_id.value, CouponEventKind.VERIFIED, used_at, by, note)
+        verified = replace(self, verification=CouponVerificationState.VERIFIED, verified_at=used_at)
+        return Ok(CouponUse(CouponUseOutcome.VERIFIED, verified, event))
 
     def mark_failed(self, by: str, now: datetime, note: str | None = None) -> tuple[Coupon, CouponEvent]:
         event = CouponEvent(self.coupon_id.value, CouponEventKind.FAILED, now, by, note)

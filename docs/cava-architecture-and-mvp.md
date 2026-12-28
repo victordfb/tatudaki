@@ -357,7 +357,7 @@ cava/
   src/cava/
     core/
       shared_kernel/       Result, dispatch port, money, calendar, clock
-      <context>/           collection, identification, discounts, planning, monitoring, integration
+      <context>/           collection, identification, discounts, planning, purchasing, monitoring, integration
         domain/            entities and pure rules (no imports from outside)
         application/       commands, queries, handlers, ports
         infrastructure/    adapters of the ports: connectors, solver, persistence, messaging...
@@ -408,7 +408,9 @@ cashback_providers (provider_key, provider, enabled, changed_at) + cashback_prov
 shopping_lists   (id, name, constraints, mode: purchase/quote, deadline, request_id, batch_id)
 list_lines       (list_id, quantity, acceptable product_ids, used_allowed, refs, rejection)
 plans            (id, list_id, version, created_at, pay_now, cashback, total, deadline_met, data_as_of, listings_awaiting_review, orders JSON with shipping basis per order and expected arrival and estimated mark per item)
-purchases        (plan_id, source_order, amount_paid, tracking, placed_at)
+purchase_lists   (shopping_list_id, status to_buy|dismissed, origin desktop, marked_at, marked_by, frozen_at, dismissed_at/by/reason)  ← purchasing_0001
+purchases        (id, shopping_list_id, plan_id, order_number, source, seller, planned_total, planned_shipping, amount_paid, deviation_amount/percent, placed_at, recorded_at, recorded_by, coupon_codes, tracking, shipping_paid + deviation, arrived_on, arrival_business_days)  ← never deleted or changed, only the arrival is added
+purchase_items   (purchase_id, item_number, offer_id, line_number, quantity)  ← snapshot of what the order bought
 processed_msgs   (message_id, processed_at)                       ← idempotent consumer
 outbox           (id, topic, key, payload, created_at, published_at)
 watched_products (product_id, watched_since)                      ← every product a shopping list named by identifiers
@@ -567,7 +569,13 @@ Domain objects are plain dataclasses with no imports from adapters. Money is alw
 | `MonitorWatchlists` (M3-1: `TickSchedule`, `RunMonitoringNow`, `ExecuteMonitoringRun`, `ListMonitoringRuns`) | schedule tick, or a manual run | one run: a result per source and per saved list, status `Completed`, `Partially failed`, `Failed` or `Skipped`; connector alerts follow each run (M3-2) |
 | `RaiseAlert` | alert rule result | alert stored + sent to every enabled channel |
 | `ReviewMatch` (`ListReviewItems`, `AnswerReviewItem`) | review item, and the person's same/different/new/ignore | open items with their candidates; answer saved, applied at once and reused until the codes change |
-| `RecordPurchase` | person marks source orders placed | purchase saved, `tatudaki.cava.purchases-recorded` published, plan stops being re-planned |
+| `MarkListToBuy` (M3-4) | shopping list id, who | the saved list becomes a purchase list ("para comprar", origin desktop, never published); idempotent; refused for a quote list, a list without a plan or a dismissed one |
+| `RecordPurchase` (M3-4) | plan id, order number, amount paid, who, optional placed time, tracking, shipping paid, coupon codes | one source order of the latest plan saved with its stored deviation and the list frozen (plan stops being re-planned as a whole); coupons used become verified; per-CPF limit warnings; publishing `tatudaki.cava.purchases-recorded` comes with M7 (#81) |
+| `ReplanRemaining` (M3-4) | shopping list id, optional include stale | a new plan version that keeps every recorded order as planned and plans only what remains; refused when nothing is recorded or nothing remains |
+| `DismissPurchaseList` (M3-4) | shopping list id, reason, who | the list is dismissed for good; its purchases and deviations stay |
+| `RecordArrival` (M3-4) | purchase id, arrival date, who | business days from placed to arrival, which with the shipping paid correct the shipping estimate table |
+| `VerifyCouponUsed` (M3-4, Discounts) | source, seller, code, placed instant, who | the coupon is verified as of the purchase unless a later verification or failure exists; outcome per code |
+| `ListPurchaseLists`, `GetPurchaseStatus` (M3-4) | optional include dismissed; shopping list id | lists with plan version, recorded orders and deviation; per-order status with planned and paid totals, shipping, deviation, warnings and the accuracy against the 2% and 10% targets |
 
 ### 17.3 Quality targets
 

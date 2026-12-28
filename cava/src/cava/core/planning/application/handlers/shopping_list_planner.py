@@ -1,6 +1,6 @@
 import logging
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Set
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -15,6 +15,7 @@ from cava.core.planning.application.ports.offer_catalog import OfferCatalog
 from cava.core.planning.application.ports.plan_solver import PlanSolver, SolverGaveUp
 from cava.core.planning.application.ports.shipping_quoter import PlannedBasket, ShippingQuoter
 from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId
+from cava.core.planning.domain.coupon import CouponCode
 from cava.core.planning.domain.offer import OfferId
 from cava.core.planning.domain.plan_problem import MissingShippingRules, PlanProblem, PlanSolution
 from cava.core.planning.domain.shopping_list import ShoppingList
@@ -23,6 +24,8 @@ from cava.core.planning.domain.values import OrderGroup
 from cava.core.shared_kernel.result import Err, Ok, Result
 
 MAX_QUOTE_ROUNDS = 3  # so a plan is solved at most 4 times (Q48 D6)
+
+type UsageKey = tuple[str, CouponCode]  # a source and a code: the scope of a single-use coupon (BR-DSC-9)
 
 _logger = logging.getLogger(__name__)
 
@@ -51,11 +54,17 @@ class ShoppingListPlanner:
         self._plan_solver = plan_solver
 
     def plan(
-        self, shopping_list: ShoppingList, now: datetime, *, include_stale: bool
+        self,
+        shopping_list: ShoppingList,
+        now: datetime,
+        *,
+        include_stale: bool,
+        used_coupons: Set[UsageKey] = frozenset(),
     ) -> Result[PlannedShoppingList, MissingShippingFees | PlanningFailed]:
+        """`used_coupons`: single-use coupons a recorded purchase already spent are not offered (BR-DSC-9)."""
         product_ids = shopping_list.product_ids()
         listings_awaiting_review = self._offer_catalog.listings_awaiting_review_for(product_ids)
-        match self._problem_for(shopping_list, now, include_stale, {}):
+        match self._problem_for(shopping_list, now, include_stale, {}, used_coupons):
             case Err(missing_fees):
                 return Err(missing_fees)
             case Ok(problem):
@@ -67,7 +76,7 @@ class ShoppingListPlanner:
             case Ok(solution):
                 pass
 
-        match self._requoted(shopping_list, now, include_stale, problem, solution):
+        match self._requoted(shopping_list, now, include_stale, problem, solution, used_coupons):
             case Err(error):
                 return Err(error)
             case Ok((problem, solution)):
@@ -84,16 +93,22 @@ class ShoppingListPlanner:
         now: datetime,
         include_stale: bool,
         quotes: Mapping[OrderGroup, QuotedShipping],
+        used_coupons: Set[UsageKey],
     ) -> Result[PlanProblem, MissingShippingFees]:
         offers = self._offer_catalog.offers_for(shopping_list.product_ids(), quotes)
         order_groups = frozenset(offer.order_group for offer in offers)
         sources = frozenset(group.source for group in order_groups)
+        coupons = tuple(
+            coupon
+            for coupon in self._coupon_catalog.coupons_for(order_groups, now)
+            if coupon.multi_use or coupon.usage_key not in used_coupons
+        )
         match PlanProblem.build(
             shopping_list.lines,
             offers,
             self._offer_catalog.shipping_rules_for(order_groups, quotes),
             pix_rules=self._offer_catalog.pix_rules_for(sources),
-            coupons=self._coupon_catalog.coupons_for(order_groups, now),
+            coupons=coupons,
             coupon_price_bases=self._coupon_catalog.coupon_price_bases_for(sources),
             cashback_rules=self._cashback_catalog.cashback_rules_for(sources),
             planned_at=now,
@@ -114,6 +129,7 @@ class ShoppingListPlanner:
         include_stale: bool,
         problem: PlanProblem,
         solution: PlanSolution,
+        used_coupons: Set[UsageKey],
     ) -> Result[tuple[PlanProblem, PlanSolution], MissingShippingFees | PlanningFailed]:
         """Quotes the baskets of the solution and solves again until the quotes stop changing, up to
         `MAX_QUOTE_ROUNDS` rounds; the quotes carried from earlier rounds stay as fee hints (Q48 D6, D7).
@@ -137,7 +153,7 @@ class ShoppingListPlanner:
             if all(quotes.get(group) == quote for group, quote in answers.items()):
                 return Ok((problem, solution))
             quotes.update(answers)
-            match self._problem_for(shopping_list, now, include_stale, quotes):
+            match self._problem_for(shopping_list, now, include_stale, quotes, used_coupons):
                 case Err(missing_fees):
                     return Err(missing_fees)
                 case Ok(problem):
