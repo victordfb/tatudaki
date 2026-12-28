@@ -9,6 +9,7 @@ from cava.core.collection.domain.price_snapshot import PriceSnapshot
 from cava.core.collection.domain.source import Source, SourceId
 from cava.core.identification.application.ports.review_item_repository import ReviewItemRepository
 from cava.core.identification.domain.product import ProductId as IdentifiedProductId
+from cava.core.planning.application.ports.shipping_estimate_adjuster import ShippingEstimateAdjuster
 from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.source_shipping import (
     QuotedShipping,
@@ -39,6 +40,7 @@ class CollectedOfferCatalog:
         shipping_rates: Iterable[SourceShippingRate],
         shipping_estimates: Iterable[SourceShippingEstimate] = (),
         calendar: BusinessCalendar | None = None,
+        estimate_adjuster: ShippingEstimateAdjuster | None = None,
     ) -> None:
         self._listings = listings
         self._source_health = source_health
@@ -48,11 +50,19 @@ class CollectedOfferCatalog:
         self._rates = _rates_by_source(shipping_rates, known_sources)
         self._estimates = _estimates_by_source(shipping_estimates, known_sources)
         self._calendar = BusinessCalendar() if calendar is None else calendar
+        self._estimate_adjuster = estimate_adjuster
+
+    def _current_estimates(self) -> Mapping[str, SourceShippingEstimate]:
+        """The file's estimates stay the base; recorded purchases correct them on every call, never the file."""
+        if self._estimate_adjuster is None:
+            return self._estimates
+        return self._estimate_adjuster.adjusted(self._estimates)
 
     def offers_for(
         self, product_ids: frozenset[ProductId], quotes: Mapping[OrderGroup, QuotedShipping] | None = None
     ) -> tuple[Offer, ...]:
         known_quotes = quotes or {}
+        estimates = self._current_estimates()
         listings = [
             listing
             for listing in self._listings.open_listings_linked_to({product_id.value for product_id in product_ids})
@@ -72,7 +82,7 @@ class CollectedOfferCatalog:
             arrival = expected_arrival_of(
                 snapshot.seen_at,
                 known_quotes.get(order_group),
-                self._estimates.get(order_group.source),
+                estimates.get(order_group.source),
                 self._calendar,
             )
             offers.append(
@@ -96,13 +106,14 @@ class CollectedOfferCatalog:
     ) -> tuple[ShippingRule, ...]:
         """Omit a source without quote, rule or estimate: a fee is never assumed (BR-COL-14)."""
         known_quotes = quotes or {}
+        estimates = self._current_estimates()
         rules = []
         for group in sorted(order_groups, key=lambda group: group.sort_key):
             rule = shipping_rule_of(
                 group,
                 known_quotes.get(group),
                 self._rates.get(group.source),
-                self._estimates.get(group.source),
+                estimates.get(group.source),
             )
             if rule is not None:
                 rules.append(rule)

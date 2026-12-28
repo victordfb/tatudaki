@@ -12,6 +12,7 @@ from cava.core.discounts.infrastructure.persistence.tables import discounts_meta
 from cava.core.identification.infrastructure.persistence.tables import identification_metadata
 from cava.core.monitoring.infrastructure.persistence.tables import monitoring_metadata
 from cava.core.planning.infrastructure.persistence.tables import planning_metadata
+from cava.core.purchasing.infrastructure.persistence.tables import purchasing_metadata
 
 PLANNING_TABLES = {
     "shopping_lists",
@@ -32,6 +33,7 @@ IDENTIFICATION_TABLES = {"products", "product_gtins", "match_decisions", "review
 MONITORING_TABLES = {"watched_products", "monitoring_runs", "monitoring_run_sources", "monitoring_run_lists"}
 DISCOUNTS_TABLES = {"coupons", "coupon_events", "coupon_eligible_products"}
 CASHBACK_TABLES = {"cashback_rules", "cashback_providers", "cashback_provider_changes"}
+PURCHASING_TABLES = {"purchase_lists", "purchases", "purchase_items"}
 EVERY_TABLE = (
     PLANNING_TABLES
     | COLLECTION_TABLES
@@ -39,6 +41,7 @@ EVERY_TABLE = (
     | MONITORING_TABLES
     | DISCOUNTS_TABLES
     | CASHBACK_TABLES
+    | PURCHASING_TABLES
     | {"alembic_version"}
 )
 HEADS = {
@@ -48,6 +51,7 @@ HEADS = {
     "monitoring_0002",
     "discounts_0002",
     "cashback_0001",
+    "purchasing_0001",
 }
 
 
@@ -87,6 +91,7 @@ def test_the_table_definitions_match_the_migrated_schema(engine: Engine) -> None
         monitoring_metadata,
         discounts_metadata,
         cashback_metadata,
+        purchasing_metadata,
     ):
         for table in context.sorted_tables:
             table.to_metadata(every_context)

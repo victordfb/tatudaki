@@ -118,3 +118,12 @@ class InMemoryBuyPlanRepository:
                 reverse=True,
             )
         )
+
+    def list_for(self, shopping_list_id: ShoppingListId) -> tuple[BuyPlan, ...]:
+        """Oldest first: created_at ascending, then id ascending (the BuyPlanRepository contract)."""
+        return tuple(
+            sorted(
+                (buy_plan for buy_plan in self._buy_plans.values() if buy_plan.shopping_list_id == shopping_list_id),
+                key=lambda buy_plan: (buy_plan.created_at, buy_plan.buy_plan_id.value),
+            )
+        )

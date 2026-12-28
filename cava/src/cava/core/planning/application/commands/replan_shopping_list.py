@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from typing import Literal
 from uuid import UUID
 
 from cava.core.planning.application.commands.create_buy_plan import MissingShippingFees, PlanningFailed
@@ -29,7 +30,19 @@ class UnknownShoppingList:
         return f"unknown shopping list: {self.shopping_list_id}"
 
 
-type ReplanShoppingListError = UnknownShoppingList | MissingShippingFees | PlanningFailed
+@dataclass(frozen=True, slots=True)
+class ShoppingListNotReplannable:
+    """A list bought in part is not re-planned as a whole (use `ReplanRemaining`), and a dismissed one never is."""
+
+    shopping_list_id: UUID
+    reason: Literal["frozen", "dismissed"]
+
+    @property
+    def message(self) -> str:
+        return f"shopping list {self.shopping_list_id} is {self.reason} and is not planned again as a whole"
+
+
+type ReplanShoppingListError = UnknownShoppingList | ShoppingListNotReplannable | MissingShippingFees | PlanningFailed
 
 
 @dataclass(frozen=True, slots=True)

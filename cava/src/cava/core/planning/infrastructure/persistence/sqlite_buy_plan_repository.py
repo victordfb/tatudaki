@@ -119,6 +119,15 @@ class SqliteBuyPlanRepository:
             ).all()
             return tuple(_load_buy_plan(connection, plan_row) for plan_row in plan_rows)
 
+    def list_for(self, shopping_list_id: ShoppingListId) -> tuple[BuyPlan, ...]:
+        with self._engine.connect() as connection:
+            plan_rows = connection.execute(
+                select(buy_plans)
+                .where(buy_plans.c.shopping_list_id == str(shopping_list_id.value))
+                .order_by(buy_plans.c.created_at.asc(), buy_plans.c.id.asc())
+            ).all()
+            return tuple(_load_buy_plan(connection, plan_row) for plan_row in plan_rows)
+
 
 def _load_buy_plan(connection: Connection, plan_row: Row[Any]) -> BuyPlan:
     item_rows = connection.execute(
