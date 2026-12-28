@@ -7,6 +7,7 @@ from sqlalchemy import Engine, MetaData, inspect, text
 
 from cava.app.database import create_database_engine, upgrade_database
 from cava.core.collection.infrastructure.persistence.tables import collection_metadata
+from cava.core.discounts.infrastructure.persistence.cashback_tables import cashback_metadata
 from cava.core.discounts.infrastructure.persistence.tables import discounts_metadata
 from cava.core.identification.infrastructure.persistence.tables import identification_metadata
 from cava.core.monitoring.infrastructure.persistence.tables import monitoring_metadata
@@ -30,15 +31,24 @@ COLLECTION_TABLES = {"sellers", "listings", "collection_runs", "price_snapshots"
 IDENTIFICATION_TABLES = {"products", "product_gtins", "match_decisions", "review_items", "review_item_candidates"}
 MONITORING_TABLES = {"watched_products"}
 DISCOUNTS_TABLES = {"coupons", "coupon_events", "coupon_eligible_products"}
+CASHBACK_TABLES = {"cashback_rules", "cashback_providers", "cashback_provider_changes"}
 EVERY_TABLE = (
     PLANNING_TABLES
     | COLLECTION_TABLES
     | IDENTIFICATION_TABLES
     | MONITORING_TABLES
     | DISCOUNTS_TABLES
+    | CASHBACK_TABLES
     | {"alembic_version"}
 )
-HEADS = {"planning_0011", "collection_0002", "identification_0002", "monitoring_0001", "discounts_0001"}
+HEADS = {
+    "planning_0011",
+    "collection_0002",
+    "identification_0002",
+    "monitoring_0001",
+    "discounts_0001",
+    "cashback_0001",
+}
 
 
 @pytest.fixture
@@ -76,6 +86,7 @@ def test_the_table_definitions_match_the_migrated_schema(engine: Engine) -> None
         identification_metadata,
         monitoring_metadata,
         discounts_metadata,
+        cashback_metadata,
     ):
         for table in context.sorted_tables:
             table.to_metadata(every_context)
