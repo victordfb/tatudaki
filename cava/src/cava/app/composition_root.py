@@ -126,6 +126,7 @@ from cava.core.monitoring.application.commands.run_monitoring_now import RunMoni
 from cava.core.monitoring.application.commands.tick_schedule import TickSchedule
 from cava.core.monitoring.application.handlers.execute_monitoring_run_handler import ExecuteMonitoringRunHandler
 from cava.core.monitoring.application.handlers.list_monitoring_runs_handler import ListMonitoringRunsHandler
+from cava.core.monitoring.application.handlers.list_search_texts_handler import ListSearchTextsHandler
 from cava.core.monitoring.application.handlers.monitoring_run_starter import MonitoringRunStarter
 from cava.core.monitoring.application.handlers.run_monitoring_now_handler import RunMonitoringNowHandler
 from cava.core.monitoring.application.handlers.tick_schedule_handler import TickScheduleHandler
@@ -134,6 +135,7 @@ from cava.core.monitoring.application.ports.run_launcher import RunLauncher
 from cava.core.monitoring.application.ports.run_listener import RunListener
 from cava.core.monitoring.application.ports.scheduler import Scheduler
 from cava.core.monitoring.application.queries.list_monitoring_runs import ListMonitoringRuns
+from cava.core.monitoring.application.queries.list_search_texts import ListSearchTexts
 from cava.core.monitoring.infrastructure.collection_offer_collection import CollectionOfferCollection
 from cava.core.monitoring.infrastructure.composite_run_listener import CompositeRunListener
 from cava.core.monitoring.infrastructure.identification_listing_identification import (
@@ -691,13 +693,15 @@ def _register_monitoring(
         TickSchedule, TickScheduleHandler(runs, starter, StaticScheduleSettings(settings.run_times), clock)
     )
     mediator.register(RunMonitoringNow, RunMonitoringNowHandler(starter, clock))
+    search_texts = IdentifiedProductSearchTexts(stages.identification.products)
+    mediator.register(ListSearchTexts, ListSearchTextsHandler(scope, search_texts))
     mediator.register(
         ExecuteMonitoringRun,
         ExecuteMonitoringRunHandler(
             runs,
             gate,
             scope,
-            IdentifiedProductSearchTexts(stages.identification.products),
+            search_texts,
             CollectionOfferCollection(stages.collect_offers),
             IdentificationListingIdentification(stages.identification.identify_product),
             PlanningListReplanner(stages.planning.replan_shopping_list),
