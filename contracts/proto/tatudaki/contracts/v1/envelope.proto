@@ -1,0 +1,28 @@
+syntax = "proto3";
+
+package tatudaki.contracts.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option java_multiple_files = true;
+option java_package = "br.com.tatudaki.contracts.v1";
+
+// Which side produced a message.
+enum Producer {
+  PRODUCER_UNSPECIFIED = 0;
+  PRODUCER_STORE = 1;
+  PRODUCER_CAVA = 2;
+}
+
+// Header carried as field 1 (`envelope = 1`) of every top-level message of the contract.
+//
+// Consumers reject PRODUCER_UNSPECIFIED. A newer producer may send enum values this version does
+// not know; protobuf preserves them and the consumer decides what to do.
+message Envelope {
+  // UUID string, unique per message. It is the consumer's idempotency key: a repeated message_id
+  // must have no effect.
+  string message_id = 1;
+  // Instant at which the producer created the message.
+  google.protobuf.Timestamp occurred_at = 2;
+  Producer producer = 3;
+}

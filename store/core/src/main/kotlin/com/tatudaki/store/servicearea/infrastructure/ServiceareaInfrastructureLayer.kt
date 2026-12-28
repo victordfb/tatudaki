@@ -1,0 +1,3 @@
+package com.tatudaki.store.servicearea.infrastructure
+
+interface ServiceareaInfrastructureLayer

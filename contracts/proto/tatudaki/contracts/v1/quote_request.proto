@@ -1,0 +1,24 @@
+syntax = "proto3";
+
+package tatudaki.contracts.v1;
+
+import "tatudaki/contracts/v1/envelope.proto";
+import "tatudaki/contracts/v1/product.proto";
+
+option java_multiple_files = true;
+option java_package = "br.com.tatudaki.contracts.v1";
+
+enum QuoteRequestMode {
+  QUOTE_REQUEST_MODE_UNSPECIFIED = 0;
+  QUOTE_REQUEST_MODE_QUOTE = 1;
+}
+
+// Store to Cava, topic tatudaki.quote-requests. Kafka key: quote_request_id.
+message QuoteRequest {
+  Envelope envelope = 1;
+  string quote_request_id = 2;
+  // Configuration references, opaque to Cava.
+  repeated string configuration_refs = 3;
+  QuoteRequestMode mode = 4;
+  repeated Line lines = 5;
+}

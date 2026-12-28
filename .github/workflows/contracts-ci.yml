@@ -1,0 +1,92 @@
+name: contracts-ci
+
+on:
+  push:
+    branches: [main]
+    paths: ["contracts/**", ".github/workflows/contracts-ci.yml"]
+  pull_request:
+    paths: ["contracts/**", ".github/workflows/contracts-ci.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: contracts-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  buf:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check whether the base branch has the contracts
+        id: base
+        run: |
+          if git cat-file -e origin/main:contracts/buf.yaml 2>/dev/null; then
+            echo "has_contracts=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_contracts=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: bufbuild/buf-action@v1
+        with:
+          input: contracts
+          lint: true
+          format: true
+          breaking: ${{ github.event_name == 'pull_request' && steps.base.outputs.has_contracts == 'true' }}
+          breaking_against: ".git#branch=main,subdir=contracts"
+          push: false
+          archive: false
+          pr_comment: false
+
+  gradle:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: contracts
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      - run: ./gradlew build
+
+  python-stubs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: bufbuild/buf-action@v1
+        with:
+          setup_only: true
+
+      - name: Generate the Python stubs
+        run: sh contracts/scripts/generate-python.sh
+
+      - name: Import every generated module and create each message
+        run: |
+          python3 -m venv "$RUNNER_TEMP/stubs-venv"
+          "$RUNNER_TEMP/stubs-venv/bin/pip" install "protobuf>=7.37.1,<8"
+          PYTHONPATH=cava/build/generated "$RUNNER_TEMP/stubs-venv/bin/python" -I - <<'PY'
+          import importlib
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "cava/build/generated")
+          root = Path("cava/build/generated")
+          modules = sorted(p for p in root.rglob("*_pb2.py"))
+          assert modules, "no generated modules"
+          for path in modules:
+              module = importlib.import_module(".".join(path.relative_to(root).with_suffix("").parts))
+              for name in module.DESCRIPTOR.message_types_by_name:
+                  getattr(module, name)()
+          print(f"imported {len(modules)} modules")
+          PY

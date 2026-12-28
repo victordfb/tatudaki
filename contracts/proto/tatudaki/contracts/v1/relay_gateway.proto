@@ -1,0 +1,63 @@
+syntax = "proto3";
+
+package tatudaki.contracts.v1;
+
+option java_multiple_files = true;
+option java_package = "br.com.tatudaki.contracts.v1";
+
+// gRPC API of the store's integration-event store, called by the relay.
+//
+// payload fields hold plain Protobuf bytes of the message type of the topic (not Confluent
+// framing; the relay adds it).
+// buf:lint:ignore SERVICE_SUFFIX
+service RelayGateway {
+  // Pending events in order, including events awaiting confirmation. The relay stops at the
+  // first failure.
+  rpc QueryPendingEvents(QueryPendingEventsRequest) returns (QueryPendingEventsResponse);
+  rpc ConfirmEvents(ConfirmEventsRequest) returns (ConfirmEventsResponse);
+  // Idempotent by CavaMessage.message_id.
+  rpc IngestCavaMessages(IngestCavaMessagesRequest) returns (IngestCavaMessagesResponse);
+}
+
+message IntegrationEvent {
+  string event_id = 1;
+  string topic = 2;
+  // Kafka key, UTF-8.
+  string key = 3;
+  bytes payload = 4;
+  // Fully qualified message type name of the payload.
+  string type = 5;
+}
+
+message QueryPendingEventsRequest {
+  // Maximum number of events; 0 means the server default.
+  uint32 limit = 1;
+}
+
+message QueryPendingEventsResponse {
+  repeated IntegrationEvent events = 1;
+}
+
+message ConfirmEventsRequest {
+  repeated string event_ids = 1;
+}
+
+message ConfirmEventsResponse {
+  uint32 confirmed_count = 1;
+}
+
+message CavaMessage {
+  string topic = 1;
+  string key = 2;
+  bytes payload = 3;
+  // The envelope message_id of the payload.
+  string message_id = 4;
+}
+
+message IngestCavaMessagesRequest {
+  repeated CavaMessage messages = 1;
+}
+
+message IngestCavaMessagesResponse {
+  repeated string accepted_message_ids = 1;
+}

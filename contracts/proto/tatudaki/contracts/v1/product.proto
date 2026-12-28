@@ -1,0 +1,42 @@
+syntax = "proto3";
+
+package tatudaki.contracts.v1;
+
+option java_multiple_files = true;
+option java_package = "br.com.tatudaki.contracts.v1";
+
+// Products and request lines, shared by PurchaseRequest and QuoteRequest.
+
+enum IdentifierRole {
+  IDENTIFIER_ROLE_UNSPECIFIED = 0;
+  // The part that is wanted.
+  IDENTIFIER_ROLE_MAIN = 1;
+  // An acceptable substitute.
+  IDENTIFIER_ROLE_ALTERNATIVE = 2;
+}
+
+// Identifies a product by manufacturer data. Empty strings mean "not set".
+message ProductIdentifier {
+  IdentifierRole role = 1;
+  string ean = 2;
+  string mpn = 3;
+  string brand = 4;
+  string model = 5;
+}
+
+// One wanted part.
+message Line {
+  // Unique within the message.
+  string line_id = 1;
+  // Greater than zero. The schema cannot enforce it (no protovalidate in v1); a consumer rejects
+  // zero.
+  uint32 quantity = 2;
+  // At least one identifier has role MAIN.
+  repeated ProductIdentifier identifiers = 3;
+  // Whether a used part is acceptable. The store always sends false.
+  bool used_allowed = 4;
+  // One order number per unit (so refs has quantity entries; the consumers check it, not the
+  // schema). Opaque to Cava. Only order numbers are allowed here: no name, address, CEP or any
+  // other customer data (BR-CINT-9, BR-ORD-16).
+  repeated string refs = 5;
+}

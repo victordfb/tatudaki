@@ -1,0 +1,3 @@
+package com.tatudaki.store.reporting.infrastructure
+
+interface ReportingInfrastructureLayer
