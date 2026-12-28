@@ -1,0 +1,3 @@
+package com.tatudaki.store.ordering.infrastructure
+
+interface OrderingInfrastructureLayer
