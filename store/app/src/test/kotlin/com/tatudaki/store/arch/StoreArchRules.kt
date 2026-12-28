@@ -60,7 +60,6 @@ object StoreArchRules {
             .and(DescribedPredicate.not(resideInAnyPackage(*ALLOWED_FROM_ENTRY)))
         return noClasses().that(ownPackages)
             .should().dependOnClassesThat(forbidden)
-            .allowEmptyShould(true)
             .`as`(ENTRY_MODULES_DISPATCH_ONLY)
     }
 
@@ -71,6 +70,7 @@ object StoreArchRules {
         .whereLayer("Infrastructure").mayNotBeAccessedByAnyLayer()
         .whereLayer("Application").mayOnlyBeAccessedByLayers("Infrastructure")
         .whereLayer("Domain").mayOnlyBeAccessedByLayers("Application", "Infrastructure")
+        .ignoreDependency(resideInAnyPackage(*ENTRY_PACKAGES), DescribedPredicate.alwaysTrue())
         .`as`(LAYERS_POINT_INWARD)
 
     fun coreNotEntry(

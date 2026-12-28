@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org" xmlns:layout="http://www.ultraq.net.nz/thymeleaf/layout"
+      layout:decorate="~{layout/storefront}">
+<body>
+<main layout:fragment="content">
+    <h1 th:text="#{home.heading}"></h1>
+    <p th:text="#{home.lead}"></p>
+    <p th:text="#{home.sample.price(${view.samplePrice})}"></p>
+    <p th:text="#{home.sample.date(${view.sampleDate})}"></p>
+</main>
+</body>
+</html>

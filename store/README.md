@@ -7,7 +7,7 @@ Kotlin + Spring Boot web store, split into the Gradle modules `core`, `bff-web`,
 | Module | Role | Depends on |
 |---|---|---|
 | `core` | bounded contexts (`catalog`, `pricing`, `servicearea`, `ordering`, `procurement`, `fulfillment`, `notification`, `admin`, `reporting`, `integration`) and `sharedkernel`, each with `domain`, `application`, `infrastructure` under `com.tatudaki.store.<context>`; kediatR mediator, Arrow `Either`, JPA, Flyway | nothing |
-| `bff-web` | Spring MVC entry module (web stack arrives in #41) | `core` |
+| `bff-web` | Spring MVC entry module: Thymeleaf pages, layouts, assets, formatters, error pages (#41) | `core` |
 | `api-relay-grpc` | gRPC entry module, empty until #71 | `core` |
 | `app` | Spring Boot application, the only module with a `bootJar` | all three |
 
@@ -21,6 +21,8 @@ Run them in `store/`:
 ./gradlew build
 ./gradlew :app:bootRun --args=--spring.profiles.active=dev
 ```
+
+`./gradlew :bff-web:test` runs the view-model and MVC slice tests (no Docker); `./gradlew :app:e2eTest` runs the Cucumber + Playwright suite (Docker and Chromium needed).
 
 ## Environment variables
 
@@ -40,7 +42,7 @@ Repository, Flyway and mediator integration tests run on a Testcontainers Postgr
 
 ## Versions
 
-Gradle 9.9.4, Spring Boot 4.2.1, Kotlin 2.5.0, Java release 17 (CI runs JDK 21), kediatR 4.4.0, Arrow 2.4.0, ArchUnit 1.5.1, Kotest 6.3.0. They live in `gradle/libs.versions.toml`.
+Gradle 9.9.4, Spring Boot 4.2.1, Kotlin 2.5.0, Java release 17 (CI runs JDK 21), kediatR 4.4.0, Arrow 2.4.0, ArchUnit 1.5.1, Kotest 6.3.0, Tailwind 4.3.5, htmx 2.0.11, Alpine.js 3.17.6, Cucumber 8.1.0, Playwright 1.66.1. They live in `gradle/libs.versions.toml`.
 
 ## Baseline slice
 
@@ -54,3 +56,26 @@ The `integration` context holds a one-table slice (`baseline_marker`, migration 
 4. The log says "Successfully applied 1 migration".
 5. `curl localhost:8080/actuator/health` answers `{"status":"UP"}`.
 6. Running it again applies no migration.
+
+## Web layer
+
+`bff-web` renders server-side pages with Thymeleaf and the Layout Dialect.
+
+- Layouts: `templates/layout/storefront.html` and `templates/layout/admin.html`. A page declares `layout:decorate="~{layout/storefront}"`, fills `layout:fragment="content"` and may fill `head-extras`, `header-extras` and `scripts`. The title is `<page title> · TatuDaki`, or `TatuDaki` alone. Declare `layout:fragment="head-extras"` in the page `<body>`; declaring it inside the page's own `<head>` renders it twice.
+- Text: every visible string lives in `src/main/resources/i18n/web.properties` (pt-BR, UTF-8) and templates use `#{key}` only. The locale is fixed to pt-BR whatever `Accept-Language` says.
+- Formatting: `${@format.money(price)}` gives `R$ 9.499,00`, `${@format.date(value)}` gives `dd/MM/yyyy` and `${@format.dateTime(instant)}` gives `dd/MM/yyyy HH:mm` (instants in `America/Sao_Paulo`); null shows an em dash. View models use `PtBrFormatter` directly.
+- Assets: htmx and Alpine.js are WebJars served from `/webjars/**` (no CDN). Tailwind v4 is compiled by the Gradle task `compileTailwind` from `src/main/tailwind/app.css` with the standalone CLI (no Node), downloaded once into `bff-web/build/tools/tailwind/<version>/` and checked against `bff-web/tailwind-checksums.properties`. To change the version, edit `tailwind` in `gradle/libs.versions.toml` and the checksums from the release's `sha256sums.txt`. Tailwind only sees complete class names in templates and Kotlin sources, so never build a class name by concatenation.
+- Errors: Boot's error controller renders `templates/error/{404,4xx,5xx}.html` (and `error.html`) in the storefront layout with no message or stack trace; htmx requests get the `fragments/error-body :: error` fragment only. Controllers turn an `AppError` into a status with `AppErrorStatus`.
+- Packages: `config`, `format`, `feature`, `error`, `page`. Never name one `domain`, `application` or `infrastructure` (the layered ArchUnit rule matches those names anywhere).
+
+## Feature toggles
+
+Optional web components are off by default and switched with `tatudaki.web.<feature>.enabled=true` (names match `[a-z][a-z0-9-]*`; anything else fails at startup).
+
+- A component is guarded with `@ConditionalOnWebFeature("<feature>")`.
+- A template region is guarded with `th:if="${@features.enabled('<feature>')}"`.
+- A feature owns one package (`com.tatudaki.store.bff.web.<feature>`) and one template folder (`templates/<feature>/`).
+
+## E2E tests
+
+`app/src/e2eTest` holds Cucumber features (`resources/features`) and Playwright-Java glue. The suite starts the whole application on a random port against a Testcontainers PostgreSQL and drives headless Chromium. Without a Docker daemon it is skipped; with `REQUIRE_DOCKER=true` it fails. Install the browser once with `./gradlew :app:installPlaywrightChromium` (CI does this). `check` runs it.
