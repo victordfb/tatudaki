@@ -784,3 +784,32 @@ def test_nothing_is_saved_when_planning_fails_after_the_resolution() -> None:
     assert result == Err(MissingShippingFees(("Kabum", "Pichau")))
     assert len(fixture.resolver.received) == 1
     assert fixture.nothing_persisted()
+
+
+class RecordingCouponCatalog(InMemoryCouponCatalog):
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked_at: list[datetime] = []
+
+    def coupons_for(self, order_groups: frozenset[OrderGroup], at: datetime) -> tuple[Coupon, ...]:
+        self.asked_at.append(at)
+        return super().coupons_for(order_groups, at)
+
+
+def test_the_coupon_catalog_is_asked_at_the_planning_instant() -> None:
+    fixture = HandlerFixture()
+    catalog = RecordingCouponCatalog()
+    handler = CreateBuyPlanHandler(
+        fixture.shopping_lists,
+        fixture.buy_plans,
+        InMemoryOfferCatalog(RYZEN_OFFERS, FREE_SHIPPING, (), ()),
+        catalog,
+        InMemoryCashbackCatalog(()),
+        fixture.solver,
+        fixture.resolver,
+        FakeClock(NOW),
+    )
+
+    handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,)))
+
+    assert catalog.asked_at == [NOW]

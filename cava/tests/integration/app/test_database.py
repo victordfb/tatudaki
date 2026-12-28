@@ -7,6 +7,7 @@ from sqlalchemy import Engine, MetaData, inspect, text
 
 from cava.app.database import create_database_engine, upgrade_database
 from cava.core.collection.infrastructure.persistence.tables import collection_metadata
+from cava.core.discounts.infrastructure.persistence.tables import discounts_metadata
 from cava.core.identification.infrastructure.persistence.tables import identification_metadata
 from cava.core.monitoring.infrastructure.persistence.tables import monitoring_metadata
 from cava.core.planning.infrastructure.persistence.tables import planning_metadata
@@ -28,8 +29,16 @@ PLANNING_TABLES = {
 COLLECTION_TABLES = {"sellers", "listings", "collection_runs", "price_snapshots", "source_health"}
 IDENTIFICATION_TABLES = {"products", "product_gtins", "match_decisions", "review_items", "review_item_candidates"}
 MONITORING_TABLES = {"watched_products"}
-EVERY_TABLE = PLANNING_TABLES | COLLECTION_TABLES | IDENTIFICATION_TABLES | MONITORING_TABLES | {"alembic_version"}
-HEADS = {"planning_0011", "collection_0002", "identification_0002", "monitoring_0001"}
+DISCOUNTS_TABLES = {"coupons", "coupon_events", "coupon_eligible_products"}
+EVERY_TABLE = (
+    PLANNING_TABLES
+    | COLLECTION_TABLES
+    | IDENTIFICATION_TABLES
+    | MONITORING_TABLES
+    | DISCOUNTS_TABLES
+    | {"alembic_version"}
+)
+HEADS = {"planning_0011", "collection_0002", "identification_0002", "monitoring_0001", "discounts_0001"}
 
 
 @pytest.fixture
@@ -61,7 +70,13 @@ def test_upgrading_an_up_to_date_database_changes_nothing(engine: Engine) -> Non
 def test_the_table_definitions_match_the_migrated_schema(engine: Engine) -> None:
     upgrade_database(engine)
     every_context = MetaData()
-    for context in (planning_metadata, collection_metadata, identification_metadata, monitoring_metadata):
+    for context in (
+        planning_metadata,
+        collection_metadata,
+        identification_metadata,
+        monitoring_metadata,
+        discounts_metadata,
+    ):
         for table in context.sorted_tables:
             table.to_metadata(every_context)
 

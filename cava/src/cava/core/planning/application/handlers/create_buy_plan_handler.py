@@ -93,7 +93,7 @@ class CreateBuyPlanHandler:
         shipping_rules = self._offer_catalog.shipping_rules_for(order_groups)
         pix_rules = self._offer_catalog.pix_rules_for(sources)
         failing_sources = self._offer_catalog.failing_sources_for(sources)
-        coupons = self._coupon_catalog.coupons_for(order_groups)
+        coupons = self._coupon_catalog.coupons_for(order_groups, now)
         coupon_price_bases = self._coupon_catalog.coupon_price_bases_for(sources)
         cashback_rules = self._cashback_catalog.cashback_rules_for(sources)
         match PlanProblem.build(

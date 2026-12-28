@@ -81,6 +81,7 @@ MINIMAL_DOCUMENT: dict[str, Any] = {
         }
     ],
 }
+AT = datetime(2026, 12, 20, 10, 0, tzinfo=BUSINESS_TIME_ZONE)
 
 
 def parsed(document: dict[str, Any]) -> PlanningFixture:
@@ -247,7 +248,7 @@ def with_coupons(*coupons: dict[str, Any]) -> dict[str, Any]:
 def test_a_percent_coupon_with_every_term_is_read() -> None:
     catalog = parsed(with_coupons(PERCENT_COUPON)).coupon_catalog
 
-    assert catalog.coupons_for(frozenset({KABUM})) == (
+    assert catalog.coupons_for(frozenset({KABUM}), AT) == (
         Coupon(
             code=CouponCode("TATU10"),
             order_group=KABUM,
@@ -262,7 +263,7 @@ def test_a_percent_coupon_with_every_term_is_read() -> None:
 
 
 def test_a_fixed_coupon_takes_the_defaults_of_its_absent_terms() -> None:
-    [coupon] = parsed(with_coupons(FIXED_COUPON)).coupon_catalog.coupons_for(frozenset({KABUM}))
+    [coupon] = parsed(with_coupons(FIXED_COUPON)).coupon_catalog.coupons_for(frozenset({KABUM}), AT)
 
     assert coupon == Coupon(CouponCode("BLACK100"), KABUM, AmountOff(Money.of("100.00")))
     assert (coupon.minimum, coupon.eligible_products, coupon.stackable, coupon.multi_use, coupon.expires_at) == (
@@ -287,7 +288,7 @@ def test_a_free_shipping_coupon_is_read() -> None:
         }
     )
 
-    [coupon] = parsed(document).coupon_catalog.coupons_for(frozenset({KABUM}))
+    [coupon] = parsed(document).coupon_catalog.coupons_for(frozenset({KABUM}), AT)
 
     assert coupon == Coupon(
         CouponCode("FRETEGRATIS"),
@@ -314,20 +315,22 @@ def test_coupon_verification_is_read_and_defaults_to_unverified(
 ) -> None:
     terms = {} if verification == "absent" else {"verification": verification}
 
-    [coupon] = parsed(with_coupons(FIXED_COUPON | terms)).coupon_catalog.coupons_for(frozenset({KABUM}))
+    [coupon] = parsed(with_coupons(FIXED_COUPON | terms)).coupon_catalog.coupons_for(frozenset({KABUM}), AT)
 
     assert coupon.verification is expected
 
 
 @pytest.mark.parametrize(("terms", "expected"), [({"eligibility_known": False}, False), ({}, True)])
 def test_eligibility_known_is_read_and_defaults_to_true(terms: dict[str, Any], expected: bool) -> None:
-    [coupon] = parsed(with_coupons(FIXED_COUPON | terms)).coupon_catalog.coupons_for(frozenset({KABUM}))
+    [coupon] = parsed(with_coupons(FIXED_COUPON | terms)).coupon_catalog.coupons_for(frozenset({KABUM}), AT)
 
     assert coupon.eligibility_known is expected
 
 
 def test_a_null_stackable_is_unknown() -> None:
-    [coupon] = parsed(with_coupons(FIXED_COUPON | {"stackable": None})).coupon_catalog.coupons_for(frozenset({KABUM}))
+    [coupon] = parsed(with_coupons(FIXED_COUPON | {"stackable": None})).coupon_catalog.coupons_for(
+        frozenset({KABUM}), AT
+    )
 
     assert coupon.stackable is None
     assert not coupon.is_stackable
@@ -336,7 +339,7 @@ def test_a_null_stackable_is_unknown() -> None:
 def test_a_seller_coupon_belongs_to_the_seller_order_group() -> None:
     document = with_coupons(FIXED_COUPON | {"source": "Mercado Livre", "seller": "Loja A", "multi_use": True})
 
-    [coupon] = parsed(document).coupon_catalog.coupons_for(frozenset({OrderGroup("Mercado Livre", "Loja A")}))
+    [coupon] = parsed(document).coupon_catalog.coupons_for(frozenset({OrderGroup("Mercado Livre", "Loja A")}), AT)
 
     assert (coupon.order_group, coupon.multi_use) == (OrderGroup("Mercado Livre", "Loja A"), True)
 
@@ -359,13 +362,13 @@ def test_coupon_price_bases_are_read() -> None:
 def test_absent_coupon_keys_mean_an_empty_coupon_catalog() -> None:
     catalog = parsed(PINNED_EXAMPLE).coupon_catalog
 
-    assert catalog.coupons_for(frozenset({KABUM})) == ()
+    assert catalog.coupons_for(frozenset({KABUM}), AT) == ()
     assert catalog.coupon_price_bases_for(frozenset({"Kabum"})) == ()
 
 
 def test_a_coupon_cashback_provider_is_read() -> None:
     [coupon] = parsed(with_coupons(FIXED_COUPON | {"cashback_provider": "Méliuz"})).coupon_catalog.coupons_for(
-        frozenset({KABUM})
+        frozenset({KABUM}), AT
     )
 
     assert coupon.cashback_provider == "Méliuz"
@@ -373,7 +376,7 @@ def test_a_coupon_cashback_provider_is_read() -> None:
 
 @pytest.mark.parametrize("terms", [{}, {"cashback_provider": None}])
 def test_a_coupon_without_a_cashback_provider_comes_from_outside_any_portal(terms: dict[str, Any]) -> None:
-    [coupon] = parsed(with_coupons(FIXED_COUPON | terms)).coupon_catalog.coupons_for(frozenset({KABUM}))
+    [coupon] = parsed(with_coupons(FIXED_COUPON | terms)).coupon_catalog.coupons_for(frozenset({KABUM}), AT)
 
     assert coupon.cashback_provider is None
 
@@ -608,7 +611,7 @@ def test_one_single_use_code_at_several_sellers_is_accepted() -> None:
     with_mercado_livre_meli50(multi_use_of_loja_b=False)(document)
 
     sellers = frozenset({OrderGroup("Mercado Livre", "Loja A"), OrderGroup("Mercado Livre", "Loja B")})
-    assert len(parsed(document).coupon_catalog.coupons_for(sellers)) == 2
+    assert len(parsed(document).coupon_catalog.coupons_for(sellers, AT)) == 2
 
 
 @pytest.mark.parametrize(

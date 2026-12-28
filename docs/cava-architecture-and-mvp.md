@@ -126,7 +126,7 @@ Generic, no category knowledge:
 
 **Cashback is counted** as a reduction of the total. The plan shows it on its own line ("you pay R$ X now, R$ Y comes back later") so cash flow stays visible.
 
-**Where coupons come from (MVP):** scraping store promo pages and coupon/cashback aggregator sites, plus coupons entered by hand. Each coupon is **verified** (worked recently) or **unverified**; the plan shows the total with verified coupons and the total if unverified ones also work.
+**Where coupons come from (MVP):** scraping store promo pages and coupon/cashback aggregator sites, plus coupons entered by hand (`AddCoupon`, then `VerifyCoupon` or `MarkCouponFailed`; a manual coupon starts unverified, a verification lasts 7 days, and nothing is ever deleted). Each coupon is **verified** (worked recently) or **unverified**; the plan shows the total with verified coupons and the total if unverified ones also work.
 
 ---
 
@@ -400,7 +400,9 @@ sources          (id, name, type)                                  ← shipping 
 sellers          (id, source_id, external_id)
 listings         (id, source_id, seller_id, product_id, url, condition, max_per_customer)
 price_snapshots  (listing_id, seen_at, price_card, price_pix, stock)
-coupons          (id, source_id, code, type, value, cap, min_order, eligibility, stackable, expires_at, verified_at)
+coupons          (id, source, seller, code, provenance: manual/scraped/account, discount_kind: percent/amount/free_shipping, percent, cap, amount, minimum_amount, minimum_base: eligible_items/whole_order, stackable, multi_use, expires_at, eligibility_known, cashback_provider, verification: unverified/verified/failed, verified_at, added_at)
+coupon_eligible_products (coupon_id, product_id)
+coupon_events    (id, coupon_id, kind: added/verified/failed, at, recorded_by, note)   -- append-only
 cashback_rules   (id, source_id, provider, percent, cap, min_order, valid_until)
 shopping_lists   (id, name, constraints, mode: purchase/quote, deadline, request_id, batch_id)
 list_lines       (list_id, quantity, acceptable product_ids, used_allowed, refs, rejection)
@@ -486,6 +488,18 @@ class SourceConnectors(Protocol):
     def sources(self) -> tuple[Source, ...]: ...
     def open(self, source_id: SourceId) -> AbstractContextManager[SourceConnector]: ...  # one run of one source
 
+class CouponCatalog(Protocol):                                             # planning reads coupons through it
+    def coupons_for(self, order_groups: frozenset[OrderGroup], at: datetime) -> tuple[Coupon, ...]: ...
+    def coupon_price_bases_for(self, sources: frozenset[str]) -> tuple[CouponPriceBaseRule, ...]: ...
+
+class CouponRepository(Protocol):                                          # Discounts; no delete
+    def add(self, coupon: Coupon, event: CouponEvent) -> None: ...
+    def get(self, coupon_id: CouponId) -> Coupon | None: ...
+    def find_current(self, source: str, seller: str | None, code: CouponCode, at: datetime) -> Coupon | None: ...
+    def save(self, coupon: Coupon, event: CouponEvent) -> None: ...
+    def list_all(self) -> tuple[Coupon, ...]: ...
+    def events_of(self, coupon_ids: Iterable[CouponId]) -> dict[CouponId, tuple[CouponEvent, ...]]: ...
+
 class CouponProvider(Protocol):
     def fetch(self, source_id: str) -> list[Coupon]: ...
 
@@ -528,6 +542,10 @@ Domain objects are plain dataclasses with no imports from adapters. Money is alw
 | `ResolveProducts` | per line, its items (EAN, MPN, brand, model) | per line: products, those created, ignored codes, or the rejection; every accepted product is watched |
 | `ReadShoppingList` | pasted text or file bytes | the lines, or every problem with its row number; creates nothing |
 | `CreateBuyPlan` | shopping list (lines by product id or by identifiers, mode, deadline, refs), options | what the identifiers of each line turned out to be, and `BuyPlan` (orders, coupons, payment, shipping, cashback, extras, expected arrivals, deadline met, unfulfillable lines, saving, listings awaiting review), from collected offers or the JSON fixture; published if it came from Kafka |
+| `AddCoupon` | source, optional seller, code, discount, minimum with base, eligible products, expiry date, who | the coupon id; stored unverified with its first history event; refused when the same code is current |
+| `VerifyCoupon` | coupon id, who | verified for 7 days; refused for an expired coupon |
+| `MarkCouponFailed` | coupon id, who, optional note | coupon failed until verified again; event kept |
+| `ListCoupons` | optional source, usable only | every coupon with terms, provenance, verification as of now, `verified_until`, expiry and history |
 | `MonitorWatchlists` | schedule tick | collections run, plans refreshed, alerts raised |
 | `RaiseAlert` | alert rule result | alert stored + sent to every enabled channel |
 | `ReviewMatch` (`ListReviewItems`, `AnswerReviewItem`) | review item, and the person's same/different/new/ignore | open items with their candidates; answer saved, applied at once and reused until the codes change |
