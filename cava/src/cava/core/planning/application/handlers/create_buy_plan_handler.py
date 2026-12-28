@@ -2,26 +2,22 @@ from collections.abc import Mapping
 from dataclasses import replace
 
 from cava.core.planning.application.commands.create_buy_plan import (
-    SOLVER_TIME_LIMIT,
     BuyPlanCreated,
     CreateBuyPlan,
     CreateBuyPlanError,
     InvalidShoppingList,
     ItemIdentifiers,
     LineResolution,
-    MissingShippingFees,
-    PlanningFailed,
     ShoppingListLine,
 )
+from cava.core.planning.application.handlers.shopping_list_planner import ShoppingListPlanner
 from cava.core.planning.application.ports.buy_plan_repository import BuyPlanRepository
 from cava.core.planning.application.ports.cashback_catalog import CashbackCatalog
 from cava.core.planning.application.ports.coupon_catalog import CouponCatalog
 from cava.core.planning.application.ports.offer_catalog import OfferCatalog
-from cava.core.planning.application.ports.plan_solver import PlanSolver, SolverGaveUp
+from cava.core.planning.application.ports.plan_solver import PlanSolver
 from cava.core.planning.application.ports.product_resolver import LineProducts, ProductResolver
 from cava.core.planning.application.ports.shopping_list_repository import ShoppingListRepository
-from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId
-from cava.core.planning.domain.plan_problem import MissingShippingRules, PlanProblem, PlanSolution
 from cava.core.planning.domain.shopping_list import (
     LineDraft,
     ShoppingList,
@@ -48,10 +44,7 @@ class CreateBuyPlanHandler:
     ) -> None:
         self._shopping_lists = shopping_lists
         self._buy_plans = buy_plans
-        self._offer_catalog = offer_catalog
-        self._coupon_catalog = coupon_catalog
-        self._cashback_catalog = cashback_catalog
-        self._plan_solver = plan_solver
+        self._planner = ShoppingListPlanner(offer_catalog, coupon_catalog, cashback_catalog, plan_solver)
         self._product_resolver = product_resolver
         self._clock = clock
 
@@ -85,47 +78,14 @@ class CreateBuyPlanHandler:
             case Ok(shopping_list):
                 pass
 
-        product_ids = shopping_list.product_ids()
-        offers = self._offer_catalog.offers_for(product_ids)
-        listings_awaiting_review = self._offer_catalog.listings_awaiting_review_for(product_ids)
-        order_groups = frozenset(offer.order_group for offer in offers)
-        sources = frozenset(group.source for group in order_groups)
-        shipping_rules = self._offer_catalog.shipping_rules_for(order_groups)
-        pix_rules = self._offer_catalog.pix_rules_for(sources)
-        failing_sources = self._offer_catalog.failing_sources_for(sources)
-        coupons = self._coupon_catalog.coupons_for(order_groups, now)
-        coupon_price_bases = self._coupon_catalog.coupon_price_bases_for(sources)
-        cashback_rules = self._cashback_catalog.cashback_rules_for(sources)
-        match PlanProblem.build(
-            shopping_list.lines,
-            offers,
-            shipping_rules,
-            pix_rules=pix_rules,
-            coupons=coupons,
-            coupon_price_bases=coupon_price_bases,
-            cashback_rules=cashback_rules,
-            planned_at=now,
-            useful_extras=shopping_list.useful_extras,
-            failing_sources=failing_sources,
-            include_stale=request.include_stale,
-            deadline=shopping_list.deadline,
-        ):
-            case Err(MissingShippingRules(groups_without_rules)):
-                return Err(MissingShippingFees(tuple(group.display_name for group in groups_without_rules)))
-            case Ok(problem):
-                pass
-
-        match self._solve(problem):
-            case Err(SolverGaveUp(status)):
-                return Err(PlanningFailed(status))
-            case Ok(solution):
-                pass
+        match self._planner.plan(shopping_list, now, include_stale=request.include_stale):
+            case Err(planning_error):
+                return Err(planning_error)
+            case Ok(planned):
+                buy_plan = planned.buy_plan
 
         # Saved only after a successful solve, even when nothing can be bought: the list, then the plan. There is no
         # unit of work until the outbox (M7).
-        buy_plan = BuyPlan.from_solution(
-            BuyPlanId.new(), shopping_list, problem, solution, now, listings_awaiting_review=listings_awaiting_review
-        )
         self._shopping_lists.add(shopping_list)
         self._buy_plans.add(buy_plan)
         return Ok(
@@ -137,7 +97,7 @@ class CreateBuyPlanHandler:
                 buy_plan.real_total,
                 buy_plan.deadline_met,
                 buy_plan.is_complete,
-                solution.proven_optimal,
+                planned.proven_optimal,
                 tuple(_resolution_of(number, products) for number, products in products_by_line.items()),
             )
         )
@@ -147,11 +107,6 @@ class CreateBuyPlanHandler:
             return {}
         resolved = self._product_resolver.resolve(tuple(items_by_line.values()))
         return dict(zip(items_by_line, resolved, strict=True))
-
-    def _solve(self, problem: PlanProblem) -> Result[PlanSolution, SolverGaveUp]:
-        if not problem.lines:
-            return Ok(PlanSolution((), proven_optimal=True))
-        return self._plan_solver.solve(problem, SOLVER_TIME_LIMIT)
 
 
 def _draft_of(line: ShoppingListLine) -> LineDraft:

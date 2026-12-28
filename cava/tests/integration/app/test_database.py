@@ -29,7 +29,7 @@ PLANNING_TABLES = {
 }
 COLLECTION_TABLES = {"sellers", "listings", "collection_runs", "price_snapshots", "source_health"}
 IDENTIFICATION_TABLES = {"products", "product_gtins", "match_decisions", "review_items", "review_item_candidates"}
-MONITORING_TABLES = {"watched_products"}
+MONITORING_TABLES = {"watched_products", "monitoring_runs", "monitoring_run_sources", "monitoring_run_lists"}
 DISCOUNTS_TABLES = {"coupons", "coupon_events", "coupon_eligible_products"}
 CASHBACK_TABLES = {"cashback_rules", "cashback_providers", "cashback_provider_changes"}
 EVERY_TABLE = (
@@ -45,7 +45,7 @@ HEADS = {
     "planning_0011",
     "collection_0002",
     "identification_0002",
-    "monitoring_0001",
+    "monitoring_0002",
     "discounts_0002",
     "cashback_0001",
 }

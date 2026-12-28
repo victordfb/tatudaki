@@ -248,9 +248,9 @@ Every plan also shows the saving versus simpler options: all from one store, and
 ## 9. Module 5: Monitor and alerts
 
 - **Watchlists:** items and saved shopping lists Cava keeps an eye on.
-- **Schedule:** collect prices **5 times a day** (configurable). The app runs in the Windows tray so the schedule keeps going with the window closed.
+- **Schedule:** collect prices **5 times a day** (08/11/14/17/20 h by default, configurable in `monitoring-settings.json`). The app runs in the Windows tray so the schedule keeps going with the window closed. On start, one catch-up run starts when a run time has passed since the last completed run began; a run that comes due while another is going is recorded as skipped. Implemented in M3-1 as `TickSchedule` over the `Scheduler` port (in-app adapter); the tray and the start at launch come with the desktop (#35).
 - **Price history:** every price seen is stored with its time.
-- **Re-optimize after each run:** saved lists get a fresh plan.
+- **Re-optimize after each run:** a run collects, then identifies, then gives every saved list a new plan (`ReplanShoppingList`); it never deletes a past run, plan or price (BR-MON-5).
 - **Alerts (MVP): in-app alert list + Windows notifications.** Triggers:
   - a saved list got at least 3% cheaper,
   - an item dropped below a target price or its 90-day low,
@@ -413,6 +413,8 @@ processed_msgs   (message_id, processed_at)                       ← idempotent
 outbox           (id, topic, key, payload, created_at, published_at)
 watched_products (product_id, watched_since)                      ← every product a shopping list named by identifiers
 watchlists       (id, product_ids / list_id, schedule)
+monitoring_runs  (id, trigger, status, skip_reason, due_at, started_at, finished_at, failure)  ← never deleted
+monitoring_run_sources / monitoring_run_lists  (per-source and per-list results of a run)
 alerts           (id, type, payload, created_at, seen)
 ```
 
@@ -562,7 +564,7 @@ Domain objects are plain dataclasses with no imports from adapters. Money is alw
 | `SetCashbackEnabled` | provider, on or off | the switch (rules and versions stay); one logged change per real change |
 | `RefreshCashbackRules` | portal name | counts: added, changed, unchanged, ended, skipped (manual wins), ignored stores, unreadable entries; or the failure, with nothing changed |
 | `ListCashbackRules` | include history | rules with origin, version, validity and whether their provider is on |
-| `MonitorWatchlists` | schedule tick | collections run, plans refreshed, alerts raised |
+| `MonitorWatchlists` (M3-1: `TickSchedule`, `RunMonitoringNow`, `ExecuteMonitoringRun`, `ListMonitoringRuns`) | schedule tick, or a manual run | one run: a result per source and per saved list, status `Completed`, `Partially failed`, `Failed` or `Skipped`; alerts come with #31 |
 | `RaiseAlert` | alert rule result | alert stored + sent to every enabled channel |
 | `ReviewMatch` (`ListReviewItems`, `AnswerReviewItem`) | review item, and the person's same/different/new/ignore | open items with their candidates; answer saved, applied at once and reused until the codes change |
 | `RecordPurchase` | person marks source orders placed | purchase saved, `tatudaki.cava.purchases-recorded` published, plan stops being re-planned |

@@ -22,6 +22,7 @@ NOW = datetime(2026, 12, 27, 11, 0, tzinfo=UTC)
 DISCOUNTS_TABLES = {"coupons", "coupon_events", "coupon_eligible_products"}
 CASHBACK_TABLES = {"cashback_rules", "cashback_providers", "cashback_provider_changes"}
 OLDER_HEADS = {"planning_0011", "collection_0002", "identification_0002"}
+RUN_TABLES = {"monitoring_runs", "monitoring_run_sources", "monitoring_run_lists"}
 
 
 @pytest.fixture
@@ -59,8 +60,8 @@ def test_the_branch_comes_and_goes_without_touching_the_products(engine: Engine)
 
     upgrade_database(engine)
 
-    assert tables_of(engine) == tables | {"watched_products"} | DISCOUNTS_TABLES | CASHBACK_TABLES
-    assert revisions_of(engine) == OLDER_HEADS | {"monitoring_0001", "discounts_0002", "cashback_0001"}
+    assert tables_of(engine) == tables | {"watched_products"} | RUN_TABLES | DISCOUNTS_TABLES | CASHBACK_TABLES
+    assert revisions_of(engine) == OLDER_HEADS | {"monitoring_0002", "discounts_0002", "cashback_0001"}
     assert products.get(product.product_id) == product
     watched.watch(WatchedProduct(product.product_id.value, NOW))
 
