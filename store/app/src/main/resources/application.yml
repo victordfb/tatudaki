@@ -1,0 +1,41 @@
+spring:
+  application:
+    name: store
+  datasource:
+    username: ${STORE_DB_USER:}
+    password: ${STORE_DB_PASSWORD:}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  flyway:
+    enabled: true
+    baseline-on-migrate: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+---
+spring:
+  config:
+    activate:
+      on-profile: dev
+  datasource:
+    url: ${STORE_DB_URL:jdbc:postgresql://localhost:5432/tatudaki_store_dev}
+    username: ${STORE_DB_USER:tatudaki_store_dev}
+
+---
+spring:
+  config:
+    activate:
+      on-profile: prod
+  datasource:
+    url: ${STORE_DB_URL}
+    username: ${STORE_DB_USER:tatudaki_store}

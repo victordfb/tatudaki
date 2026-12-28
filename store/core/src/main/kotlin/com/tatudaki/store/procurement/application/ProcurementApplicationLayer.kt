@@ -1,0 +1,3 @@
+package com.tatudaki.store.procurement.application
+
+interface ProcurementApplicationLayer
