@@ -7,23 +7,28 @@ from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 from cava.desktop.messages import APP_TITLE, TRAY_OPEN, TRAY_QUIT
 
 
-def make_icon() -> QIcon:
-    """The app icon, drawn here so no resource file is needed."""
-    pixmap = QPixmap(64, 64)
+def draw_icon_pixmap(size: int = 64) -> QPixmap:
+    """The green "C" disc, drawn at any size so no resource file is needed (also used to generate the .ico)."""
+    pixmap = QPixmap(size, size)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.setBrush(QBrush(QColor("#1f6f43")))
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.drawEllipse(QPointF(32, 32), 30, 30)
+    half = size / 2
+    painter.drawEllipse(QPointF(half, half), size * 30 / 64, size * 30 / 64)
     painter.setPen(QColor("#ffffff"))
     font = QFont()
     font.setBold(True)
-    font.setPixelSize(40)
+    font.setPixelSize(round(size * 40 / 64))
     painter.setFont(font)
     painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, "C")
     painter.end()
-    return QIcon(pixmap)
+    return pixmap
+
+
+def make_icon() -> QIcon:
+    return QIcon(draw_icon_pixmap(64))
 
 
 def tray_available() -> bool:

@@ -1,13 +1,20 @@
+import dataclasses
 import getpass
 import logging
 import logging.handlers
 import os
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from cava.app.alert_settings import AlertSettings, default_alert_settings, load_alert_settings
+from cava.app.app_paths import (
+    ALERT_FILE,
+    MONITORING_FILE,
+    SHIPPING_FILE,
+    AppPaths,
+)
 from cava.app.composition_root import (
     build_alert_channels,
     build_cashback_providers,
@@ -24,56 +31,41 @@ from cava.app.composition_root import (
 )
 from cava.app.database import create_database_engine, upgrade_database
 from cava.app.monitoring_settings import MonitoringSettings, default_monitoring_settings, load_monitoring_settings
+from cava.app.playwright_browser_installer import BROWSERS_VARIABLE, PlaywrightBrowserInstaller
+from cava.app.settings_files import FileSettingsGateway
 from cava.app.shipping_settings import ShippingSettings, load_shipping_settings
+from cava.app.smoke import is_smoke_test, run_smoke_test
+from cava.app.windows_autostart import create_autostart
 from cava.core.collection.infrastructure.browser.browser_settings import BrowserSettings
 from cava.core.shared_kernel.clock import Clock, SaoPauloClock
 from cava.core.shared_kernel.result import Err, Ok
-from cava.desktop import DesktopUnavailable
+from cava.desktop import DesktopUnavailable, acquire_instance_lock, run_first_run
 from cava.desktop import main as run_desktop
+from cava.desktop.browser_port import AutostartPort, BrowserInstaller
+from cava.desktop.first_run_view_model import FirstRunServices
+from cava.desktop.instance_port import InstanceLockAcquirer
 from cava.desktop.runtime import DesktopRuntime
+
+__all__ = [
+    "ALERT_FILE",
+    "MONITORING_FILE",
+    "SHIPPING_FILE",
+    "AppPaths",
+    "application",
+    "build_desktop_runtime",
+    "main",
+    "resolve_app_paths",
+]
 
 _logger = logging.getLogger(__name__)
 
 HOME_VARIABLE = "CAVA_HOME"
 FALLBACK_OPERATOR = "cava"
-MONITORING_FILE = "monitoring-settings.json"
-ALERT_FILE = "alert-settings.json"
-SHIPPING_FILE = "shipping-settings.json"
-LOG_DIRECTORY = "logs"
-LOG_FILE = "cava.log"
+BACKGROUND_ARGUMENT = "--background"
 LOG_MAX_BYTES = 1_000_000
 LOG_BACKUPS = 3
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 START_FAILED = "Não foi possível iniciar o Cava (could not start). Veja o registro: {log}"
-
-
-@dataclass(frozen=True, slots=True)
-class AppPaths:
-    data_directory: Path
-
-    @property
-    def database(self) -> Path:
-        return self.data_directory / "cava.db"
-
-    @property
-    def browser_profiles(self) -> Path:
-        return self.data_directory / "browser-profiles"
-
-    @property
-    def log_file(self) -> Path:
-        return self.data_directory / LOG_DIRECTORY / LOG_FILE
-
-    @property
-    def monitoring_settings(self) -> Path:
-        return self.data_directory / MONITORING_FILE
-
-    @property
-    def alert_settings(self) -> Path:
-        return self.data_directory / ALERT_FILE
-
-    @property
-    def shipping_settings(self) -> Path:
-        return self.data_directory / SHIPPING_FILE
 
 
 def resolve_app_paths(
@@ -107,8 +99,29 @@ class _Settings:
     planning_enabled: bool
 
 
+def is_frozen() -> bool:
+    return bool(getattr(sys, "frozen", False))
+
+
+def build_browser_installer(paths: AppPaths, frozen: bool) -> BrowserInstaller | None:
+    """Chromium is managed by Cava only in the packaged app; from source `playwright install chromium` does it."""
+    return PlaywrightBrowserInstaller(paths.browsers) if frozen else None
+
+
+def build_first_run_services(paths: AppPaths, frozen: bool, platform: str = sys.platform) -> FirstRunServices:
+    autostart = create_autostart(platform, frozen)
+    return FirstRunServices(
+        FileSettingsGateway(paths, autostart), build_browser_installer(paths, frozen), paths.data_directory
+    )
+
+
 def build_desktop_runtime(
-    paths: AppPaths, clock: Clock | None = None, platform: str = sys.platform, operator: str | None = None
+    paths: AppPaths,
+    clock: Clock | None = None,
+    platform: str = sys.platform,
+    operator: str | None = None,
+    frozen: bool | None = None,
+    autostart: AutostartPort | None = None,
 ) -> DesktopRuntime:
     """Builds everything the window runs on; it opens no browser and does not start the scheduler."""
     clock = SaoPauloClock() if clock is None else clock
@@ -119,6 +132,10 @@ def build_desktop_runtime(
     browser = BrowserSettings(profiles_directory=paths.browser_profiles)
     connectors = build_source_connectors(browser, clock)
     shipping = settings.shipping
+    workshop_cep = None if shipping is None else shipping.workshop_cep
+    packaged = is_frozen() if frozen is None else frozen
+    installer = build_browser_installer(paths, packaged)
+    autostart_port = create_autostart(platform, packaged) if autostart is None else autostart
     catalog = build_collected_offer_catalog(
         engine,
         connectors.sources(),
@@ -136,8 +153,8 @@ def build_desktop_runtime(
         cashback_providers=build_cashback_providers(browser, clock),
         coupon_providers=build_coupon_providers(browser, clock),
         shipping_quoter=None
-        if shipping is None
-        else build_shipping_quoter(engine, connectors, shipping.workshop_cep, clock),
+        if workshop_cep is None
+        else build_shipping_quoter(engine, connectors, workshop_cep, clock),
         offer_refresher=build_offer_refresher(engine, connectors, clock),
         monitoring_settings=settings.monitoring,
         alert_channels=build_alert_channels(settings.alerts, platform),
@@ -150,6 +167,10 @@ def build_desktop_runtime(
         data_directory=paths.data_directory,
         settings_problems=settings.problems,
         planning_enabled=settings.planning_enabled,
+        settings=FileSettingsGateway(paths, autostart_port),
+        browser=installer,
+        workshop_cep_missing=shipping is not None and workshop_cep is None,
+        browser_installed=installer is None or installer.is_installed(),
     )
 
 
@@ -215,18 +236,50 @@ def main(
     paths: AppPaths | None = None,
     runtime_builder: Callable[[AppPaths], DesktopRuntime] = build_desktop_runtime,
     run: Callable[[DesktopRuntime], int] = run_desktop,
+    *,
+    argv: Sequence[str] = (),
+    environment: MutableMapping[str, str] | None = None,
+    frozen: bool | None = None,
+    acquire_lock: InstanceLockAcquirer | None = None,
+    first_run: Callable[[FirstRunServices], bool] | None = None,
 ) -> int:
-    """`python -m cava.app`: no arguments and no flags, the data folder comes from `CAVA_HOME` or the platform."""
+    """`python -m cava.app`: the data folder comes from `CAVA_HOME` or the platform.
+
+    The only argument is `--background` (start in the tray, for autostart); anything else is ignored. The only
+    environment switch is `CAVA_SMOKE_TEST=1`, which the packaged-app check of CI uses. Startup order: paths,
+    logging, smoke test, browser folder, single-instance lock, first-run wizard, runtime, window. `acquire_lock`
+    and `first_run` are None when nobody asks for them (tests); `application()` wires the real ones.
+    """
+    env = os.environ if environment is None else environment
+    packaged = is_frozen() if frozen is None else frozen
     try:
-        app_paths = resolve_app_paths(os.environ) if paths is None else paths
+        app_paths = resolve_app_paths(env) if paths is None else paths
     except RuntimeError, OSError, KeyError:
         message = f"Não foi possível determinar a pasta do usuário; defina {HOME_VARIABLE}."
         _logger.error("%s", message)
         print(message, file=sys.stderr)
         return 1
     configure_logging(app_paths)
+    if is_smoke_test(env):
+        return run_smoke_test(app_paths, runtime_builder)
+    background = BACKGROUND_ARGUMENT in argv
+    lock = None
     try:
-        return run(runtime_builder(app_paths))
+        if packaged and BROWSERS_VARIABLE not in env:
+            env[BROWSERS_VARIABLE] = str(app_paths.browsers)
+        if acquire_lock is not None:
+            app_paths.data_directory.mkdir(parents=True, exist_ok=True)
+            lock = acquire_lock(app_paths.instance_lock, background)
+            if lock is None:
+                return 0
+        if first_run is not None and not app_paths.shipping_settings.exists():
+            finished = first_run(build_first_run_services(app_paths, packaged))
+            if not finished:
+                return 0
+        runtime = runtime_builder(app_paths)
+        if background:
+            runtime = dataclasses.replace(runtime, start_in_background=True)
+        return run(runtime)
     except DesktopUnavailable as unavailable:
         _logger.error("%s", unavailable)
         print(unavailable, file=sys.stderr)
@@ -235,3 +288,13 @@ def main(
         _logger.exception("The application could not start or stopped with an error")
         print(START_FAILED.format(log=app_paths.log_file), file=sys.stderr)
         return 1
+    finally:
+        if lock is not None:
+            lock.release()
+
+
+def application(argv: Sequence[str] | None = None) -> int:
+    """The real entry point: `main` with the single-instance lock and the first-run wizard."""
+    return main(
+        argv=sys.argv[1:] if argv is None else argv, acquire_lock=acquire_instance_lock, first_run=run_first_run
+    )

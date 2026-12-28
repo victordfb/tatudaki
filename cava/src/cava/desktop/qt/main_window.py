@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from cava.desktop.messages import APP_TITLE, TRAY_QUIT
+from cava.desktop.messages import APP_TITLE, BROWSER_BANNER, TRAY_QUIT
 from cava.desktop.qt.screens import Screen, ScreenContext
 
 
@@ -37,10 +37,13 @@ class MainWindow(QMainWindow):
         self._tray_available = tray_available
         self._exiting = False
         self._ids = [screen.id for screen in screens]
-        self.banner = QLabel("\n".join(context.runtime.settings_problems))
+        lines = list(context.runtime.settings_problems)
+        if not context.runtime.browser_installed:
+            lines.append(BROWSER_BANNER)
+        self.banner = QLabel("\n".join(lines))
         self.banner.setWordWrap(True)
         self.banner.setStyleSheet("background: #fff3cd; padding: 6px")
-        self.banner.setVisible(bool(context.runtime.settings_problems))
+        self.banner.setVisible(bool(lines))
         self.sidebar = QListWidget()
         self.sidebar.setMaximumWidth(180)
         self.stack = QStackedWidget()

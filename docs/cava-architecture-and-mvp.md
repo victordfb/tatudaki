@@ -457,7 +457,7 @@ Step 2 comes before scraping on purpose: the optimizer is the core value, and it
 | Desktop UI | **PySide6** (Qt, native Windows look; D6.a) |
 | Notifications | Windows toast notifications through PowerShell (standard library only), behind `AlertChannel` |
 | Messaging | Kafka client for Python (e.g. `confluent-kafka`) with Protobuf messages, behind `PlanPublisher` and an inbound adapter |
-| Packaging | PyInstaller (one installer for Windows), Playwright browser downloaded on first run |
+| Packaging | PyInstaller one-folder build, Inno Setup per-user installer (`Cava-Setup-<version>.exe`, unsigned, built in CI), Chromium downloaded to `%LOCALAPPDATA%\Cava\browsers` at first run |
 | Deployment | Native Windows app outside the Compose project, no CLI (see `tatudaki-store-design.md` §9.1) |
 
 ---

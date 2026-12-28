@@ -172,3 +172,50 @@ def test_a_wrong_file_is_rejected_naming_the_place_and_the_problem(
 
 def test_a_rule_with_a_free_threshold_of_zero_is_refused_when_created(tmp_path: Path) -> None:
     assert "rules[0]" in rejection(tmp_path, edited("rules", 0, "free_from", value="0.00"))
+
+
+def test_an_empty_workshop_cep_means_not_filled_in_and_is_accepted(tmp_path: Path) -> None:
+    outcome = loaded(tmp_path, {"workshop_cep": "", "rules": [], "estimates": []})
+
+    assert isinstance(outcome, ShippingSettings)
+    assert outcome.workshop_cep is None
+    assert outcome.rates == ()
+    assert outcome.estimates == ()
+
+
+def test_an_empty_workshop_cep_keeps_the_rules_and_estimates(tmp_path: Path) -> None:
+    outcome = loaded(tmp_path, edited("workshop_cep", value=""))
+
+    assert isinstance(outcome, ShippingSettings)
+    assert outcome.workshop_cep is None
+    assert len(outcome.rates) == 2
+    assert len(outcome.estimates) == 1
+
+
+def test_the_workshop_cep_key_is_still_required_even_when_it_may_be_empty(tmp_path: Path) -> None:
+    message = rejection(tmp_path, {"rules": [], "estimates": []})
+
+    assert "missing key 'workshop_cep'" in message
+
+
+@pytest.mark.parametrize("value", ["1234", "123456789", "0131010a", " ", "01310-100", 12345678, None, [], 0])
+def test_a_filled_in_workshop_cep_must_still_be_exactly_eight_digits(tmp_path: Path, value: Any) -> None:
+    message = rejection(tmp_path, edited("workshop_cep", value=value))
+
+    assert "workshop_cep" in message
+    assert "8 digits" in message
+
+
+def test_a_filled_in_cep_is_a_cep(tmp_path: Path) -> None:
+    outcome = loaded(tmp_path, edited("workshop_cep", value="01310100"))
+
+    assert isinstance(outcome, ShippingSettings)
+    assert outcome.workshop_cep == Cep("01310100")
+
+
+def test_the_example_file_keeps_its_fake_cep_and_the_readme_states_the_empty_rule() -> None:
+    example = json.loads(EXAMPLE_FILE.read_text(encoding="utf-8"))
+    readme = (EXAMPLE_FILE.parent / "README.md").read_text(encoding="utf-8")
+
+    assert example["workshop_cep"] == "00000000"
+    assert '`""` (empty string' in readme

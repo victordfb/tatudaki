@@ -788,3 +788,129 @@ def test_planning_again_navigates_again_after_the_user_went_back_to_the_list(ope
     dispatcher.run_next()
 
     assert screens.window.current_screen_id() == PLAN_SCREEN
+
+
+@pytest.fixture
+def window_for(qapp: QApplication) -> Iterator[Any]:
+    from dataclasses import replace
+
+    from cava.desktop.qt.screens import SETTINGS_ID
+
+    windows: list[MainWindow] = []
+
+    def build(include_settings: bool = False, runtime_changes: dict[str, Any] | None = None) -> tuple[MainWindow, Any]:
+        runtime = replace(a_runtime(mediator=a_working_mediator()), **(runtime_changes or {}))
+        context = ScreenContext(runtime, ImmediateDispatcher())
+        window = MainWindow(default_screens(include_settings), context, tray_available=False)
+        windows.append(window)
+        assert SETTINGS_ID == "settings"
+        return window, context
+
+    yield build
+    for window in windows:
+        screens = Screens(window)
+        if screens.plan.dialog is not None:
+            screens.plan.dialog.reject()
+        window.allow_exit()
+        window.close()
+        window.deleteLater()
+    qapp.processEvents()
+
+
+def test_default_screens_add_the_settings_screen_only_when_asked() -> None:
+    assert [screen.id for screen in default_screens()] == ["shopping-list", "plan"]
+    assert [screen.id for screen in default_screens(False)] == ["shopping-list", "plan"]
+    with_settings = default_screens(True)
+    assert [(screen.id, screen.title) for screen in with_settings] == [
+        ("shopping-list", "Lista de compras"),
+        ("plan", "Plano de compras"),
+        ("settings", "Configurações"),
+    ]
+
+
+def test_without_a_gateway_the_context_has_no_settings_view_model(window_for: Any) -> None:
+    _window, context = window_for()
+
+    assert context.settings is None
+
+
+def test_with_a_gateway_the_context_builds_the_settings_view_model_and_the_screen_loads(window_for: Any) -> None:
+    from cava.desktop.qt.settings_widget import SettingsWidget
+    from tests.unit.desktop.test_settings_view_model import FakeGateway, an_overview
+
+    gateway = FakeGateway(an_overview(cep=""))
+
+    window, context = window_for(True, {"settings": gateway})
+
+    assert context.settings is not None
+    assert context.settings.browser is None
+    widget = window.widgets["settings"]
+    assert isinstance(widget, SettingsWidget)
+    assert gateway.loads == 1
+    assert not widget.cep_prompt.isHidden()
+
+
+def test_a_browser_installer_gives_the_settings_view_model_a_browser_view_model(window_for: Any) -> None:
+    from tests.unit.desktop.test_browser_setup_view_model import FakeInstaller
+    from tests.unit.desktop.test_settings_view_model import FakeGateway
+
+    _window, context = window_for(True, {"settings": FakeGateway(), "browser": FakeInstaller()})
+
+    assert context.settings is not None
+    assert context.settings.browser is not None
+    assert context.settings.browser.state == "pending"
+
+
+def test_the_notice_and_its_button_show_after_a_plan_made_without_the_workshop_cep(window_for: Any) -> None:
+    from tests.unit.desktop.test_settings_view_model import FakeGateway
+
+    window, _context = window_for(True, {"settings": FakeGateway(), "workshop_cep_missing": True})
+    screens = Screens(window)
+    assert screens.list.notice_label.isHidden()
+    assert screens.list.settings_button.isHidden()
+
+    paste_and_plan(screens)
+
+    assert not screens.list.notice_label.isHidden()
+    assert screens.list.notice_label.text() == (
+        "Preencha o CEP da oficina em Configurações para cotar o frete. "
+        "Enquanto isso, valem a regra ou a estimativa de cada fonte."
+    )
+    assert not screens.list.settings_button.isHidden()
+    assert screens.list.settings_button.text() == "Abrir Configurações"
+
+
+def test_the_open_settings_button_navigates_to_the_settings_screen(window_for: Any) -> None:
+    from tests.unit.desktop.test_settings_view_model import FakeGateway
+
+    window, _context = window_for(True, {"settings": FakeGateway(), "workshop_cep_missing": True})
+    screens = Screens(window)
+    paste_and_plan(screens)
+    window.show_screen(SHOPPING_LIST_ID)
+
+    screens.list.settings_button.click()
+
+    assert window.current_screen_id() == "settings"
+
+
+def test_no_notice_when_the_cep_is_set(window_for: Any) -> None:
+    window, _context = window_for(False)
+    screens = Screens(window)
+
+    paste_and_plan(screens)
+
+    assert screens.list.notice_label.isHidden()
+    assert screens.list.settings_button.isHidden()
+
+
+def test_a_list_widget_without_a_settings_callback_never_shows_the_button(qapp: QApplication) -> None:
+    from cava.desktop.shopping_list_view_model import ShoppingListViewModel
+
+    model = ShoppingListViewModel(a_working_mediator(), ImmediateDispatcher(), a_runtime().clock, True, True)
+    widget = ShoppingListWidget(model)
+    model.text = EIGHT_LINES
+
+    model.plan()
+
+    assert not widget.notice_label.isHidden()
+    assert widget.settings_button.isHidden()

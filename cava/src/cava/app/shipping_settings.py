@@ -13,7 +13,7 @@ from cava.core.shared_kernel.result import Err, Ok, Result
 
 @dataclass(frozen=True, slots=True)
 class ShippingSettings:
-    workshop_cep: Cep
+    workshop_cep: Cep | None  # None: the CEP is not filled in yet, so there are no quotes
     rates: tuple[SourceShippingRate, ...]
     estimates: tuple[SourceShippingEstimate, ...]
 
@@ -114,9 +114,11 @@ def _estimate_from(value: Any, where: str) -> SourceShippingEstimate:
         raise _SettingsProblem(f"{where}: {problem}") from None
 
 
-def _cep_from(value: Any, where: str) -> Cep:
+def _cep_from(value: Any, where: str) -> Cep | None:
     if not isinstance(value, str):
         raise _SettingsProblem(f"{where} must be a string of exactly 8 digits")
+    if value == "":
+        return None
     try:
         return Cep(value)
     except ValueError:
