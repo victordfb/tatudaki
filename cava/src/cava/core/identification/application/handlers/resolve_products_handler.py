@@ -97,7 +97,9 @@ class ResolveProductsHandler:
         same_model = (
             ()
             if identifiers.has_code or identifiers.model is None
-            else tuple(product.product_id for product in self._products.find_by_model(identifiers.model))
+            else tuple(
+                product.product_id for product in self._products.all() if product.identifiers.model == identifiers.model
+            )
         )
         return resolve_item(identifiers, self._matcher.match(identifiers), same_model)
 

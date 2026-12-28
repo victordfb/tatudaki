@@ -58,11 +58,21 @@ def database(tmp_path: Path) -> Database:
     return Database(tmp_path / "cava.db")
 
 
-def test_a_listing_is_seen_with_its_codes_as_the_page_shows_them(database: Database) -> None:
+def test_a_listing_is_seen_with_its_texts_and_codes_as_the_page_shows_them(database: Database) -> None:
     listing, _ = database.stored("kabum")
     listing_id = listing.listing_id.value
 
-    assert database.adapter.get(listing_id) == CollectedListing(listing_id, "730143314442", "AMD", "7600", "100-1")
+    assert database.adapter.get(listing_id) == CollectedListing(
+        listing_id,
+        gtin="730143314442",
+        brand="AMD",
+        model="7600",
+        mpn="100-1",
+        product_id=None,
+        title="Ryzen 5 7600",
+        url="https://shop.example/42",
+        source="kabum",
+    )
     assert database.adapter.get(uuid.uuid7()) is None
 
 
@@ -74,6 +84,9 @@ def test_the_condition_is_out_of_reach() -> None:
         "model",
         "mpn",
         "product_id",
+        "title",
+        "url",
+        "source",
     }
 
 

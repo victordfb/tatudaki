@@ -29,15 +29,22 @@ from cava.core.collection.infrastructure.persistence.sqlite_listing_repository i
 from cava.core.collection.infrastructure.persistence.sqlite_source_health_repository import (
     SqliteSourceHealthRepository,
 )
-from cava.core.identification.application.ports.match_decision_repository import MatchDecisionRepository
-from cava.core.identification.domain.match_decision import Conflict, Unmatched
+from cava.core.identification.application.ports.review_item_repository import ReviewItemRepository
+from cava.core.identification.domain.match_decision import MatchBasis
 from cava.core.identification.domain.product import Product
 from cava.core.identification.domain.product import ProductId as IdentifiedProductId
-from cava.core.identification.infrastructure.in_memory import InMemoryMatchDecisionRepository
-from cava.core.identification.infrastructure.persistence.sqlite_match_decision_repository import (
-    SqliteMatchDecisionRepository,
+from cava.core.identification.domain.review_item import (
+    AnswerKind,
+    JudgedCodes,
+    ReviewAnswer,
+    ReviewCandidate,
+    ReviewItem,
 )
+from cava.core.identification.infrastructure.in_memory import InMemoryProductRepository, InMemoryReviewItemRepository
 from cava.core.identification.infrastructure.persistence.sqlite_product_repository import SqliteProductRepository
+from cava.core.identification.infrastructure.persistence.sqlite_review_item_repository import (
+    SqliteReviewItemRepository,
+)
 from cava.core.planning.domain.values import OrderGroup, PaymentMethod, ProductId
 from cava.core.planning.infrastructure.collected_offer_catalog import CollectedOfferCatalog, SourceShippingRate
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
@@ -60,7 +67,7 @@ class Stores:
     runs: CollectionRunRepository
     listings: ListingRepository
     source_health: SourceHealthRepository
-    decisions: MatchDecisionRepository
+    review_items: ReviewItemRepository
 
 
 @pytest.fixture
@@ -96,7 +103,8 @@ def fill(every_store: tuple[Stores, ...]) -> list[Listing]:
     ]
     sold_out, only_suspect = a_listing("4", KABUM, kabum), a_listing("5", KABUM, kabum)
     other_product, closed = a_listing("6", KABUM, kabum, GPU), a_listing("7", KABUM, kabum).closed(NOW)
-    conflicts = [a_listing(number, MERCADO_LIVRE, same_name[0], None) for number in ("8", "9")]
+    asked = [a_listing(number, MERCADO_LIVRE, same_name[0], None) for number in ("8", "9", "11", "12", "13")]
+    closed_and_asked = a_listing("14", KABUM, kabum, None).closed(NOW)
     unmatched = a_listing("10", KABUM, kabum, None)
     card, pix = Money.of("300.00"), Money.of("270.00")
     seen: list[tuple[Listing, Money | None, Money | None, int | None, int, bool]] = [
@@ -108,7 +116,10 @@ def fill(every_store: tuple[Stores, ...]) -> list[Listing]:
         (sold_out, card, None, 1, 9, False),
         (sold_out, None, None, 0, 3, False),
         (only_suspect, card, None, None, 3, True),
-        *((listing, card, None, None, 3, False) for listing in (other_product, closed, *conflicts, unmatched)),
+        *(
+            (listing, card, None, None, 3, False)
+            for listing in (other_product, closed, *asked, closed_and_asked, unmatched)
+        ),
     ]
     for listing, card_price, pix_price, stock, hours_ago, suspect in seen:
         run = CollectionRun.start(listing.source_id, NOW)
@@ -122,12 +133,20 @@ def fill(every_store: tuple[Stores, ...]) -> list[Listing]:
     failed = CollectionRun.start(MERCADO_LIVRE.source_id, NOW).read_failed(failure).finish(NOW)
     health = SourceHealth.after(failed, 0, None)
     assert health is not None
+    by_codes = ReviewCandidate(SSD, MatchBasis.EAN), ReviewCandidate(GPU, MatchBasis.MPN)
+    by_text = (ReviewCandidate(SSD, MatchBasis.TEXT, 80),)
+    of_another = (ReviewCandidate(GPU, MatchBasis.TEXT, 80),)
+    questions = zip(
+        [*asked, closed_and_asked], [by_codes, by_text, of_another, by_codes, by_text, by_codes], strict=True
+    )
+    items = [ReviewItem.opened(each.listing_id.value, JudgedCodes(), found, NOW) for each, found in questions]
+    items[3] = items[3].answered(ReviewAnswer(AnswerKind.IGNORE), NOW)
+    items[4] = items[4].withdrawn(NOW)
     for stores in every_store:
         stores.runs.add(failed)
         stores.source_health.save(health)
-        stores.decisions.save(conflicts[0].listing_id.value, Conflict(SSD, GPU), NOW)
-        stores.decisions.save(conflicts[1].listing_id.value, Conflict(GPU, SSD), NOW)
-        stores.decisions.save(unmatched.listing_id.value, Unmatched(), NOW)
+        for item in items:
+            stores.review_items.save(item)
     return linked
 
 
@@ -136,17 +155,17 @@ def test_the_catalog_over_the_database_answers_as_over_memory(engine: Engine) ->
         InMemoryCollectionRunRepository(),
         InMemoryListingRepository(),
         InMemorySourceHealthRepository(),
-        InMemoryMatchDecisionRepository(),
+        InMemoryReviewItemRepository(InMemoryProductRepository()),
     )
     in_database = Stores(
         SqliteCollectionRunRepository(engine),
         SqliteListingRepository(engine),
         SqliteSourceHealthRepository(engine),
-        SqliteMatchDecisionRepository(engine),
+        SqliteReviewItemRepository(engine),
     )
     linked = fill((in_memory, in_database))
     over_memory = CollectedOfferCatalog(
-        in_memory.listings, in_memory.source_health, in_memory.decisions, SOURCES, RATES
+        in_memory.listings, in_memory.source_health, in_memory.review_items, SOURCES, RATES
     )
     over_database = build_collected_offer_catalog(engine, SOURCES, RATES)
 

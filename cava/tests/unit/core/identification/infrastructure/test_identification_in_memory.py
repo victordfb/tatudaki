@@ -6,15 +6,9 @@ import pytest
 from cava.core.identification.application.ports.collected_listings import CollectedListing
 from cava.core.identification.application.ports.match_decision_repository import StoredMatchDecision
 from cava.core.identification.application.ports.product_repository import CodeAlreadyTaken
-from cava.core.identification.domain.match_decision import Conflict, Linked, MatchBasis, Unmatched
+from cava.core.identification.domain.match_decision import Linked, MatchBasis, Unmatched
 from cava.core.identification.domain.product import Product, ProductId
-from cava.core.identification.domain.product_identifiers import (
-    BrandedMpn,
-    BrandModel,
-    CodeText,
-    Gtin,
-    ProductIdentifiers,
-)
+from cava.core.identification.domain.product_identifiers import BrandedMpn, CodeText, Gtin, ProductIdentifiers
 from cava.core.identification.infrastructure.in_memory import (
     InMemoryCollectedListings,
     InMemoryMatchDecisionRepository,
@@ -74,6 +68,15 @@ def test_products_without_codes_never_clash_but_an_id_is_used_once() -> None:
         products.add(product)
 
 
+def test_every_product_is_listed_oldest_first() -> None:
+    products, (first, second) = InMemoryProductRepository(), (a_product(EAN.value), a_product())
+    assert products.all() == ()
+    products.add(second)
+    products.add(first)
+
+    assert products.all() == (first, second)
+
+
 def test_the_latest_decision_replaces_the_earlier_one() -> None:
     decisions, listing_id = InMemoryMatchDecisionRepository(), uuid.uuid7()
     assert decisions.get(listing_id) is None
@@ -99,44 +102,3 @@ def test_only_open_listings_are_listed_oldest_first() -> None:
 def test_an_unknown_listing_cannot_be_linked() -> None:
     with pytest.raises(ValueError, match="does not exist"):
         InMemoryCollectedListings().link(uuid.uuid7(), None)
-
-
-def test_the_listings_in_conflict_over_a_product_name_it_by_either_code() -> None:
-    decisions = InMemoryMatchDecisionRepository()
-    one, two, three = (ProductId.new() for _ in range(3))
-    by_gtin, by_mpn, solved, linked, unmatched = (uuid.uuid7() for _ in range(5))
-    decisions.save(by_gtin, Conflict(one, two), NOW)
-    decisions.save(by_mpn, Conflict(three, one), NOW)
-    decisions.save(solved, Conflict(one, two), NOW)
-    decisions.save(solved, Linked(one, MatchBasis.EAN), NOW)
-    decisions.save(linked, Linked(one, MatchBasis.EAN), NOW)
-    decisions.save(unmatched, Unmatched(), NOW)
-
-    assert decisions.listings_in_conflict_over({one}) == {by_gtin, by_mpn}
-    assert decisions.listings_in_conflict_over({two}) == {by_gtin}
-    assert decisions.listings_in_conflict_over({one, two, three}) == {by_gtin, by_mpn}
-    assert decisions.listings_in_conflict_over({ProductId.new()}) == set()
-    assert decisions.listings_in_conflict_over(set()) == set()
-
-
-def a_model_product(brand: str, model: str, *gtins: str) -> Product:
-    return Product(ProductId.new(), f"{brand} {model}", ProductIdentifiers.from_texts(gtins, brand, model))
-
-
-def test_every_product_of_a_brand_and_model_is_found_oldest_first() -> None:
-    products = InMemoryProductRepository()
-    model = BrandModel.parse("asus", "rtx-4070 super.dual")
-    assert model is not None
-    first, second = (a_model_product("Asus", "RTX 4070 Super Dual", ean) for ean in (EAN.value, OTHER_EAN.value))
-    assert products.find_by_model(model) == ()
-
-    for product in (
-        second,
-        a_model_product("Asus", "RTX 4070 Super"),
-        a_model_product("Galax", "RTX 4070 Super Dual"),
-        a_product(brand="Asus", mpn="RTX 4070 Super Dual"),
-        first,
-    ):
-        assert products.add(product) == Ok(None)
-
-    assert products.find_by_model(model) == (first, second)

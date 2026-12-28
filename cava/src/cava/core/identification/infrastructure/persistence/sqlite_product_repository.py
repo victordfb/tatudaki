@@ -1,3 +1,4 @@
+from collections import defaultdict
 from typing import Any
 from uuid import UUID
 
@@ -22,20 +23,18 @@ class SqliteProductRepository:
 
     def add(self, product: Product) -> Result[None, CodeAlreadyTaken]:
         with self._engine.begin() as connection:
-            taken = _taken_code_of(connection, product.identifiers)
-            if taken is not None:
-                return Err(taken)
-            connection.execute(insert(products).values(_product_row_of(product)))
-            gtin_rows = [
-                {"gtin": gtin.value, "product_id": str(product.product_id.value)}
-                for gtin in sorted(product.identifiers.gtins)
-            ]
-            if gtin_rows:  # SQLAlchemy rejects an executemany without parameters
-                connection.execute(insert(product_gtins), gtin_rows)
-            return Ok(None)
+            return insert_product(connection, product)
 
     def get(self, product_id: ProductId) -> Product | None:
         return self._find(products.c.id == str(product_id.value))
+
+    def all(self) -> tuple[Product, ...]:
+        with self._engine.connect() as connection:
+            rows = connection.execute(select(products).order_by(products.c.id)).all()
+            gtins: defaultdict[str, set[Gtin]] = defaultdict(set)
+            for gtin_row in connection.execute(select(product_gtins)):
+                gtins[gtin_row.product_id].add(Gtin(gtin_row.gtin))
+            return tuple(_product_from(row, frozenset(gtins[row.id])) for row in rows)
 
     def find_by_gtin(self, gtin: Gtin) -> Product | None:
         return self._find(
@@ -45,18 +44,24 @@ class SqliteProductRepository:
     def find_by_mpn(self, mpn: BrandedMpn) -> Product | None:
         return self._find(*_same_mpn(mpn))
 
-    def find_by_model(self, model: BrandModel) -> tuple[Product, ...]:
-        # Compared here, not in SQL: only the MPN has key columns, and there are few products.
-        with self._engine.connect() as connection:
-            rows = connection.execute(
-                select(products).where(products.c.model.is_not(None)).order_by(products.c.id)  # uuid7: by creation
-            ).all()
-            return tuple(_load_product(connection, row) for row in rows if _model_of(row) == model)
-
     def _find(self, *criteria: ColumnElement[bool]) -> Product | None:
         with self._engine.connect() as connection:
             row = connection.execute(select(products).where(*criteria)).one_or_none()
             return None if row is None else _load_product(connection, row)
+
+
+def insert_product(connection: Connection, product: Product) -> Result[None, CodeAlreadyTaken]:
+    """In the caller's transaction; writes nothing when one of the codes has an owner."""
+    taken = _taken_code_of(connection, product.identifiers)
+    if taken is not None:
+        return Err(taken)
+    connection.execute(insert(products).values(_product_row_of(product)))
+    gtin_rows = [
+        {"gtin": gtin.value, "product_id": str(product.product_id.value)} for gtin in sorted(product.identifiers.gtins)
+    ]
+    if gtin_rows:  # SQLAlchemy rejects an executemany without parameters
+        connection.execute(insert(product_gtins), gtin_rows)
+    return Ok(None)
 
 
 def _taken_code_of(connection: Connection, identifiers: ProductIdentifiers) -> CodeAlreadyTaken | None:

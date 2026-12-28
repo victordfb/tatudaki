@@ -9,9 +9,17 @@ from sqlalchemy.exc import IntegrityError
 from cava.app.database import create_database_engine, upgrade_database
 from cava.core.identification.application.ports.match_decision_repository import StoredMatchDecision
 from cava.core.identification.application.ports.product_repository import CodeAlreadyTaken
-from cava.core.identification.domain.match_decision import Conflict, Linked, MatchBasis, MatchDecision, Unmatched
+from cava.core.identification.domain.match_decision import (
+    Conflict,
+    Doubtful,
+    Ignored,
+    Linked,
+    MatchBasis,
+    MatchDecision,
+    Unmatched,
+)
 from cava.core.identification.domain.product import Product, ProductId
-from cava.core.identification.domain.product_identifiers import BrandedMpn, BrandModel, Gtin, ProductIdentifiers
+from cava.core.identification.domain.product_identifiers import BrandedMpn, Gtin, ProductIdentifiers
 from cava.core.identification.infrastructure.persistence.sqlite_match_decision_repository import (
     SqliteMatchDecisionRepository,
 )
@@ -108,6 +116,16 @@ def test_a_product_is_found_by_each_of_its_codes(products: SqliteProductReposito
     assert products.find_by_mpn(an_mpn("amd", "10 01")) == product
 
 
+def test_every_product_is_listed_whole_and_oldest_first(products: SqliteProductRepository) -> None:
+    assert products.all() == ()
+    first = a_product(EAN.value, OTHER_EAN.value, brand="AMD", model="Ryzen", mpn="100-1")
+    second, third = a_product(name="Only a name"), a_product("5901234123457", brand="WD", model="SN770")
+    for product in (third, first, second):
+        products.add(product)
+
+    assert products.all() == (first, second, third)
+
+
 def test_unknown_codes_and_ids_find_nothing(products: SqliteProductRepository) -> None:
     products.add(a_product(EAN.value, brand="AMD", model="100-1"))
 
@@ -188,7 +206,11 @@ def test_every_decision_is_replaced_whole(
     products.add(two)
     linked = Linked(one.product_id, MatchBasis.MPN)
     conflict = Conflict(two.product_id, one.product_id)
-    each: tuple[MatchDecision, ...] = (linked, conflict, Unmatched(), conflict, linked, Unmatched(), linked)
+    each: tuple[MatchDecision, ...] = (
+        *(linked, conflict, Unmatched(), conflict, linked, Unmatched(), linked),
+        *(Doubtful(), Linked(two.product_id, MatchBasis.TEXT), Ignored(), Linked(two.product_id, MatchBasis.ANSWER)),
+        *(conflict, Doubtful(), conflict, Ignored()),
+    )
     assert decisions.get(listing_id) is None
 
     for hour, decision in enumerate(each):
@@ -198,30 +220,8 @@ def test_every_decision_is_replaced_whole(
             row = connection.execute(
                 text("SELECT basis, product_id, gtin_product_id, mpn_product_id FROM match_decisions")
             ).one()
-        filled = {Linked: 2, Conflict: 2, Unmatched: 0}[type(decision)]
+        filled = {Linked: 2, Conflict: 2}.get(type(decision), 0)
         assert sum(value is not None for value in row) == filled
-
-
-def test_the_listings_in_conflict_over_a_product_name_it_by_either_code(
-    products: SqliteProductRepository, decisions: SqliteMatchDecisionRepository
-) -> None:
-    stored = [a_product(name=name) for name in ("One", "Two", "Three")]
-    for product in stored:
-        products.add(product)
-    one, two, three = (product.product_id for product in stored)
-    by_gtin, by_mpn, solved, linked, unmatched = (uuid.uuid7() for _ in range(5))
-    decisions.save(by_gtin, Conflict(one, two), NOW)
-    decisions.save(by_mpn, Conflict(three, one), NOW)
-    decisions.save(solved, Conflict(one, two), NOW)
-    decisions.save(solved, Linked(one, MatchBasis.EAN), NOW)
-    decisions.save(linked, Linked(one, MatchBasis.EAN), NOW)
-    decisions.save(unmatched, Unmatched(), NOW)
-
-    assert decisions.listings_in_conflict_over({one}) == {by_gtin, by_mpn}
-    assert decisions.listings_in_conflict_over({two}) == {by_gtin}
-    assert decisions.listings_in_conflict_over({one, two, three}) == {by_gtin, by_mpn}
-    assert decisions.listings_in_conflict_over({ProductId.new()}) == set()
-    assert decisions.listings_in_conflict_over(set()) == set()
 
 
 def test_a_decision_needs_a_stored_product(decisions: SqliteMatchDecisionRepository) -> None:
@@ -248,6 +248,9 @@ def test_products_and_decisions_survive_closing_and_reopening_the_database(tmp_p
         uuid.uuid7(): Linked(one.product_id, MatchBasis.EAN),
         uuid.uuid7(): Conflict(one.product_id, two.product_id),
         uuid.uuid7(): Unmatched(),
+        uuid.uuid7(): Doubtful(),
+        uuid.uuid7(): Ignored(),
+        uuid.uuid7(): Linked(two.product_id, MatchBasis.ANSWER),
     }
     for product in (one, two):
         SqliteProductRepository(engine).add(product)
@@ -264,25 +267,3 @@ def test_products_and_decisions_survive_closing_and_reopening_the_database(tmp_p
         assert loaded == StoredMatchDecision(decision, NOW)
         assert loaded is not None
         assert loaded.decided_at.tzinfo is BUSINESS_TIME_ZONE
-
-
-def a_model_product(brand: str, model: str, *gtins: str) -> Product:
-    return Product(ProductId.new(), f"{brand} {model}", ProductIdentifiers.from_texts(gtins, brand, model))
-
-
-def test_every_product_of_a_brand_and_model_is_found_oldest_first(products: SqliteProductRepository) -> None:
-    model = BrandModel.parse("asus", "rtx-4070 super.dual")
-    assert model is not None
-    first, second = (a_model_product("Asus", "RTX 4070 Super Dual", ean) for ean in (EAN.value, OTHER_EAN.value))
-    assert products.find_by_model(model) == ()
-
-    for product in (
-        second,
-        a_model_product("Asus", "RTX 4070 Super"),
-        a_model_product("Galax", "RTX 4070 Super Dual"),
-        a_product(brand="Asus", mpn="RTX 4070 Super Dual"),
-        first,
-    ):
-        assert products.add(product) == Ok(None)
-
-    assert products.find_by_model(model) == (first, second)
