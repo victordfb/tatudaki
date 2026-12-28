@@ -65,7 +65,10 @@ class PlanViewModel:
         self._listeners.append(listener)
 
     def show(self, plan: BuyPlanView, then: Callable[[], None] | None = None) -> None:
-        """Shows a plan that was just fetched, then calls `then`; a plan asked for while busy waits its turn."""
+        """Shows a plan that was just fetched, then calls `then`; a plan asked for while busy waits its turn.
+
+        A second pending show overwrites the first: the latest plan wins and the earlier `then` is dropped.
+        """
         if self.busy:
             self._pending_show = (plan, then)
             return
