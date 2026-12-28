@@ -4,13 +4,16 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="robots" content="noindex,nofollow">
+    <meta th:if="${_csrf != null}" name="_csrf" th:content="${_csrf.token}">
+    <meta th:if="${_csrf != null}" name="_csrf_header" th:content="${_csrf.headerName}">
     <title layout:title-pattern="$CONTENT_TITLE · $LAYOUT_TITLE" th:text="#{layout.admin.brand}">TatuDaki Admin</title>
     <link rel="stylesheet" th:href="@{/css/app.css}">
     <script defer th:src="@{/webjars/htmx.org/dist/htmx.min.js}"></script>
     <script defer th:src="@{/webjars/alpinejs/dist/cdn.min.js}"></script>
     <th:block layout:fragment="head-extras"></th:block>
 </head>
-<body class="bg-white">
+<body class="bg-white"
+      th:hx-headers="${_csrf != null} ? ('{&quot;' + ${_csrf.headerName} + '&quot;:&quot;' + ${_csrf.token} + '&quot;}') : null">
 <header>
     <span th:text="#{layout.admin.brand}"></span>
     <nav layout:fragment="nav"></nav>

@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org" xmlns:layout="http://www.ultraq.net.nz/thymeleaf/layout"
+      layout:decorate="~{layout/admin}">
+<head>
+    <title th:text="#{admin.login.title}"></title>
+</head>
+<body>
+<main layout:fragment="content">
+    <h1 th:text="#{admin.login.heading}"></h1>
+    <p th:if="${param.error}" role="alert" th:text="#{admin.login.error}"></p>
+    <p th:if="${param.locked}" role="alert" th:text="#{admin.login.locked}"></p>
+    <p th:if="${param.expired}" role="status" th:text="#{admin.login.expired}"></p>
+    <p th:if="${param.logout}" role="status" th:text="#{admin.login.logout}"></p>
+    <form th:action="@{/admin/login}" method="post">
+        <label for="username" th:text="#{admin.login.username}"></label>
+        <input id="username" name="username" type="text" autocomplete="username" required autofocus>
+        <label for="password" th:text="#{admin.login.password}"></label>
+        <input id="password" name="password" type="password" autocomplete="current-password" maxlength="72" required>
+        <button type="submit" th:text="#{admin.login.submit}"></button>
+    </form>
+</main>
+</body>
+</html>

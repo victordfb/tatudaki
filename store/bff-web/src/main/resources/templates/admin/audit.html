@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org" xmlns:layout="http://www.ultraq.net.nz/thymeleaf/layout"
+      layout:decorate="~{layout/admin}">
+<head>
+    <title th:text="#{admin.audit.title}"></title>
+</head>
+<body>
+<nav layout:fragment="nav">
+    <a th:href="@{/admin}" th:text="#{admin.nav.dashboard}"></a>
+    <a th:href="@{/admin/audit}" th:text="#{admin.nav.audit}"></a>
+    <form th:action="@{/admin/logout}" method="post" class="inline">
+        <button type="submit" th:text="#{admin.nav.logout}"></button>
+    </form>
+</nav>
+<main layout:fragment="content">
+    <h1 th:text="#{admin.audit.heading}"></h1>
+    <p th:if="${#lists.isEmpty(entries)}" th:text="#{admin.audit.empty}"></p>
+    <table th:unless="${#lists.isEmpty(entries)}">
+        <thead>
+        <tr>
+            <th th:text="#{admin.audit.when}"></th>
+            <th th:text="#{admin.audit.actor}"></th>
+            <th th:text="#{admin.audit.action}"></th>
+            <th th:text="#{admin.audit.subject}"></th>
+            <th th:text="#{admin.audit.outcome}"></th>
+            <th th:text="#{admin.audit.details}"></th>
+        </tr>
+        </thead>
+        <tbody>
+        <tr th:each="entry : ${entries}">
+            <td th:text="${@format.dateTime(entry.occurredAt)}"></td>
+            <td th:text="${entry.actor}"></td>
+            <td th:text="${entry.action}"></td>
+            <td th:text="${entry.subject}"></td>
+            <td th:text="${entry.outcome}"></td>
+            <td>
+                <details th:if="${entry.before != null or entry.after != null or entry.reason != null}">
+                    <summary th:text="#{admin.audit.details}"></summary>
+                    <p th:if="${entry.reason != null}"><span th:text="#{admin.audit.reason}"></span>: <span th:text="${entry.reason}"></span></p>
+                    <p th:if="${entry.before != null}"><span th:text="#{admin.audit.before}"></span>: <code th:text="${entry.before}"></code></p>
+                    <p th:if="${entry.after != null}"><span th:text="#{admin.audit.after}"></span>: <code th:text="${entry.after}"></code></p>
+                </details>
+            </td>
+        </tr>
+        </tbody>
+    </table>
+</main>
+</body>
+</html>

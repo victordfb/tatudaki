@@ -69,4 +69,10 @@ class CoreStructureTest {
         val fixture = ClassFileImporter().importPackages("com.tatudaki.store.archfixtures.complete")
         missingLayers(fixture, "com.tatudaki.store.archfixtures.complete", listOf("billing")).size shouldBe 3
     }
+
+    @Test
+    fun `the admin placeholder layer markers are gone and the layers hold real classes`() {
+        real.map { it.simpleName }.filter { it.startsWith("Admin") && it.endsWith("Layer") }.shouldBeEmpty()
+        missingLayers(real, StoreArchRules.ROOT, listOf("admin")).shouldBeEmpty()
+    }
 }
