@@ -1,0 +1,3 @@
+package com.tatudaki.store.notification.application
+
+interface NotificationApplicationLayer
