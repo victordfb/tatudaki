@@ -1,6 +1,6 @@
 import re
 from datetime import date, datetime
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from cava.core.shared_kernel.clock import in_business_time_zone
 from cava.core.shared_kernel.money import Money, format_brl, parse_brl
@@ -8,8 +8,11 @@ from cava.core.shared_kernel.result import Err, Ok, Result
 
 INVALID_AMOUNT = "Valor inválido. Use o formato R$ 1.234,56."
 INVALID_DEADLINE = "Prazo inválido. Use dd/mm/aaaa."
+INVALID_PERCENT = "Percentual inválido: informe um valor entre 0 e 100 (por exemplo 10 ou 3,5), com até 2 casas."
+INVALID_DATE = "Data inválida. Use dd/mm/aaaa."
 
 _DEADLINE = re.compile(r"(?P<day>\d{2})/(?P<month>\d{2})/(?P<year>\d{4})")
+_PERCENT = re.compile(r"\d{1,3}(?:,\d{1,2})?")
 
 
 def format_money(money: Money) -> str:
@@ -66,6 +69,25 @@ def parse_deadline(text: str) -> Result[date | None, str]:
         return Ok(date(int(matched["year"]), int(matched["month"]), int(matched["day"])))
     except ValueError:
         return Err(INVALID_DEADLINE)
+
+
+def format_rate(value: Decimal) -> str:
+    """A rate without trailing zeros: "10%" and "3,5%"."""
+    return f"{format(value.normalize(), 'f')}%".replace(".", ",")
+
+
+def parse_percent(text: str) -> Result[Decimal, str]:
+    """A pt-BR percent such as "10" or "3,5", above 0 and at most 100, with at most 2 decimals."""
+    stripped = text.strip().removesuffix("%").strip()
+    if _PERCENT.fullmatch(stripped) is None:
+        return Err(INVALID_PERCENT)
+    try:
+        value = Decimal(stripped.replace(",", "."))
+    except InvalidOperation:
+        return Err(INVALID_PERCENT)
+    if value <= 0 or value > 100:
+        return Err(INVALID_PERCENT)
+    return Ok(value)
 
 
 def _rounded(value: Decimal, places: int) -> Decimal:

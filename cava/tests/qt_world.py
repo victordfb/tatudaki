@@ -34,6 +34,7 @@ def a_runtime(
     scheduler: Any = None,
     settings_problems: tuple[str, ...] = (),
     planning_enabled: bool = True,
+    browser_launcher: Any = None,
 ) -> DesktopRuntime:
     return DesktopRuntime(
         mediator=FakeMediator() if mediator is None else mediator,
@@ -43,6 +44,7 @@ def a_runtime(
         data_directory=Path("data"),
         settings_problems=settings_problems,
         planning_enabled=planning_enabled,
+        browser_launcher=browser_launcher,
     )
 
 
