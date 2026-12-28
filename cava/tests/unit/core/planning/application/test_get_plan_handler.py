@@ -478,6 +478,26 @@ def test_the_view_shows_whether_the_plan_is_proven_optimal(
     assert (view.is_complete, view.unfulfillable_lines) == (True, ())
 
 
+@pytest.mark.parametrize(
+    ("count", "notice"),
+    [
+        (None, None),
+        (0, None),
+        (1, "1 anúncio aguardando revisão"),
+        (2, "2 anúncios aguardando revisão"),
+        (11, "11 anúncios aguardando revisão"),
+    ],
+)
+def test_the_view_shows_how_many_listings_awaited_review(
+    saved_plan: tuple[GetPlanHandler, BuyPlan], count: int | None, notice: str | None
+) -> None:
+    _, plan = saved_plan
+
+    view = view_of(replace(plan, listings_awaiting_review=count))
+
+    assert (view.listings_awaiting_review, view.awaiting_review_notice) == (count, notice)
+
+
 def test_a_view_without_recorded_baselines_shows_none(saved_plan: tuple[GetPlanHandler, BuyPlan]) -> None:
     _, plan = saved_plan
 

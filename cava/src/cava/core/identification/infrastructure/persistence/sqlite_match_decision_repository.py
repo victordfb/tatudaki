@@ -1,8 +1,9 @@
+from collections.abc import Set
 from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Engine, Row, select
+from sqlalchemy import Engine, Row, or_, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from cava.core.identification.application.ports.match_decision_repository import StoredMatchDecision
@@ -40,6 +41,17 @@ class SqliteMatchDecisionRepository:
                 .values(row)
                 .on_conflict_do_update(index_elements=[match_decisions.c.listing_id], set_=row)
             )
+
+    def listings_in_conflict_over(self, product_ids: Set[ProductId]) -> frozenset[UUID]:
+        ids = [str(product_id.value) for product_id in product_ids]
+        with self._engine.connect() as connection:
+            listing_ids = connection.scalars(
+                select(match_decisions.c.listing_id).where(
+                    match_decisions.c.outcome == "conflict",
+                    or_(match_decisions.c.gtin_product_id.in_(ids), match_decisions.c.mpn_product_id.in_(ids)),
+                )
+            )
+            return frozenset(UUID(listing_id) for listing_id in listing_ids)
 
 
 def _decision_columns_of(decision: MatchDecision) -> dict[str, str]:

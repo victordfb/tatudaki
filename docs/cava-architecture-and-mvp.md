@@ -91,7 +91,7 @@ Decided at the end of each run:
 - **Failing:** the site changed or its data looks wrong, for example zero results where the last healthy run had some, or a run that failed without any. Its offers are stale at once and an alert is raised, instead of the optimizer using bad data.
 - **Blocked:** a human check (captcha) stopped the run. An alert is raised and the next run tries again. Its last offers stay usable until they are 24 h old, unless the source was Failing before: then they stay stale.
 
-A single price off by 10× or more from the last valid one marks only that listing as suspect, not the source. The listing gives no offer until a normal price is seen.
+A single price off by 10× or more from the last valid one marks only that listing as suspect, not the source. The suspect price is never used: the offer keeps the listing's previous price that is not suspect, with the time it was seen, so it goes stale after 24 h.
 
 **Why connectors stay:** every connector implements the same interface, so the rest of Cava doesn't know *how* data was fetched. Later a connector can be replaced by an official API or affiliate feed without touching the optimizer.
 
@@ -135,7 +135,9 @@ Shipping is per **order** (one per store, or per seller on marketplaces), not pe
 2. **Rule:** fixed fee, free above R$ X, or fee per item / weight band.
 3. **Estimate table** from past orders, until real quotes exist.
 
-Delivery time is stored too (seller handling + shipping days to the workshop CEP, turned into a calendar date), so every offer has an **expected arrival date** and a plan can respect a **deadline** (§10b).
+**Today (M2-7):** plans from collected data use one configured rate per source: a fee and an optional free-shipping threshold, charged to each order of that source. There is no default, so a plan that could buy at a source without a rate is refused. Real quotes (#24, #25) will replace the rates.
+
+Delivery time is stored too (seller handling + shipping days to the workshop CEP, turned into a calendar date), so every offer has an **expected arrival date** and a plan can respect a **deadline** (§10b). Collected offers have no arrival date until #25, so until then a plan with a deadline cannot buy them.
 
 ---
 
@@ -397,7 +399,7 @@ coupons          (id, source_id, code, type, value, cap, min_order, eligibility,
 cashback_rules   (id, source_id, provider, percent, cap, min_order, valid_until)
 shopping_lists   (id, name, constraints, mode: purchase/quote, deadline, request_id, batch_id)
 list_lines       (list_id, quantity, acceptable product_ids, used_allowed, refs)
-plans            (id, list_id, version, created_at, pay_now, cashback, total, deadline_met, data_as_of, orders JSON with expected arrival per item)
+plans            (id, list_id, version, created_at, pay_now, cashback, total, deadline_met, data_as_of, listings_awaiting_review, orders JSON with expected arrival per item)
 purchases        (plan_id, source_order, amount_paid, tracking, placed_at)
 processed_msgs   (message_id, processed_at)                       ← idempotent consumer
 outbox           (id, topic, key, payload, created_at, published_at)
@@ -511,7 +513,7 @@ Domain objects are plain dataclasses with no imports from adapters. Money is alw
 | `CollectOffers` | sources, product/watchlist | new price snapshots (suspect ones marked), health status |
 | `ListSourcesHealth` | nothing | per source: health, reason, since when, last run and last healthy run, whether its offers are stale |
 | `IdentifyProduct` | listing ids (none: every open listing) | per listing: linked product and basis, unmatched, or conflict with both products (review items come with #22) |
-| `CreateBuyPlan` | shopping list (mode, deadline, refs), options | `BuyPlan` (orders, coupons, payment, shipping, cashback, extras, expected arrivals, deadline met, unfulfillable lines, saving); published if it came from Kafka |
+| `CreateBuyPlan` | shopping list (mode, deadline, refs), options | `BuyPlan` (orders, coupons, payment, shipping, cashback, extras, expected arrivals, deadline met, unfulfillable lines, saving, listings awaiting review), from collected offers or the JSON fixture; published if it came from Kafka |
 | `MonitorWatchlists` | schedule tick | collections run, plans refreshed, alerts raised |
 | `RaiseAlert` | alert rule result | alert stored + sent to every enabled channel |
 | `ReviewMatch` | person's yes/no/new | match saved and reused |

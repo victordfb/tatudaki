@@ -324,6 +324,76 @@ def test_a_valid_snapshot_with_only_a_card_price_counts(
     assert listings.last_valid_snapshot_of(listing.listing_id) == only_card
 
 
+# What planning reads
+
+
+def test_the_open_listings_of_the_given_products_come_oldest_first(listings: SqliteListingRepository) -> None:
+    first, second = a_listing("1").linked_to("a"), a_listing("2", KABUM).linked_to("b")
+    third = a_listing("3", seller=Seller("77", "Peças do Zé", "98% positivas")).linked_to("a")
+    closed, unlinked = a_listing("4").linked_to("a").closed(NOW), a_listing("5")
+    for listing in (third, closed, unlinked, second, first):
+        listings.save(listing)
+
+    assert listings.open_listings_linked_to({"a"}) == (first, third)
+    assert listings.open_listings_linked_to({"a", "b", "c"}) == (first, second, third)
+    assert listings.open_listings_linked_to({"A"}) == ()
+    assert listings.open_listings_linked_to(set()) == ()
+
+
+def test_the_newest_trusted_snapshot_of_each_listing_is_not_suspect_and_may_have_no_price(
+    listings: SqliteListingRepository, runs: SqliteCollectionRunRepository
+) -> None:
+    sold_out, priced, only_suspect, never_seen, not_asked_for = (a_listing(number) for number in "12345")
+    listings.save(never_seen)
+    later = NOW + timedelta(hours=1)
+    without_price = PriceSnapshot(sold_out.listing_id, a_run(runs), None, None, 0, later)
+    full = a_snapshot(priced, a_run(runs))
+    listings.record(sold_out, without_price)
+    listings.record(sold_out, a_snapshot(sold_out, a_run(runs)))
+    listings.record(priced, full)
+    listings.record(priced, a_snapshot(priced, a_run(runs), NOW - timedelta(hours=1)))
+    listings.record(not_asked_for, a_snapshot(not_asked_for, a_run(runs)))
+    for listing in (priced, only_suspect):
+        for hours in (1, 2):
+            suspect = a_snapshot(listing, a_run(runs), NOW + timedelta(hours=hours))
+            listings.record(listing, dataclasses.replace(suspect, suspect=True))
+
+    asked_for = {each.listing_id for each in (sold_out, priced, only_suspect, never_seen)}
+
+    assert listings.newest_trusted_snapshots_of(asked_for) == {
+        sold_out.listing_id: without_price,
+        priced.listing_id: full,
+    }
+    assert listings.newest_trusted_snapshots_of(set()) == {}
+
+
+@pytest.mark.parametrize("first_stored", [0, 1])
+def test_snapshots_of_the_same_instant_are_settled_by_run_id(
+    listings: SqliteListingRepository, runs: SqliteCollectionRunRepository, first_stored: int
+) -> None:
+    listing = a_listing()
+    earlier_run, later_run = sorted((a_run(runs), a_run(runs)), key=lambda run_id: run_id.value)
+    tied = [a_snapshot(listing, earlier_run), a_snapshot(listing, later_run)]
+    for snapshot in (tied[first_stored], tied[1 - first_stored]):
+        listings.record(listing, snapshot)
+
+    assert listings.newest_trusted_snapshots_of({listing.listing_id}) == {listing.listing_id: tied[1]}
+    assert listings.last_valid_snapshot_of(listing.listing_id) == tied[1]
+
+
+def test_the_newest_snapshot_is_found_within_one_second(
+    listings: SqliteListingRepository, runs: SqliteCollectionRunRepository
+) -> None:
+    listing, whole_second = a_listing(), NOW.replace(microsecond=0)
+    newer_run, older_run = a_run(runs), a_run(runs)
+    newer = a_snapshot(listing, newer_run, whole_second + timedelta(microseconds=1))
+    listings.record(listing, newer)
+    listings.record(listing, a_snapshot(listing, older_run, whole_second))
+
+    assert listings.newest_trusted_snapshots_of({listing.listing_id}) == {listing.listing_id: newer}
+    assert listings.last_valid_snapshot_of(listing.listing_id) == newer
+
+
 # Source health
 
 

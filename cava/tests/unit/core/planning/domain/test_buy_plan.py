@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -1494,6 +1495,26 @@ def test_a_plan_without_an_as_of_is_valid_when_it_is_not_flagged() -> None:
     plan = a_bare_plan(None, uses_stale_data=False)
 
     assert (plan.data_as_of, plan.uses_stale_data) == (None, False)
+
+
+@pytest.mark.parametrize("count", [0, 2])
+def test_the_plan_keeps_how_many_listings_awaited_review_and_nothing_else_changes(
+    ryzen_split: tuple[ShoppingList, PlanProblem], count: int
+) -> None:
+    shopping_list, problem = ryzen_split
+    solution = PlanSolution((allocate(1, "kabum-ryzen-5-7600", 2), allocate(1, "pichau-ryzen-5-7600", 1)), True)
+    plan_id = BuyPlanId.new()
+
+    without_count = BuyPlan.from_solution(plan_id, shopping_list, problem, solution, NOW)
+    plan = BuyPlan.from_solution(plan_id, shopping_list, problem, solution, NOW, listings_awaiting_review=count)
+
+    assert without_count.listings_awaiting_review is None
+    assert plan == replace(without_count, listings_awaiting_review=count)
+
+
+def test_a_plan_cannot_have_a_negative_number_of_listings_awaiting_review() -> None:
+    with pytest.raises(ValueError, match="-1 listings awaiting review"):
+        replace(a_bare_plan(NOW, uses_stale_data=False), listings_awaiting_review=-1)
 
 
 DEADLINE = date(2027, 1, 15)

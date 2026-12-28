@@ -154,6 +154,8 @@ class BuyPlanView:
     proven_optimal: bool | None  # False: a cheaper plan may exist; None: saved before it was recorded
     single_store: SingleStoreView | None  # None: no store sells everything, none was proven, or not recorded
     cheapest_per_item: CheapestPerItemView | None  # None: saved before it was recorded
+    listings_awaiting_review: int | None  # when the plan was made; None: saved before it was recorded
+    awaiting_review_notice: str | None  # pt-BR; None: no listing awaits review, or not recorded
 
 
 @dataclass(frozen=True, slots=True)

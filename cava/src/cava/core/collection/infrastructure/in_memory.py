@@ -1,5 +1,5 @@
 import dataclasses
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Set
 from contextlib import contextmanager
 
 from cava.core.collection.application.ports.source_connector import SourceConnector
@@ -75,6 +75,9 @@ class InMemoryListingRepository:
     def open_listings_of(self, source_id: SourceId) -> tuple[Listing, ...]:
         return tuple(listing for listing in self.open_listings() if listing.source_id == source_id)
 
+    def open_listings_linked_to(self, product_ids: Set[str]) -> tuple[Listing, ...]:
+        return tuple(listing for listing in self.open_listings() if listing.product_id in product_ids)
+
     def record(self, listing: Listing, snapshot: PriceSnapshot) -> None:
         snapshot_key = (snapshot.listing_id, snapshot.run_id)
         if snapshot.listing_id != listing.listing_id:
@@ -102,6 +105,13 @@ class InMemoryListingRepository:
             ),
             None,
         )
+
+    def newest_trusted_snapshots_of(self, listing_ids: Set[ListingId]) -> Mapping[ListingId, PriceSnapshot]:
+        return {
+            listing_id: trusted[-1]
+            for listing_id in listing_ids
+            if (trusted := [snapshot for snapshot in self.snapshots_of(listing_id) if not snapshot.suspect])
+        }
 
     def _with_latest_seller(self, listing: Listing) -> Listing:
         seller = self._sellers[(listing.source_id, listing.seller.external_id)]

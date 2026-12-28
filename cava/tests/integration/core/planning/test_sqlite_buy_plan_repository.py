@@ -598,3 +598,18 @@ def test_unfulfillable_lines_are_read_back_by_line_number(engine: Engine, saved_
 
     assert loaded is not None
     assert loaded.unfulfillable_lines == (RTX, *OTHER_REASONS)
+
+
+@pytest.mark.parametrize("count", [None, 0, 2])
+def test_the_review_count_is_read_back_unchanged(
+    engine: Engine, saved_shopping_list: ShoppingList, count: int | None
+) -> None:
+    repository = SqliteBuyPlanRepository(engine)
+    plan = replace(a_buy_plan(saved_shopping_list.shopping_list_id), listings_awaiting_review=count)
+
+    repository.add(plan)
+    loaded = repository.get(plan.buy_plan_id)
+
+    assert loaded == plan
+    assert loaded is not None
+    assert loaded.listings_awaiting_review == count

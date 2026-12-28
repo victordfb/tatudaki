@@ -119,6 +119,7 @@ class HandlerFixture:
         coupon_price_bases: tuple[CouponPriceBaseRule, ...] = (),
         cashback_rules: tuple[CashbackRule, ...] = (),
         failing_sources: tuple[str, ...] = (),
+        offer_catalog: InMemoryOfferCatalog | None = None,
     ) -> None:
         self.shopping_lists = RecordingShoppingListRepository()
         self.buy_plans = InMemoryBuyPlanRepository()
@@ -126,7 +127,7 @@ class HandlerFixture:
         self.handler = CreateBuyPlanHandler(
             self.shopping_lists,
             self.buy_plans,
-            InMemoryOfferCatalog(offers, shipping_rules, pix_rules, failing_sources),
+            offer_catalog or InMemoryOfferCatalog(offers, shipping_rules, pix_rules, failing_sources),
             InMemoryCouponCatalog(coupons, coupon_price_bases),
             InMemoryCashbackCatalog(cashback_rules),
             self.solver,
@@ -543,6 +544,42 @@ def test_stale_stock_does_not_count_towards_the_available_units() -> None:
 
     plan = assert_an_empty_plan_is_saved_without_solving(fixture, result)
     assert reasons_of(plan) == [(1, UnfulfillableReason.INSUFFICIENT_STOCK, 2)]
+
+
+class ReviewCountCatalog(InMemoryOfferCatalog):
+    """Records the products whose review count was asked for."""
+
+    def __init__(self, offers: tuple[Offer, ...], count: int) -> None:
+        super().__init__(offers, FREE_SHIPPING, listings_awaiting_review=count)
+        self.asked_for: list[frozenset[ProductId]] = []
+
+    def listings_awaiting_review_for(self, product_ids: frozenset[ProductId]) -> int:
+        self.asked_for.append(product_ids)
+        return super().listings_awaiting_review_for(product_ids)
+
+
+def test_the_review_count_covers_lines_and_useful_extras_and_is_saved_with_the_plan() -> None:
+    catalog = ReviewCountCatalog(RYZEN_OFFERS, 2)
+    fixture = HandlerFixture(offer_catalog=catalog)
+
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,), useful_extras=(PASTA_ITEM,)))
+
+    assert catalog.asked_for == [frozenset({ProductId("ryzen-5-7600"), ProductId("pasta")})]
+    plan = fixture.saved_plan(result)
+    assert plan.listings_awaiting_review == 2
+    without_reviews = HandlerFixture()
+    other = without_reviews.saved_plan(without_reviews.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,))))
+    assert other.listings_awaiting_review == 0
+    assert (plan.source_orders, plan.real_total) == (other.source_orders, other.real_total)
+
+
+def test_the_review_count_is_saved_when_nothing_can_be_bought() -> None:
+    fixture = HandlerFixture(offer_catalog=ReviewCountCatalog((), 1))
+
+    result = fixture.handler.handle(CreateBuyPlan("Ryzen split", (RYZEN_LINE,)))
+
+    plan = assert_an_empty_plan_is_saved_without_solving(fixture, result)
+    assert (plan.listings_awaiting_review, reasons_of(plan)) == (1, [(1, UnfulfillableReason.NO_OFFERS, None)])
 
 
 DEADLINE = date(2027, 1, 15)

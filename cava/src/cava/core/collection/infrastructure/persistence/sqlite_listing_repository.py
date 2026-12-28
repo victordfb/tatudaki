@@ -1,7 +1,8 @@
+from collections.abc import Mapping, Set
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, Connection, Engine, Row, Select, insert, or_, select
+from sqlalchemy import ColumnElement, Connection, Engine, Row, Select, func, insert, or_, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from cava.core.collection.domain.collection_run import CollectionRunId
@@ -48,6 +49,9 @@ class SqliteListingRepository:
     def open_listings_of(self, source_id: SourceId) -> tuple[Listing, ...]:
         return self._open_listings_where(listings.c.source_id == source_id.value)
 
+    def open_listings_linked_to(self, product_ids: Set[str]) -> tuple[Listing, ...]:
+        return self._open_listings_where(listings.c.product_id.in_(product_ids))
+
     def record(self, listing: Listing, snapshot: PriceSnapshot) -> None:
         if snapshot.listing_id != listing.listing_id:
             raise ValueError(f"the snapshot belongs to listing {snapshot.listing_id.value}")
@@ -88,6 +92,25 @@ class SqliteListingRepository:
                 .limit(1)
             ).one_or_none()
             return None if row is None else _snapshot_from(row)
+
+    def newest_trusted_snapshots_of(self, listing_ids: Set[ListingId]) -> Mapping[ListingId, PriceSnapshot]:
+        recency = func.row_number().over(
+            partition_by=price_snapshots.c.listing_id,
+            order_by=(price_snapshots.c.seen_at.desc(), price_snapshots.c.run_id.desc()),
+        )
+        trusted = (
+            select(price_snapshots, recency.label("recency"))
+            .where(
+                price_snapshots.c.listing_id.in_([str(listing_id.value) for listing_id in listing_ids]),
+                price_snapshots.c.suspect.is_(False),
+            )
+            .subquery()
+        )
+        with self._engine.connect() as connection:
+            snapshots = [
+                _snapshot_from(row) for row in connection.execute(select(trusted).where(trusted.c.recency == 1))
+            ]
+        return {snapshot.listing_id: snapshot for snapshot in snapshots}
 
     def _open_listings_where(self, *criteria: ColumnElement[bool]) -> tuple[Listing, ...]:
         with self._engine.connect() as connection:

@@ -1,3 +1,5 @@
+from collections.abc import Iterable
+
 from sqlalchemy import Engine
 
 from cava.app.mediation import MediatrMediator
@@ -6,6 +8,7 @@ from cava.core.collection.application.handlers.collect_offers_handler import Col
 from cava.core.collection.application.handlers.list_sources_health_handler import ListSourcesHealthHandler
 from cava.core.collection.application.ports.source_connectors import SourceConnectors
 from cava.core.collection.application.queries.list_sources_health import ListSourcesHealth
+from cava.core.collection.domain.source import Source
 from cava.core.collection.infrastructure.browser.browser_settings import BrowserSettings
 from cava.core.collection.infrastructure.browser.playwright_source_connectors import PlaywrightSourceConnectors
 from cava.core.collection.infrastructure.connectors.kabum.kabum_connector import KABUM, KabumConnector
@@ -39,6 +42,7 @@ from cava.core.planning.application.ports.coupon_catalog import CouponCatalog
 from cava.core.planning.application.ports.offer_catalog import OfferCatalog
 from cava.core.planning.application.queries.get_plan import GetPlan
 from cava.core.planning.application.queries.list_plans import ListPlans
+from cava.core.planning.infrastructure.collected_offer_catalog import CollectedOfferCatalog, SourceShippingRate
 from cava.core.planning.infrastructure.persistence.sqlite_buy_plan_repository import SqliteBuyPlanRepository
 from cava.core.planning.infrastructure.persistence.sqlite_shopping_list_repository import (
     SqliteShoppingListRepository,
@@ -74,6 +78,19 @@ def build_source_connectors(settings: BrowserSettings, clock: Clock) -> SourceCo
         MERCADO_LIVRE: MercadoLivreConnector,
     }
     return PlaywrightSourceConnectors(settings, clock, connectors)
+
+
+def build_collected_offer_catalog(
+    engine: Engine, sources: Iterable[Source], shipping_rates: Iterable[SourceShippingRate]
+) -> OfferCatalog:
+    """Plans from collected data; a plan that could buy at a source without a rate is refused."""
+    return CollectedOfferCatalog(
+        SqliteListingRepository(engine),
+        SqliteSourceHealthRepository(engine),
+        SqliteMatchDecisionRepository(engine),
+        sources,
+        shipping_rates,
+    )
 
 
 def _register_buy_planning(

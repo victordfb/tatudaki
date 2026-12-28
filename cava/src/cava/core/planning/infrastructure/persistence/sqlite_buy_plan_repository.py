@@ -65,6 +65,7 @@ class SqliteBuyPlanRepository:
                     cheapest_per_item_total=None
                     if buy_plan.cheapest_per_item_total is None
                     else money_to_text(buy_plan.cheapest_per_item_total),
+                    listings_awaiting_review=buy_plan.listings_awaiting_review,
                 )
             )
             _insert_unfulfillable_lines(connection, buy_plan_id, buy_plan.unfulfillable_lines)
@@ -189,6 +190,7 @@ def _load_buy_plan(connection: Connection, plan_row: Row[Any]) -> BuyPlan:
         cheapest_per_item_total=None
         if plan_row.cheapest_per_item_total is None
         else text_to_money(plan_row.cheapest_per_item_total),
+        listings_awaiting_review=plan_row.listings_awaiting_review,
     )
 
 

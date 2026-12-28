@@ -93,6 +93,13 @@ def test_offer_catalog_has_no_failing_sources_by_default() -> None:
     assert InMemoryOfferCatalog([], []).failing_sources_for(frozenset({"Kabum"})) == frozenset()
 
 
+def test_offer_catalog_returns_the_review_count_it_was_given_and_0_by_default() -> None:
+    products = frozenset({ProductId("ssd")})
+
+    assert InMemoryOfferCatalog([], [], listings_awaiting_review=2).listings_awaiting_review_for(products) == 2
+    assert InMemoryOfferCatalog([], []).listings_awaiting_review_for(products) == 0
+
+
 def a_coupon(code: str, group: OrderGroup) -> Coupon:
     return Coupon(CouponCode(code), group, AmountOff(Money.of("50.00")))
 

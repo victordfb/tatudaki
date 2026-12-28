@@ -992,6 +992,11 @@ def every_planned_item_echoes_its_refs(planned: PlannedFixture, label: str, refs
     assert all(item.refs == tuple(refs.split(", ")) for item in items)
 
 
+@then("the plan shows 0 listings awaiting review and no notice")
+def no_listing_awaits_review(planned: PlannedFixture) -> None:
+    assert (planned.view.listings_awaiting_review, planned.view.awaiting_review_notice) == (0, None)
+
+
 @then("the ListPlans query returns it with its total and creation time")
 def list_plans_returns_the_plan(planned: PlannedFixture) -> None:
     # A fresh engine and mediator prove the plan was read back from the database file, not from memory.
