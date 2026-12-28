@@ -1,0 +1,3 @@
+package com.tatudaki.store.fulfillment.infrastructure
+
+interface FulfillmentInfrastructureLayer
