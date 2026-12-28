@@ -105,7 +105,9 @@ def test_no_other_saved_page_is_a_check(path: Path) -> None:
 def test_the_saved_pages_cover_the_four_sources() -> None:
     names = {(page.parent.name, page.stem) for page in SAVED_PAGES}
 
-    assert {source for source, _ in names} == {"kabum", "pichau", "terabyte", "mercado_livre"}
+    portals = {"meliuz"}
+    assert {source for source, _ in names} - portals == {"kabum", "pichau", "terabyte", "mercado_livre"}
+    assert portals <= {source for source, _ in names}
     assert {source for source, name in names if name == "product_not_found"} == {"kabum", "pichau", "terabyte"}
 
 
