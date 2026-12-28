@@ -43,7 +43,7 @@ class ErrorPagesSliceTest {
         html shouldContain "Página não encontrada"
         html shouldContain "Não encontramos a página que você procura."
         html shouldContain "<title>Página não encontrada · TatuDaki</title>"
-        html shouldContain "<footer>"
+        html shouldContain Regex("""<footer(\s[^>]*)?>""")
         html shouldContain """<link rel="stylesheet" href="/css/app.css">"""
         assertClean(html)
     }
@@ -55,7 +55,7 @@ class ErrorPagesSliceTest {
         val html = response.contentAsString
         html shouldContain "Algo deu errado"
         html shouldContain "Tivemos um problema do nosso lado."
-        html shouldContain "<footer>"
+        html shouldContain Regex("""<footer(\s[^>]*)?>""")
         assertClean(html)
         errorDispatch(503).status shouldBe 503
     }

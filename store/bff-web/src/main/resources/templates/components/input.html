@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org">
+<body>
+<!--/*
+  text:     id, name, label (required), type (default text), value, hint, error, required (default false),
+            autocomplete, inputmode, maxlength, pattern.
+  checkbox: id, name, label (required), hint, error, required. There is no "checked" parameter by design:
+            a consent box can never be pre-ticked by a template.
+*/-->
+<div th:fragment="text" class="flex flex-col gap-1">
+    <label th:for="${id}" class="font-bold text-ink-900"><span th:text="${label}"></span><span
+            th:if="${required}" class="font-normal text-ink-700" th:text="' ' + #{component.input.required}"></span></label>
+    <p th:if="${hint}" th:id="${id} + '-hint'" class="text-sm text-ink-700" th:text="${hint}"></p>
+    <input th:id="${id}" th:name="${name}" th:type="${type} ?: 'text'" th:value="${value}" th:required="${required}"
+           th:autocomplete="${autocomplete}" th:inputmode="${inputmode}" th:maxlength="${maxlength}"
+           th:pattern="${pattern}"
+           th:attr="aria-invalid=${error} ? 'true' : null,aria-describedby=${#strings.trim((hint != null ? id + '-hint ' : '') + (error != null ? id + '-error' : ''))}"
+           class="min-h-11 w-full rounded-md border-2 bg-surface px-3 py-2 text-base text-ink-900"
+           th:classappend="${error} ? 'border-danger-700' : 'border-edge'">
+    <p th:if="${error}" th:id="${id} + '-error'" class="text-sm font-bold text-danger-700" th:text="${error}"></p>
+</div>
+<div th:fragment="checkbox" class="flex flex-col gap-1">
+    <div class="flex items-start gap-3">
+        <input type="checkbox" th:id="${id}" th:name="${name}" th:required="${required}"
+               th:attr="aria-invalid=${error} ? 'true' : null,aria-describedby=${#strings.trim((hint != null ? id + '-hint ' : '') + (error != null ? id + '-error' : ''))}"
+               class="mt-1 size-6 shrink-0 cursor-pointer accent-shell-700">
+        <label th:for="${id}" class="cursor-pointer text-base text-ink-900"><span th:text="${label}"></span><span
+                th:if="${required}" class="text-ink-700" th:text="' ' + #{component.input.required}"></span></label>
+    </div>
+    <p th:if="${hint}" th:id="${id} + '-hint'" class="ml-9 text-sm text-ink-700" th:text="${hint}"></p>
+    <p th:if="${error}" th:id="${id} + '-error'" class="ml-9 text-sm font-bold text-danger-700" th:text="${error}"></p>
+</div>
+</body>
+</html>

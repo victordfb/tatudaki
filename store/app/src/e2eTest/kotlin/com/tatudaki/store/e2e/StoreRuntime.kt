@@ -13,6 +13,7 @@ object StoreRuntime {
         SpringApplicationBuilder(StoreApplication::class.java)
             .run(
                 "--server.port=0",
+                "--spring.profiles.active=dev",
                 "--spring.datasource.url=${postgres.jdbcUrl}",
                 "--spring.datasource.username=${postgres.username}",
                 "--spring.datasource.password=${postgres.password}",

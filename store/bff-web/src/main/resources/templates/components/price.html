@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org">
+<body>
+<!--/* pix: amount (already formatted by PtBrFormatter), size (lg|md, default lg). Never shows instalments. */-->
+<p th:fragment="pix" class="flex flex-wrap items-baseline gap-2">
+    <span class="font-bold text-pix-700" th:classappend="${size == 'md'} ? 'text-xl' : 'text-3xl'"
+          th:text="${amount}">R$ 0,00</span>
+    <span class="text-sm font-bold text-pix-800" th:text="#{component.price.pix}">no PIX</span>
+</p>
+</body>
+</html>

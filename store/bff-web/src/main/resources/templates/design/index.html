@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org" xmlns:layout="http://www.ultraq.net.nz/thymeleaf/layout"
+      layout:decorate="~{layout/storefront}">
+<head>
+    <title th:text="#{design.index.title}">Design</title>
+    <meta name="robots" content="noindex,nofollow">
+</head>
+<body>
+<th:block layout:fragment="header-extras">
+    <th:block th:replace="~{components/cep-indicator :: indicator}"></th:block>
+</th:block>
+<main id="main" tabindex="-1" class="mx-auto w-full max-w-page flex-1 px-4 py-8" layout:fragment="content">
+    <div class="flex flex-col gap-6">
+        <h1 th:text="#{design.index.heading}">Design system</h1>
+        <p class="max-w-prose text-ink-700" th:text="#{design.index.lead}"></p>
+        <th:block th:replace="~{components/alert :: alert(tone='info', title=#{design.note.title}, message=#{design.note.text})}"></th:block>
+        <ul class="flex flex-col gap-3">
+            <li><a th:href="@{/design/home}" th:text="#{design.home.title}"></a></li>
+            <li><a th:href="@{/design/product}" th:text="#{design.product.title}"></a></li>
+            <li><a th:href="@{/design/checkout}" th:text="#{design.checkout.title}"></a></li>
+            <li><a th:href="@{/design/components}" th:text="#{design.components.title}"></a></li>
+            <li><a th:href="@{/design/admin}" th:text="#{design.admin.title}"></a></li>
+        </ul>
+    </div>
+</main>
+</body>
+</html>

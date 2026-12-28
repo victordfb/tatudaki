@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org">
+<body>
+<!--/*
+  button: label, type (button|submit, default button), variant (primary|secondary|danger|ghost, default primary),
+          size (md|lg, default md), disabled (default false), alpineClick (optional x-on:click expression).
+  link:   label, href, variant, size, disabled.
+  Call with named parameters, e.g. ~{components/button :: button(label=#{x}, variant='secondary')}.
+*/-->
+<button th:fragment="button" th:type="${type} ?: 'button'" th:disabled="${disabled}"
+        th:x-on:click="${alpineClick}"
+        class="inline-flex cursor-pointer items-center justify-center gap-2 rounded-md py-2 font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-60"
+        th:classappend="(${size == 'lg'} ? 'min-h-12 px-6 text-lg' : 'min-h-11 px-5 text-base') + ' ' + (${variant == 'secondary'} ? 'border-2 border-shell-700 bg-surface text-shell-700 hover:bg-shell-100' : (${variant == 'danger'} ? 'bg-danger-700 text-surface hover:bg-danger-800' : (${variant == 'ghost'} ? 'bg-transparent text-ink-900 hover:bg-sand-100' : 'bg-shell-700 text-surface hover:bg-shell-800')))"
+        th:text="${label}">Button</button>
+<a th:fragment="link" th:href="${href}" th:attr="aria-disabled=${disabled} ? 'true' : null"
+   class="inline-flex items-center justify-center gap-2 rounded-md py-2 font-bold no-underline transition-colors"
+   th:classappend="(${size == 'lg'} ? 'min-h-12 px-6 text-lg' : 'min-h-11 px-5 text-base') + ' ' + (${variant == 'secondary'} ? 'border-2 border-shell-700 bg-surface text-shell-700 hover:bg-shell-100 hover:text-shell-800' : (${variant == 'danger'} ? 'bg-danger-700 text-surface hover:bg-danger-800 hover:text-surface' : (${variant == 'ghost'} ? 'bg-transparent text-ink-900 hover:bg-sand-100 hover:text-ink-900' : 'bg-shell-700 text-surface hover:bg-shell-800 hover:text-surface')))"
+   th:text="${label}">Link</a>
+</body>
+</html>
