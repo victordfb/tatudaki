@@ -4,7 +4,15 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from cava.core.planning.domain.offer import STALE_AFTER, Offer, OfferId, PixDiscountRule, ShippingRule
+from cava.core.planning.domain.offer import (
+    STALE_AFTER,
+    FeeCharge,
+    Offer,
+    OfferId,
+    PixDiscountRule,
+    ShippingBasis,
+    ShippingRule,
+)
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, ProductId
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
 from cava.core.shared_kernel.money import Money
@@ -19,6 +27,7 @@ def an_offer(
     per_customer_limit: int | None = None,
     seen_at: datetime = SEEN_AT,
     expected_arrival: date | None = date(2026, 12, 24),
+    arrival_is_estimated: bool = False,
 ) -> Offer:
     return Offer(
         offer_id=OfferId("kabum-ryzen-5-7600"),
@@ -30,6 +39,7 @@ def an_offer(
         per_customer_limit=per_customer_limit,
         seen_at=seen_at,
         expected_arrival=expected_arrival,
+        arrival_is_estimated=arrival_is_estimated,
     )
 
 
@@ -90,19 +100,45 @@ def test_shipping_rule_accepts_a_free_shipping_fee() -> None:
     assert ShippingRule(OrderGroup("Kabum"), Money.zero()).fee == Money.zero()
 
 
-def test_shipping_rule_rejects_a_negative_fee() -> None:
+def test_shipping_basis_and_fee_charge_values_are_stable() -> None:
+    # Saved in the database and returned by GetPlan.
+    assert [basis.value for basis in ShippingBasis] == ["quote", "rule", "estimate"]
+    assert [charge.value for charge in FeeCharge] == ["per_order", "per_item"]
+
+
+def test_a_shipping_rule_is_per_order_by_default() -> None:
+    rule = ShippingRule(OrderGroup("Kabum"), Money.of("25.00"))
+
+    assert (rule.charge, rule.basis) == (FeeCharge.PER_ORDER, ShippingBasis.RULE)
+
+
+def test_a_shipping_rule_keeps_the_charge_and_basis_it_is_given() -> None:
+    rule = ShippingRule(
+        OrderGroup("Kabum"),
+        Money.of("10.00"),
+        Money.of("300.00"),
+        FeeCharge.PER_ITEM,
+        ShippingBasis.ESTIMATE,
+    )
+
+    assert (rule.charge, rule.basis) == (FeeCharge.PER_ITEM, ShippingBasis.ESTIMATE)
+
+
+@pytest.mark.parametrize("charge", list(FeeCharge))
+def test_shipping_rule_rejects_a_negative_fee(charge: FeeCharge) -> None:
     with pytest.raises(ValueError, match="negative"):
-        ShippingRule(OrderGroup("Kabum"), Money.of("-0.01"))
+        ShippingRule(OrderGroup("Kabum"), Money.of("-0.01"), charge=charge)
 
 
 def test_shipping_rule_has_no_free_shipping_threshold_by_default() -> None:
     assert ShippingRule(OrderGroup("Kabum"), Money.of("25.00")).free_shipping_threshold is None
 
 
+@pytest.mark.parametrize("charge", list(FeeCharge))
 @pytest.mark.parametrize("threshold", ["0.00", "-1.00"])
-def test_shipping_rule_rejects_a_non_positive_free_shipping_threshold(threshold: str) -> None:
+def test_shipping_rule_rejects_a_non_positive_free_shipping_threshold(threshold: str, charge: FeeCharge) -> None:
     with pytest.raises(ValueError, match="the free-shipping threshold of Kabum must be positive"):
-        ShippingRule(OrderGroup("Kabum"), Money.of("25.00"), Money.of(threshold))
+        ShippingRule(OrderGroup("Kabum"), Money.of("25.00"), Money.of(threshold), charge)
 
 
 @pytest.mark.parametrize(
@@ -114,19 +150,47 @@ def test_shipping_is_waived_at_or_above_the_free_shipping_threshold(
 ) -> None:
     rule = ShippingRule(OrderGroup("Kabum"), Money.of("25.00"), Money.of("300.00"))
 
-    assert rule.shipping_for(Money.of(items_subtotal)) == Money.of(expected_shipping)
+    assert rule.shipping_for(Money.of(items_subtotal), 3) == Money.of(expected_shipping)
+
+
+@pytest.mark.parametrize(
+    ("items_subtotal", "expected_shipping"),
+    [("299.99", "30.00"), ("300.00", "0.00"), ("310.00", "0.00")],
+)
+def test_a_per_item_fee_is_also_waived_at_or_above_the_free_shipping_threshold(
+    items_subtotal: str, expected_shipping: str
+) -> None:
+    rule = ShippingRule(OrderGroup("Kabum"), Money.of("10.00"), Money.of("300.00"), FeeCharge.PER_ITEM)
+
+    assert rule.shipping_for(Money.of(items_subtotal), 3) == Money.of(expected_shipping)
+
+
+def test_a_fixed_fee_is_paid_once_however_many_units_the_order_has() -> None:
+    # AC1.1: R$ 29.90 fixed, an order of 3 units pays 29.90.
+    rule = ShippingRule(OrderGroup("Pichau"), Money.of("29.90"))
+
+    assert rule.shipping_for(Money.of("300.00"), 3) == Money.of("29.90")
+    assert rule.shipping_for(Money.of("300.00"), 1) == Money.of("29.90")
+
+
+@pytest.mark.parametrize(("units", "expected_shipping"), [(3, "30.00"), (1, "10.00")])
+def test_a_per_item_fee_is_multiplied_by_every_unit_of_the_order(units: int, expected_shipping: str) -> None:
+    # AC1.2: R$ 10.00 per item; 3 units pay 30.00, whether needed or extras.
+    rule = ShippingRule(OrderGroup("Kabum"), Money.of("10.00"), charge=FeeCharge.PER_ITEM)
+
+    assert rule.shipping_for(Money.of("100.00"), units) == Money.of(expected_shipping)
 
 
 def test_without_a_threshold_the_fee_is_always_charged() -> None:
     rule = ShippingRule(OrderGroup("Kabum"), Money.of("25.00"))
 
-    assert rule.shipping_for(Money.of("10000.00")) == Money.of("25.00")
+    assert rule.shipping_for(Money.of("10000.00"), 1) == Money.of("25.00")
 
 
 def test_a_threshold_on_a_zero_fee_changes_nothing() -> None:
     rule = ShippingRule(OrderGroup("Kabum"), Money.zero(), Money.of("300.00"))
 
-    assert rule.shipping_for(Money.of("100.00")) == Money.zero()
+    assert rule.shipping_for(Money.of("100.00"), 1) == Money.zero()
 
 
 KABUM_PIX_10 = PixDiscountRule("Kabum", Decimal("10"))
@@ -255,3 +319,20 @@ def test_days_late_counts_calendar_days_after_the_deadline(
 def test_an_offer_without_an_expected_arrival_has_no_lateness() -> None:
     with pytest.raises(ValueError, match="kabum-ryzen-5-7600 has no expected arrival"):
         an_offer(expected_arrival=None).days_late(date(2027, 1, 15))
+
+
+def test_an_offer_is_not_an_estimated_arrival_by_default() -> None:
+    assert an_offer().arrival_is_estimated is False
+
+
+def test_an_offer_keeps_its_estimated_arrival_mark() -> None:
+    offer = an_offer(expected_arrival=date(2026, 12, 30), arrival_is_estimated=True)
+
+    assert (offer.expected_arrival, offer.arrival_is_estimated) == (date(2026, 12, 30), True)
+
+
+def test_an_offer_cannot_be_marked_as_estimated_without_an_arrival_date() -> None:
+    with pytest.raises(
+        ValueError, match="offer kabum-ryzen-5-7600 cannot be marked as an estimated arrival without a date"
+    ):
+        an_offer(expected_arrival=None, arrival_is_estimated=True)

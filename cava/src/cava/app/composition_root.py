@@ -61,7 +61,8 @@ from cava.core.planning.application.ports.product_resolver import ProductResolve
 from cava.core.planning.application.queries.get_plan import GetPlan
 from cava.core.planning.application.queries.list_plans import ListPlans
 from cava.core.planning.application.queries.read_shopping_list import ReadShoppingList
-from cava.core.planning.infrastructure.collected_offer_catalog import CollectedOfferCatalog, SourceShippingRate
+from cava.core.planning.domain.source_shipping import SourceShippingEstimate, SourceShippingRate
+from cava.core.planning.infrastructure.collected_offer_catalog import CollectedOfferCatalog
 from cava.core.planning.infrastructure.csv_shopping_list_reader import CsvShoppingListReader
 from cava.core.planning.infrastructure.identified_product_resolver import IdentifiedProductResolver
 from cava.core.planning.infrastructure.persistence.sqlite_buy_plan_repository import SqliteBuyPlanRepository
@@ -69,6 +70,7 @@ from cava.core.planning.infrastructure.persistence.sqlite_shopping_list_reposito
     SqliteShoppingListRepository,
 )
 from cava.core.planning.infrastructure.solver.highs_plan_solver import HighsPlanSolver
+from cava.core.shared_kernel.business_calendar import BusinessCalendar
 from cava.core.shared_kernel.clock import Clock
 from cava.core.shared_kernel.messaging import Mediator
 
@@ -111,15 +113,20 @@ def build_source_connectors(settings: BrowserSettings, clock: Clock) -> SourceCo
 
 
 def build_collected_offer_catalog(
-    engine: Engine, sources: Iterable[Source], shipping_rates: Iterable[SourceShippingRate]
+    engine: Engine,
+    sources: Iterable[Source],
+    shipping_rates: Iterable[SourceShippingRate],
+    shipping_estimates: Iterable[SourceShippingEstimate] = (),
 ) -> OfferCatalog:
-    """Plans from collected data; a plan that could buy at a source without a rate is refused."""
+    """Plans from collected data; a plan that could buy at a source without shipping information is refused."""
     return CollectedOfferCatalog(
         SqliteListingRepository(engine),
         SqliteSourceHealthRepository(engine),
         SqliteReviewItemRepository(engine),
         sources,
         shipping_rates,
+        shipping_estimates,
+        BusinessCalendar(),
     )
 
 

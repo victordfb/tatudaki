@@ -39,19 +39,23 @@ def cheapest_per_item_total(problem: PlanProblem, uncovered_lines: Set[int], mos
     """What a buyer pays who picks each item by its unit price alone, among offers no later than the plan. Shipping is
     charged on the resulting orders; coupons and cashback are not counted (BR-BP-26)."""
     subtotals: defaultdict[tuple[OrderGroup, PaymentMethod], Money] = defaultdict(Money.zero)
+    units_by_order: defaultdict[tuple[OrderGroup, PaymentMethod], int] = defaultdict(int)
     for line in problem.lines:
         if line.line_number not in uncovered_lines:
-            for order, price in _cheapest_units(problem, line, most_days_late):
+            for order, price, units in _cheapest_units(problem, line, most_days_late):
                 subtotals[order] += price
+                units_by_order[order] += units
     return Money.total(
-        subtotal + problem.shipping_for(order_group, subtotal) for (order_group, _), subtotal in subtotals.items()
+        subtotal + problem.shipping_for(order_group, subtotal, units_by_order[order_group, method])
+        for (order_group, method), subtotal in subtotals.items()
     )
 
 
 def _cheapest_units(
     problem: PlanProblem, line: Line, most_days_late: int
-) -> list[tuple[tuple[OrderGroup, PaymentMethod], Money]]:
-    """The price of the line's units taken from each offer, and the order they go to. Other lines are ignored."""
+) -> list[tuple[tuple[OrderGroup, PaymentMethod], Money, int]]:
+    """The price of the line's units taken from each offer, the order they go to, and the units. Other lines are
+    ignored."""
     priced_offers = [
         (*min((price, method) for method, price in offer.unit_prices.items()), offer)
         for offer in problem.candidate_offers_for(line)
@@ -63,6 +67,6 @@ def _cheapest_units(
         units = units_left if offer.available_units is None else min(units_left, offer.available_units)
         if units == 0:
             break
-        bought.append(((offer.order_group, method), price * units))
+        bought.append(((offer.order_group, method), price * units, units))
         units_left -= units
     return bought

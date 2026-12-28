@@ -19,7 +19,7 @@ from cava.core.monitoring.infrastructure.persistence.sqlite_watched_product_repo
 from cava.core.shared_kernel.result import Ok
 
 NOW = datetime(2026, 12, 27, 11, 0, tzinfo=UTC)
-OLDER_HEADS = {"planning_0010", "collection_0002", "identification_0002"}
+OLDER_HEADS = {"planning_0011", "collection_0002", "identification_0002"}
 
 
 @pytest.fixture

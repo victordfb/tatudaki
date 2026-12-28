@@ -24,7 +24,7 @@ from cava.core.planning.domain.buy_plan import (
 )
 from cava.core.planning.domain.cashback import CashbackKind, EarnedCashback
 from cava.core.planning.domain.coupon import CouponCode
-from cava.core.planning.domain.offer import OfferId
+from cava.core.planning.domain.offer import OfferId, ShippingBasis
 from cava.core.planning.domain.plan_problem import UnfulfillableLine, UnfulfillableReason
 from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId
 from cava.core.planning.domain.values import OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
@@ -613,3 +613,111 @@ def test_the_review_count_is_read_back_unchanged(
     assert loaded == plan
     assert loaded is not None
     assert loaded.listings_awaiting_review == count
+
+
+@pytest.mark.parametrize("basis", [*ShippingBasis, None], ids=lambda basis: str(basis))
+def test_the_shipping_basis_of_each_order_is_read_back_unchanged(
+    engine: Engine, saved_shopping_list: ShoppingList, basis: ShippingBasis | None
+) -> None:
+    buy_plans, shopping_lists = SqliteBuyPlanRepository(engine), SqliteShoppingListRepository(engine)
+    plan = a_buy_plan(saved_shopping_list.shopping_list_id)
+    kabum_order, mercado_livre_order = plan.source_orders
+    buy_plan = replace(
+        plan,
+        source_orders=(
+            replace(kabum_order, shipping_basis=basis),
+            replace(mercado_livre_order, shipping_basis=ShippingBasis.RULE),
+        ),
+    )
+
+    buy_plans.add(buy_plan)
+
+    assert buy_plans.get(buy_plan.buy_plan_id) == buy_plan
+    result = GetPlanHandler(buy_plans, shopping_lists).handle(GetPlan(buy_plan.buy_plan_id.value))
+    assert isinstance(result, Ok)
+    assert [order.shipping_basis for order in result.value.source_orders] == [
+        None if basis is None else basis.value,
+        "rule",
+    ]
+
+
+def test_an_order_that_ships_free_still_shows_its_basis(engine: Engine, saved_shopping_list: ShoppingList) -> None:
+    buy_plans, shopping_lists = SqliteBuyPlanRepository(engine), SqliteShoppingListRepository(engine)
+    plan = a_buy_plan(saved_shopping_list.shopping_list_id)
+    kabum_order, mercado_livre_order = plan.source_orders
+    assert kabum_order.shipping == Money.zero()
+    buy_plan = replace(
+        plan, source_orders=(replace(kabum_order, shipping_basis=ShippingBasis.ESTIMATE), mercado_livre_order)
+    )
+
+    buy_plans.add(buy_plan)
+
+    result = GetPlanHandler(buy_plans, shopping_lists).handle(GetPlan(buy_plan.buy_plan_id.value))
+    assert isinstance(result, Ok)
+    assert [(order.shipping.amount, order.shipping_basis) for order in result.value.source_orders] == [
+        (Money.zero().amount, "estimate"),
+        (Money.of("29.90").amount, None),
+    ]
+
+
+def test_the_estimated_mark_of_items_and_extras_is_read_back_unchanged(
+    engine: Engine, saved_shopping_list: ShoppingList
+) -> None:
+    buy_plans, shopping_lists = SqliteBuyPlanRepository(engine), SqliteShoppingListRepository(engine)
+    plan = a_buy_plan(saved_shopping_list.shopping_list_id)
+    kabum_order, mercado_livre_order = plan.source_orders
+    arrival = date(2026, 12, 30)
+    first, second = kabum_order.items
+    marked = replace(first, expected_arrival=arrival, arrival_is_estimated=True)
+    unmarked = replace(second, expected_arrival=arrival)
+    estimated_extra = replace(
+        an_extra(None, "Pasta térmica", "kabum-pasta", PaymentMethod.CARD, "25.00"),
+        expected_arrival=arrival,
+        arrival_is_estimated=True,
+    )
+    quoted_extra = replace(an_extra(None, "Cabo", "kabum-cabo", PaymentMethod.CARD, "10.00"), expected_arrival=arrival)
+    buy_plan = replace(
+        plan,
+        source_orders=(
+            replace(kabum_order, items=(marked, unmarked), extras=(estimated_extra, quoted_extra)),
+            mercado_livre_order,
+        ),
+    )
+
+    buy_plans.add(buy_plan)
+
+    assert buy_plans.get(buy_plan.buy_plan_id) == buy_plan
+    result = GetPlanHandler(buy_plans, shopping_lists).handle(GetPlan(buy_plan.buy_plan_id.value))
+    assert isinstance(result, Ok)
+    kabum, mercado_livre = result.value.source_orders
+    assert [item.arrival_is_estimated for item in kabum.items] == [True, False]
+    assert [extra.arrival_is_estimated for extra in kabum.extras] == [True, False]
+    assert [item.arrival_is_estimated for item in mercado_livre.items] == [False]
+
+
+def test_a_late_item_keeps_its_estimated_mark_in_the_view(engine: Engine, saved_shopping_list: ShoppingList) -> None:
+    buy_plans, shopping_lists = SqliteBuyPlanRepository(engine), SqliteShoppingListRepository(engine)
+    plan = a_buy_plan(saved_shopping_list.shopping_list_id)
+    kabum_order, mercado_livre_order = plan.source_orders
+    items = tuple(
+        replace(item, expected_arrival=date(2026, 12, 30), arrival_is_estimated=True) for item in kabum_order.items
+    )
+    buy_plan = replace(
+        plan,
+        source_orders=(
+            replace(kabum_order, items=items),
+            replace(
+                mercado_livre_order,
+                items=tuple(replace(item, expected_arrival=date(2026, 12, 28)) for item in mercado_livre_order.items),
+            ),
+        ),
+        deadline=date(2026, 12, 29),
+    )
+
+    buy_plans.add(buy_plan)
+
+    result = GetPlanHandler(buy_plans, shopping_lists).handle(GetPlan(buy_plan.buy_plan_id.value))
+    assert isinstance(result, Ok)
+    assert result.value.deadline_met is False
+    assert result.value.late_items
+    assert all(late.arrival_is_estimated and late.days_late == 1 for late in result.value.late_items)

@@ -102,6 +102,7 @@ def test_downgrading_drops_only_the_rejection_and_keeps_every_line_and_useful_ex
     )
     assert isinstance(created, Ok)
     SqliteShoppingListRepository(engine).add(created.value)
+    migrate(engine, WITH_REJECTION, down=True)
     rows, columns = rows_without_the_new_column(engine), columns_of(engine)
     assert {table for table, table_rows in rows.items() if table_rows} == FILLED_TABLES
 

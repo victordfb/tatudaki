@@ -29,7 +29,7 @@ COLLECTION_TABLES = {"sellers", "listings", "collection_runs", "price_snapshots"
 IDENTIFICATION_TABLES = {"products", "product_gtins", "match_decisions", "review_items", "review_item_candidates"}
 MONITORING_TABLES = {"watched_products"}
 EVERY_TABLE = PLANNING_TABLES | COLLECTION_TABLES | IDENTIFICATION_TABLES | MONITORING_TABLES | {"alembic_version"}
-HEADS = {"planning_0010", "collection_0002", "identification_0002", "monitoring_0001"}
+HEADS = {"planning_0011", "collection_0002", "identification_0002", "monitoring_0001"}
 
 
 @pytest.fixture

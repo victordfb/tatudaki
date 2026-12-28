@@ -82,6 +82,7 @@ source_orders = sa.Table(
     sa.Column("free_shipping_coupon", sa.Text, nullable=True),
     sa.Column("optimistic_shipping", sa.Text, nullable=True),
     sa.Column("optimistic_free_shipping_coupon", sa.Text, nullable=True),
+    sa.Column("shipping_basis", sa.Text, nullable=True),
 )
 
 planned_items = sa.Table(
@@ -99,6 +100,7 @@ planned_items = sa.Table(
     sa.Column("unit_price", sa.Text, nullable=False),
     sa.Column("refs", sa.JSON, nullable=False),
     sa.Column("expected_arrival", sa.Text, nullable=True),
+    sa.Column("arrival_is_estimated", sa.Boolean, nullable=False, server_default=sa.text("0")),
     sa.ForeignKeyConstraint(
         ["buy_plan_id", "order_number"],
         ["source_orders.buy_plan_id", "source_orders.order_number"],
@@ -120,6 +122,7 @@ order_extras = sa.Table(
     sa.Column("quantity", sa.Integer, nullable=False),
     sa.Column("unit_price", sa.Text, nullable=False),
     sa.Column("expected_arrival", sa.Text, nullable=True),
+    sa.Column("arrival_is_estimated", sa.Boolean, nullable=False, server_default=sa.text("0")),
     sa.ForeignKeyConstraint(
         ["buy_plan_id", "order_number"],
         ["source_orders.buy_plan_id", "source_orders.order_number"],

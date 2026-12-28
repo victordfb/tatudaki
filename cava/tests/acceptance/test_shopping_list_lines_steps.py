@@ -43,7 +43,7 @@ from cava.core.planning.application.commands.create_buy_plan import (
 from cava.core.planning.application.queries.get_plan import BuyPlanView, GetPlan, UnfulfillableLineView
 from cava.core.planning.application.queries.list_plans import ListPlans
 from cava.core.planning.application.queries.read_shopping_list import ReadShoppingList
-from cava.core.planning.infrastructure.collected_offer_catalog import SourceShippingRate
+from cava.core.planning.domain.source_shipping import SourceShippingRate
 from cava.core.planning.infrastructure.in_memory import InMemoryCashbackCatalog, InMemoryCouponCatalog
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE, FakeClock
 from cava.core.shared_kernel.messaging import Mediator, NoHandlerRegistered

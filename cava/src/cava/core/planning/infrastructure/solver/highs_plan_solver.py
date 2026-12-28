@@ -17,7 +17,7 @@ from cava.core.planning.domain.coupon import (
     FreeShipping,
     PercentOff,
 )
-from cava.core.planning.domain.offer import Offer, OfferId
+from cava.core.planning.domain.offer import FeeCharge, Offer, OfferId
 from cava.core.planning.domain.plan_problem import (
     Allocation,
     CouponUse,
@@ -394,7 +394,9 @@ def _build_model(
     coupon_used, coupon_discount = _add_coupon_constraints(
         highs, problem, coupons, model.units_bought, model.order_placed, model.capacities
     )
-    _add_free_shipping_constraints(highs, problem, coupons, model.units_bought, model.order_placed, coupon_used)
+    _add_free_shipping_constraints(
+        highs, problem, coupons, model.units_bought, model.order_placed, coupon_used, model.capacities
+    )
     _add_cashback_constraints(
         highs,
         problem,
@@ -427,6 +429,7 @@ def _build_buying_model(
     """Adds what decides whether a plan is possible: units, orders and payment methods (c1 to c4). Its real total has
     only items and shipping. A line with a line_skipped binary is bought unless that binary is 1."""
     capacities = {offer.offer_id: _capacity_of(offer, problem) for offer in problem.offers}
+    shipping_rules = {group: problem.shipping_rule_for(group) for group in problem.order_groups()}
     units_bought: dict[AllocationKey, highspy.highs_var] = {}
     offers_by_useful_extra = [problem.candidate_offers_for_extra(extra) for extra in problem.useful_extras]
     candidates: list[tuple[int | None, tuple[Offer, ...]]] = [
@@ -435,6 +438,8 @@ def _build_buying_model(
     ]
     for line_number, offers in candidates:
         for offer in offers:
+            rule = shipping_rules[offer.order_group]
+            unit_fee = float(rule.fee.amount) if rule.charge is FeeCharge.PER_ITEM else 0.0
             for method, price in sorted(offer.unit_prices.items(), key=lambda priced: priced[0].value):
                 key = (line_number, offer.offer_id, method)
                 lower, upper = (
@@ -442,9 +447,10 @@ def _build_buying_model(
                     if fixed_units is None
                     else (fixed_units.get(key, 0), fixed_units.get(key, 0))
                 )
-                units_bought[key] = highs.addIntegral(lb=lower, ub=upper, obj=float(price.amount))
+                units_bought[key] = highs.addIntegral(lb=lower, ub=upper, obj=float(price.amount) + unit_fee)
     order_placed: dict[OrderGroup, highspy.highs_var] = {
-        group: highs.addBinary(obj=float(problem.shipping_fee_for(group).amount)) for group in problem.order_groups()
+        group: highs.addBinary(obj=0.0 if rule.charge is FeeCharge.PER_ITEM else float(rule.fee.amount))
+        for group, rule in shipping_rules.items()
     }
     methods_by_group: dict[OrderGroup, list[PaymentMethod]] = {
         group: sorted(
@@ -744,10 +750,14 @@ def _add_free_shipping_constraints(
     units_bought: dict[AllocationKey, highspy.highs_var],
     order_placed: dict[OrderGroup, highspy.highs_var],
     coupon_used: dict[CouponKey, highspy.highs_var],
+    capacities: Mapping[OfferId, int],
 ) -> None:
     """Adds shipping_waived[g] for every group with a fee to waive by its threshold or a free-shipping coupon (§8
-    constraint 5)."""
+    constraint 5); a per-item fee waives a continuous amount that follows the order's units."""
     offers_by_id = {offer.offer_id: offer for offer in problem.offers}
+    list_most_units = sum(line.quantity.units + line.extra_units_cap for line in problem.lines) + len(
+        problem.useful_extras
+    )
     for group in problem.order_groups():
         rule = problem.shipping_rule_for(group)
         if not rule.fee.is_positive():
@@ -759,7 +769,9 @@ def _add_free_shipping_constraints(
         ]
         if rule.free_shipping_threshold is None and not free_shipping_used:
             continue
-        shipping_waived = highs.addBinary(obj=-float(rule.fee.amount))
+        fee = float(rule.fee.amount)
+        per_item = rule.charge is FeeCharge.PER_ITEM
+        shipping_waived = highs.addBinary(obj=0.0 if per_item else -fee)
         highs.addConstr(shipping_waived <= order_placed[group])
         waivers = list(free_shipping_used)
         if rule.free_shipping_threshold is not None:
@@ -775,6 +787,18 @@ def _add_free_shipping_constraints(
             waivers.append(threshold_reached)
         # c5b (BR-BP-12): a used free-shipping coupon also waives the fee.
         highs.addConstr(shipping_waived <= highs.qsum(waivers))
+        if not per_item:
+            continue
+        group_capacity = sum(capacities[offer.offer_id] for offer in problem.offers if offer.order_group == group)
+        most_units = min(group_capacity, list_most_units)
+        group_units = highs.qsum(
+            variable
+            for (_, offer_id, _), variable in units_bought.items()
+            if offers_by_id[offer_id].order_group == group
+        )
+        waived_amount = highs.addVariable(lb=0.0, obj=-1.0)
+        highs.addConstr(waived_amount <= fee * group_units)
+        highs.addConstr(waived_amount <= fee * most_units * shipping_waived)
 
 
 def _add_cashback_constraints(

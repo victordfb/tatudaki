@@ -25,7 +25,7 @@ from cava.core.identification.domain.product_identifiers import ProductIdentifie
 from cava.core.identification.infrastructure.persistence.sqlite_product_repository import SqliteProductRepository
 from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan, ShoppingListLine
 from cava.core.planning.application.queries.get_plan import BuyPlanView, GetPlan
-from cava.core.planning.infrastructure.collected_offer_catalog import SourceShippingRate
+from cava.core.planning.domain.source_shipping import SourceShippingRate
 from cava.core.planning.infrastructure.in_memory import InMemoryCashbackCatalog, InMemoryCouponCatalog
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE, FakeClock
 from cava.core.shared_kernel.messaging import Mediator

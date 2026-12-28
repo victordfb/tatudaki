@@ -28,3 +28,25 @@ uv run pytest -m live -k pichau
 uv run pytest -m live -k terabyte
 uv run pytest -m live -k mercado_livre
 ```
+
+## Shipping settings
+
+Shipping rules and estimates are not built in: they live in a JSON file loaded by `cava.app.shipping_settings` (`load_shipping_settings`). `shipping-settings.example.json` shows the keys with a fake postcode (`00000000`) and made-up values; it is an example, not real prices.
+
+```json
+{
+  "workshop_cep": "00000000",
+  "rules": [
+    {"source": "Pichau", "fee_per_order": "29.90", "free_from": "500.00"},
+    {"source": "Kabum", "fee_per_item": "10.00"}
+  ],
+  "estimates": [
+    {"source": "Terabyte", "fee": "45.00", "handling_business_days": 0, "shipping_business_days": 6}
+  ]
+}
+```
+
+- `workshop_cep`: the workshop postcode, exactly 8 digits.
+- `rules`: one entry per source with either `fee_per_order` or `fee_per_item` (a decimal string, never both or neither) and an optional `free_from` threshold (decimal string).
+- `estimates`: one entry per source with `fee` (decimal string), `handling_business_days` and `shipping_business_days` (integers of 0 or more, both required; `0` handling means the shipping days already include handling). An estimate's fee is used only when the source has no quote or rule, and its shipping days mark the arrival as estimated.
+- Both lists may be empty. A source with no quote, rule or estimate is refused when a plan would buy there; a source name must be one of the registered sources.

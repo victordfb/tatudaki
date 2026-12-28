@@ -134,7 +134,7 @@ def test_the_branch_comes_and_goes_without_touching_older_data(engine: Engine) -
     upgrade_database(engine)
 
     assert tables_of(engine) == tables | IDENTIFICATION_TABLES
-    assert revisions_of(engine) == {"planning_0010", "collection_0002", "monitoring_0001", "identification_0002"}
+    assert revisions_of(engine) == {"planning_0011", "collection_0002", "monitoring_0001", "identification_0002"}
     assert older_rows_of(engine) == before
 
     product = Product(ProductId.new(), "Ryzen", ProductIdentifiers.from_texts(("0730143314442",), "AMD", mpn="100-1"))
@@ -145,7 +145,7 @@ def test_the_branch_comes_and_goes_without_touching_older_data(engine: Engine) -
     migrate(engine, "identification@base", down=True)
 
     assert tables_of(engine) == tables
-    assert revisions_of(engine) == {"planning_0010", "collection_0002", "monitoring_0001"}
+    assert revisions_of(engine) == {"planning_0011", "collection_0002", "monitoring_0001"}
     assert older_rows_of(engine) == before
 
     upgrade_database(engine)
@@ -169,7 +169,7 @@ def test_the_collection_branch_can_be_removed_while_decisions_exist(engine: Engi
 
 
 def test_the_review_tables_come_and_go_and_only_unreadable_decisions_are_lost(engine: Engine) -> None:
-    for revision in ("planning_0010", "collection_0002", "monitoring_0001", "identification_0001"):
+    for revision in ("planning_0011", "collection_0002", "monitoring_0001", "identification_0001"):
         migrate(engine, revision)
     store_older_data(engine)
     one, two = (
@@ -212,7 +212,7 @@ def test_the_review_tables_come_and_go_and_only_unreadable_decisions_are_lost(en
 
     assert tables_of(engine) - {"alembic_version"} == older_tables
     assert rows_of(engine, older_tables) == before
-    assert revisions_of(engine) == {"planning_0010", "collection_0002", "monitoring_0001", "identification_0001"}
+    assert revisions_of(engine) == {"planning_0011", "collection_0002", "monitoring_0001", "identification_0001"}
 
     upgrade_database(engine)
     assert SqliteReviewItemRepository(engine).open_items() == ()

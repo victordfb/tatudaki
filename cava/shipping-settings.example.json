@@ -1,0 +1,10 @@
+{
+  "workshop_cep": "00000000",
+  "rules": [
+    {"source": "Pichau", "fee_per_order": "29.90", "free_from": "500.00"},
+    {"source": "Kabum", "fee_per_item": "10.00"}
+  ],
+  "estimates": [
+    {"source": "Terabyte", "fee": "45.00", "handling_business_days": 0, "shipping_business_days": 6}
+  ]
+}

@@ -3,11 +3,27 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from enum import StrEnum
 
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, ProductId
 from cava.core.shared_kernel.money import Money
 
 STALE_AFTER = timedelta(hours=24)
+
+
+class ShippingBasis(StrEnum):
+    """Where an order group's shipping terms came from, in order of preference (BR-COL-14)."""
+
+    QUOTE = "quote"
+    RULE = "rule"
+    ESTIMATE = "estimate"
+
+
+class FeeCharge(StrEnum):
+    """Whether a shipping fee is charged once per order or for every unit of it."""
+
+    PER_ORDER = "per_order"
+    PER_ITEM = "per_item"
 
 
 @dataclass(frozen=True, slots=True, order=True)
@@ -32,6 +48,7 @@ class Offer:
     per_customer_limit: int | None  # None: no per-customer limit
     seen_at: datetime
     expected_arrival: date | None
+    arrival_is_estimated: bool = False
 
     def __post_init__(self) -> None:
         unit_prices: Mapping[PaymentMethod, Money] = self.unit_prices
@@ -47,6 +64,8 @@ class Offer:
             raise ValueError(f"offer {self.offer_id.value} has a negative per-customer limit {self.per_customer_limit}")
         if self.seen_at.tzinfo is None or self.seen_at.utcoffset() is None:
             raise ValueError(f"offer {self.offer_id.value} was seen at a naive datetime {self.seen_at.isoformat()}")
+        if self.arrival_is_estimated and self.expected_arrival is None:
+            raise ValueError(f"offer {self.offer_id.value} cannot be marked as an estimated arrival without a date")
 
     @property
     def available_units(self) -> int | None:
@@ -86,12 +105,15 @@ class Offer:
 
 @dataclass(frozen=True, slots=True)
 class ShippingRule:
-    """Shipping fee charged once per placed order of the group, waived when the order's items subtotal at the prices
-    paid, before coupons, reaches the free-shipping threshold (BR-BP-6)."""
+    """The shipping terms of one order group, whatever their basis: a fee charged once per placed order or per unit,
+    waived when the order's items subtotal at the prices paid, before coupons, reaches the free-shipping threshold
+    (BR-BP-6)."""
 
     order_group: OrderGroup
     fee: Money
     free_shipping_threshold: Money | None = None  # None: the group never ships free by subtotal
+    charge: FeeCharge = FeeCharge.PER_ORDER
+    basis: ShippingBasis = ShippingBasis.RULE
 
     def __post_init__(self) -> None:
         if self.fee.is_negative():
@@ -102,10 +124,10 @@ class ShippingRule:
                 f"got {self.free_shipping_threshold}"
             )
 
-    def shipping_for(self, items_subtotal: Money) -> Money:
+    def shipping_for(self, items_subtotal: Money, units: int) -> Money:
         if self.free_shipping_threshold is not None and items_subtotal >= self.free_shipping_threshold:
             return Money.zero()
-        return self.fee
+        return self.fee * units if self.charge is FeeCharge.PER_ITEM else self.fee
 
 
 @dataclass(frozen=True, slots=True)

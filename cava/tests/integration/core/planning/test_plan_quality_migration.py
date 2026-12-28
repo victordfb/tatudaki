@@ -41,6 +41,8 @@ NEW_COLUMNS = {
     # Of later migrations, which the downgrade also undoes:
     "listings_awaiting_review",
     "rejection",
+    "shipping_basis",
+    "arrival_is_estimated",
 }
 KEPT_TABLES = (
     "shopping_lists",
