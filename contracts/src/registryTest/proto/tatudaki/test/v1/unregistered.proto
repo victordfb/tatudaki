@@ -1,0 +1,11 @@
+syntax = "proto3";
+
+package tatudaki.test.v1;
+
+option java_multiple_files = true;
+option java_package = "br.com.tatudaki.contracts.testonly";
+
+// Test-only message, never registered: proves that no client registers a schema by itself.
+message Unregistered {
+  string value = 1;
+}

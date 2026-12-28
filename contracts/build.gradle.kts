@@ -24,6 +24,18 @@ kotlin {
     }
 }
 
+val registrar: SourceSet by sourceSets.creating
+val registryTest: SourceSet by sourceSets.creating
+
+configurations {
+    named("registryTestImplementation") { extendsFrom(configurations.testImplementation.get()) }
+    named("registryTestRuntimeOnly") { extendsFrom(configurations.testRuntimeOnly.get()) }
+}
+
+kotlin {
+    target.compilations.getByName("registryTest").associateWith(target.compilations.getByName("test"))
+}
+
 dependencies {
     api(libs.protobuf.java)
     api(libs.protobuf.kotlin)
@@ -37,6 +49,17 @@ dependencies {
     testImplementation(libs.junit.jupiter)
     testImplementation(libs.kotest.assertions)
     testRuntimeOnly(libs.junit.launcher)
+    testImplementation(registrar.output)
+    testImplementation(libs.jackson.databind)
+
+    "registrarImplementation"(libs.jackson.databind)
+    "registrarRuntimeOnly"(libs.protobuf.java)
+
+    "registryTestImplementation"(sourceSets.main.get().output)
+    "registryTestImplementation"(sourceSets.test.get().output)
+    "registryTestImplementation"(libs.apicurio.protobuf.serde)
+    "registryTestImplementation"(libs.kafka.clients)
+    "registryTestImplementation"(libs.jackson.databind)
 }
 
 sourceSets {
@@ -71,6 +94,7 @@ protobuf {
             }
             task.builtins {
                 id("kotlin")
+                id("python")
             }
         }
     }
@@ -78,4 +102,43 @@ protobuf {
 
 tasks.test {
     useJUnitPlatform()
+}
+
+tasks.test {
+    providers.gradleProperty("regenerateGoldens").orNull?.let { systemProperty("regenerateGoldens", it) }
+}
+
+fun optionalProperty(name: String) = providers.gradleProperty(name).orNull
+
+tasks.register<JavaExec>("registerSchemas") {
+    group = "publishing"
+    description = "Registers the contract schemas in the Confluent-compatible schema registry"
+    classpath = registrar.runtimeClasspath
+    mainClass.set("br.com.tatudaki.contracts.registry.Main")
+    val protoDir = optionalProperty("protoDir")?.let { file(it) } ?: file("proto")
+    inputs.dir(protoDir)
+    outputs.upToDateWhen { false }
+    argumentProviders.add(
+        CommandLineArgumentProvider {
+            buildList {
+                add("--proto-dir=$protoDir")
+                optionalProperty("registryUrl")?.let { add("--registry-url=$it") }
+                if (optionalProperty("dryRun") == "true") add("--dry-run")
+                if (optionalProperty("requireRegistry") == "true") add("--require-registry")
+            }
+        },
+    )
+}
+
+tasks.register<Test>("registryRoundTrip") {
+    group = "verification"
+    description = "Round trip through a live Apicurio registry (TATUDAKI_SCHEMA_REGISTRY_URL)"
+    testClassesDirs = registryTest.output.classesDirs
+    classpath = registryTest.runtimeClasspath
+    useJUnitPlatform()
+    inputs.property("requireRegistry", providers.environmentVariable("REQUIRE_REGISTRY").orElse(""))
+    outputs.upToDateWhen { false }
+    systemProperty("roundtrip.dir", layout.buildDirectory.dir("roundtrip").get().asFile.path)
+    providers.gradleProperty("roundtripPhase").orNull?.let { systemProperty("roundtrip.phase", it) }
+    testLogging { showStandardStreams = true }
 }

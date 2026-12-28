@@ -25,6 +25,7 @@ jobs:
       - name: Check whether the base branch has the contracts
         id: base
         run: |
+          git fetch --no-tags origin main:refs/heads/main 2>/dev/null || git branch -f main origin/main 2>/dev/null || true
           if git cat-file -e origin/main:contracts/buf.yaml 2>/dev/null; then
             echo "has_contracts=true" >> "$GITHUB_OUTPUT"
           else
@@ -90,3 +91,47 @@ jobs:
                   getattr(module, name)()
           print(f"imported {len(modules)} modules")
           PY
+
+      - name: Check the cross-language golden payloads
+        run: |
+          TATUDAKI_STUBS_DIR="$PWD/cava/build/generated" "$RUNNER_TEMP/stubs-venv/bin/python" -I contracts/scripts/roundtrip/check_goldens.py
+
+  registry:
+    runs-on: ubuntu-latest
+    services:
+      apicurio:
+        image: apicurio/apicurio-registry:3.4.0
+        ports:
+          - 8080:8080
+    env:
+      TATUDAKI_SCHEMA_REGISTRY_URL: http://localhost:8080/apis/ccompat/v7
+      REQUIRE_REGISTRY: "true"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-home-cache-cleanup: true
+
+      - uses: bufbuild/buf-action@v1
+        with:
+          setup_only: true
+
+      - name: Generate the Python stubs
+        run: sh contracts/scripts/generate-python.sh
+
+      - name: Create the Python environment
+        run: |
+          python3 -m venv "$RUNNER_TEMP/live-venv"
+          "$RUNNER_TEMP/live-venv/bin/pip" install "protobuf>=7.37.1,<8"
+
+      - name: Live round trip through Apicurio
+        env:
+          PYTHON: ${{ runner.temp }}/live-venv/bin/python
+          TATUDAKI_STUBS_DIR: ${{ github.workspace }}/cava/build/generated
+        run: sh contracts/scripts/roundtrip/run-live.sh
