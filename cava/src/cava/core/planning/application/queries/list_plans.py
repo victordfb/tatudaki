@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Never
+from typing import Literal, Never
 from uuid import UUID
 
 from cava.core.shared_kernel.messaging import Query
@@ -23,6 +23,9 @@ class BuyPlanSummary:
     deadline_met: bool | None  # None: the plan has no deadline, or buys nothing
     is_complete: bool  # False: some lines are unfulfillable
     proven_optimal: bool | None  # False: a cheaper plan may exist; None: saved before it was recorded
+    version: int = 1  # 1-based position among the list's plans
+    status: Literal["current", "superseded"] = "current"  # only the latest plan of a list is current
+    version_reasons: tuple[str, ...] = ()  # empty: not a kept re-plan version
 
 
 @dataclass(frozen=True, slots=True)

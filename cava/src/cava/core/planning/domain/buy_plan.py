@@ -302,6 +302,8 @@ class BuyPlan:
     single_store: SingleStoreBaseline | None = None  # None: no store covers the lines, unproven, or not recorded
     cheapest_per_item_total: Money | None = None  # None: saved before it was recorded
     listings_awaiting_review: int | None = None  # when planned; None: saved before it was recorded
+    refresh_failed_sources: tuple[str, ...] | None = None  # None: nothing to refresh, or not recorded; (): all fine
+    version_reasons: tuple[str, ...] = ()  # why this re-plan became a new version (BR-BP-31); empty: not one
 
     def __post_init__(self) -> None:
         if not self.source_orders and not self.unfulfillable_lines:

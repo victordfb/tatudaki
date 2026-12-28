@@ -168,3 +168,26 @@ def test_a_quote_list_says_so() -> None:
 
     assert info is not None
     assert info.mode == "quote"
+
+
+def test_a_planned_plan_carries_whether_it_meets_its_deadline_and_whether_it_is_complete() -> None:
+    from dataclasses import replace
+    from datetime import date
+
+    from cava.core.planning.domain.plan_problem import UnfulfillableLine, UnfulfillableReason
+    from cava.core.planning.domain.values import Quantity
+
+    world = World()
+    plain = world.plan(20, an_order())
+    late_item = replace(an_order().items[0], expected_arrival=date(2027, 2, 1))
+    late = replace(
+        a_buy_plan(world.list_id, sao_paulo(21), replace(an_order(), items=(late_item,))),
+        deadline=date(2027, 1, 20),
+        unfulfillable_lines=(UnfulfillableLine(2, "SSD", Quantity(1), UnfulfillableReason.NO_OFFERS, ()),),
+    )
+    world.buy_plans.add(late)
+
+    first, second = world.planned.plans_of(world.list_id.value)
+
+    assert (first.plan_id, first.deadline_met, first.is_complete) == (plain.buy_plan_id.value, None, True)
+    assert (second.plan_id, second.deadline_met, second.is_complete) == (late.buy_plan_id.value, False, False)

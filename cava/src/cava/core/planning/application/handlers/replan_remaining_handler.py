@@ -8,8 +8,10 @@ from cava.core.planning.application.commands.replan_remaining import (
     ReplanRemaining,
     ReplanRemainingError,
 )
+from cava.core.planning.application.handlers.plan_reporting import report_current_plan
 from cava.core.planning.application.handlers.shopping_list_planner import ShoppingListPlanner, UsageKey
 from cava.core.planning.application.ports.buy_plan_repository import BuyPlanRepository
+from cava.core.planning.application.ports.plan_alerts import PlanAlerts
 from cava.core.planning.application.ports.recorded_purchases import PurchaseListState, RecordedPurchases
 from cava.core.planning.application.ports.shopping_list_repository import ShoppingListRepository
 from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId, SourceOrder
@@ -28,7 +30,9 @@ class ReplanRemainingHandler:
         recorded_purchases: RecordedPurchases,
         planner: ShoppingListPlanner,
         clock: Clock,
+        plan_alerts: PlanAlerts | None = None,
     ) -> None:
+        self._plan_alerts = plan_alerts
         self._shopping_lists = shopping_lists
         self._buy_plans = buy_plans
         self._recorded_purchases = recorded_purchases
@@ -66,7 +70,11 @@ class ReplanRemainingHandler:
             return Err(NothingRemaining(request.shopping_list_id))
         now = self._clock.now()
         match self._planner.plan(
-            remaining.shopping_list, now, include_stale=request.include_stale, used_coupons=used_coupons
+            remaining.shopping_list,
+            now,
+            include_stale=request.include_stale,
+            used_coupons=used_coupons,
+            refresh=True,
         ):
             case Err(planning_error):
                 return Err(planning_error)
@@ -80,6 +88,7 @@ class ReplanRemainingHandler:
             case Ok(buy_plan):
                 pass
         self._buy_plans.add(buy_plan)
+        report_current_plan(self._plan_alerts, shopping_list, buy_plan, len(plans) + 1, "checked")
         return Ok(
             RemainingReplanned(
                 buy_plan.buy_plan_id.value,

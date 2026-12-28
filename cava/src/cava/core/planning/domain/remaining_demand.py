@@ -118,6 +118,7 @@ def assembled_plan(
             single_store=None,
             cheapest_per_item_total=None,
             listings_awaiting_review=new_plan.listings_awaiting_review,
+            refresh_failed_sources=new_plan.refresh_failed_sources,
         )
     )
 

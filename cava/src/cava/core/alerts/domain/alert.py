@@ -21,6 +21,10 @@ class AlertId:
 class AlertType(StrEnum):
     CONNECTOR_FAILING = "connector_failing"
     CONNECTOR_BLOCKED = "connector_blocked"
+    PLAN_READY = "plan_ready"
+    PLAN_VERSION = "plan_version"
+    DEADLINE_NOT_MET = "deadline_not_met"
+    PLAN_INCOMPLETE = "plan_incomplete"
 
 
 def parse_alert_type(text: str) -> AlertType | None:

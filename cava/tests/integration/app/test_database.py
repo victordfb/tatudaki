@@ -48,7 +48,7 @@ EVERY_TABLE = (
     | {"alembic_version"}
 )
 HEADS = {
-    "planning_0011",
+    "planning_0012",
     "collection_0003",
     "identification_0002",
     "monitoring_0002",

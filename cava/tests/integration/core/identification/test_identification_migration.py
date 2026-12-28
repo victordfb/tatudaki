@@ -162,7 +162,7 @@ def test_the_branch_comes_and_goes_without_touching_older_data(engine: Engine) -
         | ALERTS_TABLES
     )
     assert revisions_of(engine) == {
-        "planning_0011",
+        "planning_0012",
         "collection_0003",
         "monitoring_0002",
         "identification_0002",
@@ -190,7 +190,7 @@ def test_the_branch_comes_and_goes_without_touching_older_data(engine: Engine) -
         | ALERTS_TABLES
     )
     assert revisions_of(engine) == {
-        "planning_0011",
+        "planning_0012",
         "collection_0003",
         "monitoring_0002",
         "discounts_0002",
@@ -282,7 +282,7 @@ def test_the_review_tables_come_and_go_and_only_unreadable_decisions_are_lost(en
     )
     assert rows_of(engine, older_tables) == before
     assert revisions_of(engine) == {
-        "planning_0011",
+        "planning_0012",
         "collection_0003",
         "monitoring_0002",
         "identification_0001",
