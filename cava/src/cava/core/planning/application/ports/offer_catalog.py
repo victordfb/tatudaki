@@ -1,13 +1,23 @@
+from collections.abc import Mapping
 from typing import Protocol
 
 from cava.core.planning.domain.offer import Offer, PixDiscountRule, ShippingRule
+from cava.core.planning.domain.source_shipping import QuotedShipping
 from cava.core.planning.domain.values import OrderGroup, ProductId
 
 
 class OfferCatalog(Protocol):
-    def offers_for(self, product_ids: frozenset[ProductId]) -> tuple[Offer, ...]: ...
+    def offers_for(
+        self, product_ids: frozenset[ProductId], quotes: Mapping[OrderGroup, QuotedShipping] | None = None
+    ) -> tuple[Offer, ...]:
+        """With a group's quote, its offers arrive by the quote's days instead of the estimate's."""
+        ...
 
-    def shipping_rules_for(self, order_groups: frozenset[OrderGroup]) -> tuple[ShippingRule, ...]: ...
+    def shipping_rules_for(
+        self, order_groups: frozenset[OrderGroup], quotes: Mapping[OrderGroup, QuotedShipping] | None = None
+    ) -> tuple[ShippingRule, ...]:
+        """A group's quote replaces its rule: a per-order fee with no threshold and the basis `quote`."""
+        ...
 
     def pix_rules_for(self, sources: frozenset[str]) -> tuple[PixDiscountRule, ...]: ...
 

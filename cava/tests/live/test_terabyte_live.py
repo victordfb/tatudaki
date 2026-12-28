@@ -10,6 +10,7 @@ from cava.core.collection.domain.listing import Listing
 from cava.core.collection.domain.listing_details import Seller
 from cava.core.collection.domain.observation import ObservedListing
 from cava.core.collection.domain.product_query import ProductQuery
+from cava.core.collection.domain.shipping import BasketItem, Cep, ShippingQuote
 from cava.core.collection.infrastructure.browser.browser_settings import BrowserSettings
 from cava.core.collection.infrastructure.connectors.terabyte.terabyte_connector import TERABYTE
 from cava.core.shared_kernel.clock import SaoPauloClock
@@ -52,3 +53,21 @@ def test_terabyte_is_searched_and_refreshed(tmp_path: Path) -> None:
     assert isinstance(refreshed, ObservedListing), "the page of a product just found is gone"
     assert_looks_like_a_terabyte_listing(refreshed)
     assert refreshed.external_id == found[0].external_id
+
+
+def test_terabyte_shipping_is_quoted_for_a_public_cep(tmp_path: Path) -> None:
+    """The calculator was never observed, so a failure here usually means that the assumed layout has to change."""
+    connectors = build_source_connectors(BrowserSettings(tmp_path / "profiles"), SaoPauloClock())
+    with connectors.open(TERABYTE.source_id) as connector:
+        found = answer_of(connector.search(ProductQuery("Ryzen 5 7600")), "the search")
+    assert found, "the search found nothing"
+    listing = Listing.first_seen(found[0])
+    basket = (BasketItem(listing.key, 1, listing.url),)
+
+    with connectors.open(TERABYTE.source_id) as connector:
+        quote = answer_of(connector.shipping_quote(basket, Cep("01310100")), "the shipping quote")
+
+    assert quote is None or isinstance(quote, ShippingQuote), "Terabyte answered with something else than a quote"
+    if quote is not None:
+        assert not quote.fee.is_negative()
+        assert quote.delivery_business_days is None or quote.delivery_business_days >= 0

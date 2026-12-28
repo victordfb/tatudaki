@@ -1,5 +1,5 @@
 from collections.abc import Iterator
-from contextlib import closing
+from contextlib import AbstractContextManager, closing
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -18,7 +18,7 @@ from cava.core.collection.domain.listing_details import Condition, ListingKey, S
 from cava.core.collection.domain.observation import ListingGone, ObservedListing
 from cava.core.collection.domain.price_snapshot import PriceSnapshot
 from cava.core.collection.domain.source import Source, SourceId
-from cava.core.collection.infrastructure.browser.page_loader import RobotsAnswer
+from cava.core.collection.infrastructure.browser.page_loader import RobotsAnswer, ScriptSession
 from cava.core.collection.infrastructure.browser.page_pacer import PagePacer
 from cava.core.collection.infrastructure.browser.page_reader import LoadedPage
 from cava.core.collection.infrastructure.browser.polite_page_reader import PolitePageReader
@@ -323,6 +323,9 @@ class TimedLoader:
     def fetch_robots(self, robots_url: str) -> Result[RobotsAnswer, ConnectorFailure]:
         self._take_time()
         return Ok(RobotsAnswer(404, ""))
+
+    def open_script_session(self) -> AbstractContextManager[ScriptSession]:
+        raise AssertionError("this test runs no calculator script")
 
     def _take_time(self) -> None:
         self.loads.append((self.now, self.now + 2))

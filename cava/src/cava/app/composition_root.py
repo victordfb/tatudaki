@@ -5,10 +5,13 @@ from sqlalchemy import Engine
 
 from cava.app.mediation import MediatrMediator
 from cava.core.collection.application.commands.collect_offers import CollectOffers
+from cava.core.collection.application.commands.quote_basket_shipping import QuoteBasketShipping
 from cava.core.collection.application.handlers.collect_offers_handler import CollectOffersHandler
 from cava.core.collection.application.handlers.list_sources_health_handler import ListSourcesHealthHandler
+from cava.core.collection.application.handlers.quote_basket_shipping_handler import QuoteBasketShippingHandler
 from cava.core.collection.application.ports.source_connectors import SourceConnectors
 from cava.core.collection.application.queries.list_sources_health import ListSourcesHealth
+from cava.core.collection.domain.shipping import Cep
 from cava.core.collection.domain.source import Source, SourceId
 from cava.core.collection.infrastructure.browser.browser_settings import BrowserSettings
 from cava.core.collection.infrastructure.browser.playwright_source_connectors import PlaywrightSourceConnectors
@@ -23,6 +26,9 @@ from cava.core.collection.infrastructure.persistence.sqlite_collection_run_repos
     SqliteCollectionRunRepository,
 )
 from cava.core.collection.infrastructure.persistence.sqlite_listing_repository import SqliteListingRepository
+from cava.core.collection.infrastructure.persistence.sqlite_shipping_quote_repository import (
+    SqliteShippingQuoteRepository,
+)
 from cava.core.collection.infrastructure.persistence.sqlite_source_health_repository import (
     SqliteSourceHealthRepository,
 )
@@ -103,6 +109,7 @@ from cava.core.planning.application.ports.coverage_sources import CoverageSource
 from cava.core.planning.application.ports.offer_catalog import OfferCatalog
 from cava.core.planning.application.ports.product_lookup import ProductLookup
 from cava.core.planning.application.ports.product_resolver import ProductResolver
+from cava.core.planning.application.ports.shipping_quoter import ShippingQuoter
 from cava.core.planning.application.queries.coverage_report import CoverageReport
 from cava.core.planning.application.queries.get_plan import GetPlan
 from cava.core.planning.application.queries.list_plans import ListPlans
@@ -110,6 +117,7 @@ from cava.core.planning.application.queries.read_shopping_list import ReadShoppi
 from cava.core.planning.domain.coupon import CouponPriceBaseRule
 from cava.core.planning.domain.source_shipping import SourceShippingEstimate, SourceShippingRate
 from cava.core.planning.infrastructure.collected_offer_catalog import CollectedOfferCatalog
+from cava.core.planning.infrastructure.collected_shipping_quoter import CollectedShippingQuoter
 from cava.core.planning.infrastructure.csv_shopping_list_reader import CsvShoppingListReader
 from cava.core.planning.infrastructure.discounts_cashback_catalog import DiscountsCashbackCatalog
 from cava.core.planning.infrastructure.identified_product_lookup import IdentifiedProductLookup
@@ -139,6 +147,7 @@ def build_mediator(
     text_match_policy: TextMatchPolicy | None = None,
     cashback_providers: CashbackProviders | None = None,
     coupon_providers: CouponProviders | None = None,
+    shipping_quoter: ShippingQuoter | None = None,
 ) -> Mediator:
     mediator = MediatrMediator()
     # Each bounded context registers its handlers here as it arrives.
@@ -153,6 +162,7 @@ def build_mediator(
         coupon_catalog,
         cashback_catalog,
         IdentifiedProductResolver(resolve_products),
+        shipping_quoter,
         IdentifiedProductLookup(find_products),
         RegisteredSourceNames(source_connectors),
     )
@@ -215,6 +225,14 @@ def build_collected_offer_catalog(
     )
 
 
+def build_shipping_quoter(
+    engine: Engine, source_connectors: SourceConnectors, workshop_cep: Cep, clock: Clock
+) -> ShippingQuoter:
+    """Plans quote the baskets they choose from the sites' calculators, always for the workshop CEP (BR-BP-36)."""
+    quotes = QuoteBasketShippingHandler(source_connectors, SqliteShippingQuoteRepository(engine), clock)
+    return CollectedShippingQuoter(SqliteListingRepository(engine), quotes, source_connectors.sources(), workshop_cep)
+
+
 def build_stored_coupon_catalog(engine: Engine, price_bases: Iterable[CouponPriceBaseRule] = ()) -> CouponCatalog:
     """Plans with the coupons people entered; `AddCoupon`, `VerifyCoupon` and `MarkCouponFailed` change them."""
     return StoredCouponCatalog(SqliteCouponRepository(engine), price_bases)
@@ -239,6 +257,7 @@ def _register_buy_planning(
     coupon_catalog: CouponCatalog,
     cashback_catalog: CashbackCatalog,
     product_resolver: ProductResolver,
+    shipping_quoter: ShippingQuoter | None,
     product_lookup: ProductLookup,
     coverage_sources: CoverageSources,
 ) -> None:
@@ -255,6 +274,7 @@ def _register_buy_planning(
             HighsPlanSolver(),
             product_resolver,
             clock,
+            shipping_quoter,
         ),
     )
     mediator.register(ListPlans, ListPlansHandler(buy_plans, shopping_lists))
@@ -276,6 +296,10 @@ def _register_offer_collection(
         CollectOffersHandler(source_connectors, SqliteListingRepository(engine), runs, source_health, clock),
     )
     mediator.register(ListSourcesHealth, ListSourcesHealthHandler(source_connectors, source_health, runs))
+    mediator.register(
+        QuoteBasketShipping,
+        QuoteBasketShippingHandler(source_connectors, SqliteShippingQuoteRepository(engine), clock),
+    )
 
 
 def _register_product_identification(

@@ -1,4 +1,4 @@
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import datetime
 
 from cava.core.planning.domain.buy_plan import BuyPlan, BuyPlanId
@@ -6,6 +6,7 @@ from cava.core.planning.domain.cashback import CashbackRule
 from cava.core.planning.domain.coupon import Coupon, CouponPriceBaseRule
 from cava.core.planning.domain.offer import Offer, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.shopping_list import ShoppingList, ShoppingListId
+from cava.core.planning.domain.source_shipping import QuotedShipping, apply_quotes
 from cava.core.planning.domain.values import OrderGroup, ProductId
 
 
@@ -26,11 +27,17 @@ class InMemoryOfferCatalog:
         self._failing_sources = frozenset(failing_sources)
         self._listings_awaiting_review = listings_awaiting_review
 
-    def offers_for(self, product_ids: frozenset[ProductId]) -> tuple[Offer, ...]:
+    def offers_for(
+        self, product_ids: frozenset[ProductId], quotes: Mapping[OrderGroup, QuotedShipping] | None = None
+    ) -> tuple[Offer, ...]:
+        """The arrival dates are the offers' own: the fixture has no estimate for a quote's days to replace."""
         return tuple(offer for offer in self._offers if offer.product_id in product_ids)
 
-    def shipping_rules_for(self, order_groups: frozenset[OrderGroup]) -> tuple[ShippingRule, ...]:
-        return tuple(rule for rule in self._shipping_rules if rule.order_group in order_groups)
+    def shipping_rules_for(
+        self, order_groups: frozenset[OrderGroup], quotes: Mapping[OrderGroup, QuotedShipping] | None = None
+    ) -> tuple[ShippingRule, ...]:
+        ordered = sorted(order_groups, key=lambda group: group.sort_key)
+        return apply_quotes(self._shipping_rules, ordered, quotes or {})
 
     def pix_rules_for(self, sources: frozenset[str]) -> tuple[PixDiscountRule, ...]:
         return tuple(rule for rule in self._pix_rules if rule.source in sources)

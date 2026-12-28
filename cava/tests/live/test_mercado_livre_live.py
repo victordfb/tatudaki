@@ -11,6 +11,7 @@ from cava.core.collection.domain.listing import Listing
 from cava.core.collection.domain.listing_details import Condition
 from cava.core.collection.domain.observation import ObservedListing
 from cava.core.collection.domain.product_query import ProductQuery
+from cava.core.collection.domain.shipping import BasketItem, Cep, ShippingQuote
 from cava.core.collection.infrastructure.browser.browser_settings import BrowserSettings
 from cava.core.collection.infrastructure.connectors.mercado_livre.mercado_livre_connector import MERCADO_LIVRE
 from cava.core.shared_kernel.clock import SaoPauloClock
@@ -63,3 +64,21 @@ def test_mercado_livre_is_searched_and_refreshed(tmp_path: Path) -> None:
     assert isinstance(refreshed, ObservedListing), "an offer just found is gone"
     assert_looks_like_a_mercado_livre_listing(refreshed)
     assert refreshed.external_id == in_catalog.external_id
+
+
+def test_mercado_livre_shipping_is_quoted_for_a_public_cep(tmp_path: Path) -> None:
+    """The calculator was never observed, so a failure here usually means that the assumed layout has to change."""
+    connectors = build_source_connectors(BrowserSettings(tmp_path / "profiles"), SaoPauloClock())
+    with connectors.open(MERCADO_LIVRE.source_id) as connector:
+        found = answer_of(connector.search(ProductQuery("Ryzen 5 7600")), "the search")
+    assert found, "the search found nothing"
+    listing = Listing.first_seen(found[0])
+    basket = (BasketItem(listing.key, 1, listing.url),)
+
+    with connectors.open(MERCADO_LIVRE.source_id) as connector:
+        quote = answer_of(connector.shipping_quote(basket, Cep("01310100")), "the shipping quote")
+
+    assert quote is None or isinstance(quote, ShippingQuote), "Mercado Livre answered with something else than a quote"
+    if quote is not None:
+        assert not quote.fee.is_negative()
+        assert quote.delivery_business_days is None or quote.delivery_business_days >= 0

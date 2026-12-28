@@ -58,7 +58,7 @@ Shipping rules and estimates are not built in: they live in a JSON file loaded b
 }
 ```
 
-- `workshop_cep`: the workshop postcode, exactly 8 digits.
+- `workshop_cep`: the workshop postcode, exactly 8 digits. It is the only destination of a shipping quote: Cava reads each site's shipping calculator for the baskets of a plan and this CEP, and keeps the quote for 24 hours. A site whose calculator cannot be read keeps its rule or estimate.
 - `rules`: one entry per source with either `fee_per_order` or `fee_per_item` (a decimal string, never both or neither) and an optional `free_from` threshold (decimal string).
 - `estimates`: one entry per source with `fee` (decimal string), `handling_business_days` and `shipping_business_days` (integers of 0 or more, both required; `0` handling means the shipping days already include handling). An estimate's fee is used only when the source has no quote or rule, and its shipping days mark the arrival as estimated.
 - Both lists may be empty. A source with no quote, rule or estimate is refused when a plan would buy there; a source name must be one of the registered sources.

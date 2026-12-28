@@ -20,6 +20,7 @@ KABUM = SourceId("kabum")
 KEY = ListingKey(KABUM, "kabum", "r5-7600")
 SEEN_AT = datetime(2026, 12, 27, 11, 0, tzinfo=UTC)
 PRICE = Money.of("1099.90")
+URL = "https://www.kabum.com.br/produto/r5-7600"
 
 
 def observe(
@@ -68,7 +69,10 @@ def test_text_that_cannot_name_a_folder_safely_is_no_source_id(text: str) -> Non
         lambda: Cep("0131010"),
         lambda: Cep("01310-100"),
         lambda: Cep("٠١٢٣٤٥٦٧"),
-        lambda: BasketItem(KEY, 0),
+        lambda: BasketItem(KEY, 0, URL),
+        lambda: BasketItem(KEY, 1, " "),
+        lambda: BasketItem(KEY, 1, "ftp://kabum.example/r5"),
+        lambda: BasketItem(KEY, 1, "/produto/r5"),
         lambda: ShippingQuote(Money.of("-0.01"), 3),
         lambda: ShippingQuote(Money.of("10.00"), -1),
         lambda: observe(external_id=" "),
@@ -85,7 +89,7 @@ def test_invalid_values_are_rejected(build: Callable[[], object]) -> None:
 
 def test_the_smallest_valid_values_are_accepted() -> None:
     assert Cep("01310100").digits == "01310100"
-    assert BasketItem(KEY, 1).quantity == 1
+    assert BasketItem(KEY, 1, URL).quantity == 1
     assert ShippingQuote(Money.zero(), None).delivery_business_days is None
     assert ShippingQuote(Money.zero(), 0).delivery_business_days == 0
     assert observe(limit=0).per_customer_limit == 0

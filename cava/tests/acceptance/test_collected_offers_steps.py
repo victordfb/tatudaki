@@ -9,16 +9,21 @@ import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 from sqlalchemy import Engine, text
 
-from cava.app.composition_root import build_collected_offer_catalog, build_mediator
+from cava.app.composition_root import build_collected_offer_catalog, build_mediator, build_shipping_quoter
 from cava.app.database import create_database_engine, upgrade_database
 from cava.core.collection.application.commands.collect_offers import CollectOffers, SourceRunOutcome
 from cava.core.collection.domain.connector_failure import ConnectorFailure, FailureKind
-from cava.core.collection.domain.listing import ListingId
+from cava.core.collection.domain.listing import Listing, ListingId
 from cava.core.collection.domain.listing_details import Condition, ListingIdentifiers, ListingKey, Seller
 from cava.core.collection.domain.observation import ListingGone, ObservedListing
+from cava.core.collection.domain.shipping import BasketItem, Cep, ShippingQuote
+from cava.core.collection.domain.shipping_quote_validity import BasketKey, StoredShippingQuote
 from cava.core.collection.domain.source import Source, SourceId
 from cava.core.collection.infrastructure.in_memory import FakeSourceConnector, InMemorySourceConnectors, RefreshAnswer
 from cava.core.collection.infrastructure.persistence.sqlite_listing_repository import SqliteListingRepository
+from cava.core.collection.infrastructure.persistence.sqlite_shipping_quote_repository import (
+    SqliteShippingQuoteRepository,
+)
 from cava.core.identification.application.commands.identify_product import IdentifyProduct
 from cava.core.identification.domain.product import Product, ProductId
 from cava.core.identification.domain.product_identifiers import ProductIdentifiers
@@ -39,7 +44,7 @@ from cava.core.shared_kernel.messaging import Mediator, NoHandlerRegistered
 from cava.core.shared_kernel.money import Money
 from cava.core.shared_kernel.result import Err, Ok, Result
 
-scenarios("collected_offers.feature", "shipping.feature")
+scenarios("collected_offers.feature", "shipping.feature", "shipping_quotes.feature")
 
 SEARCH = "peças"
 SOURCES = {
@@ -66,6 +71,7 @@ class World:
     )
     estimates: dict[str, SourceShippingEstimate] = field(default_factory=dict)
     products: dict[str, tuple[ProductId, str]] = field(default_factory=dict)  # by name: the id and the EAN
+    workshop_cep: Cep = field(default_factory=lambda: Cep("70000001"))
     runs: tuple[SourceRunOutcome, ...] = ()
     result: Result[BuyPlanCreated, CreateBuyPlanError | NoHandlerRegistered] | None = None
     _open: tuple[Engine, Mediator] | None = None
@@ -86,15 +92,15 @@ class World:
             catalog = build_collected_offer_catalog(
                 engine, SOURCES.values(), self.rates.values(), self.estimates.values()
             )
+            connectors = InMemorySourceConnectors({source: self.fakes[name] for name, source in SOURCES.items()})
             mediator = build_mediator(
                 engine=engine,
                 clock=self.clock,
                 offer_catalog=catalog,
                 coupon_catalog=InMemoryCouponCatalog(),
                 cashback_catalog=InMemoryCashbackCatalog(),
-                source_connectors=InMemorySourceConnectors(
-                    {source: self.fakes[name] for name, source in SOURCES.items()}
-                ),
+                source_connectors=connectors,
+                shipping_quoter=build_shipping_quoter(engine, connectors, self.workshop_cep, self.clock),
             )
             self._open = engine, mediator
         return self._open
@@ -116,6 +122,18 @@ class World:
         """What every open listing of the source answers when its page is read again."""
         for listing in SqliteListingRepository(self.engine).open_listings_of(SOURCES[name].source_id):
             self.fakes[name].answer_refresh(listing.key, answer)
+
+    def listing_of(self, source: str, title: str) -> Listing:
+        [listing] = [
+            listing
+            for listing in SqliteListingRepository(self.engine).open_listings_of(SOURCES[source].source_id)
+            if listing.title == title
+        ]
+        return listing
+
+    def basket_of(self, source: str, title: str, units: int) -> tuple[BasketItem, ...]:
+        listing = self.listing_of(source, title)
+        return (BasketItem(listing.key, units, listing.url),)
 
     def view(self) -> BuyPlanView:
         assert isinstance(self.result, Ok), self.result
@@ -376,3 +394,71 @@ def the_deadline_is_missed(world: World, label: str, days: int) -> None:
 def the_plan_is_refused(world: World, group: str) -> None:
     assert world.result == Err(MissingShippingFees((group,)))
     assert [world.rows_in(table) for table in ("shopping_lists", "buy_plans")] == [0, 0]
+
+
+def cep_of(text: str) -> Cep:
+    return Cep(text.replace("-", ""))
+
+
+@given(parsers.parse('the workshop CEP is "{cep}"'))
+def the_workshop_cep(world: World, cep: str) -> None:
+    world.workshop_cep = cep_of(cep)
+
+
+@when(parsers.parse('the workshop CEP is changed to "{cep}"'))
+def the_workshop_cep_changes(world: World, cep: str) -> None:
+    world.close()
+    world.workshop_cep = cep_of(cep)
+
+
+@when(
+    parsers.re(
+        r"(?P<source>[\w ]+?) quoted (?P<fee>[\d.]+) with (?P<days>\d+) business days "
+        rf'for (?P<units>\d+) "(?P<title>[^"]+)" to "(?P<cep>[\d-]+)" on {AT}$'
+    )
+)
+def a_quote_was_stored(
+    world: World, source: str, fee: str, days: str, units: str, title: str, cep: str, at: str
+) -> None:
+    key = BasketKey.of(world.basket_of(source, title, int(units)))
+    stored = StoredShippingQuote(SOURCES[source].source_id, cep_of(cep), key, Money.of(fee), int(days), instant(at))
+    SqliteShippingQuoteRepository(world.engine).add(stored)
+
+
+@when(
+    parsers.re(
+        r"the (?P<source>[\w ]+?) calculator answers (?P<fee>[\d.]+) with (?P<days>\d+) business days "
+        r'for (?P<units>\d+) "(?P<title>[^"]+)"$'
+    )
+)
+def the_calculator_answers(world: World, source: str, fee: str, days: str, units: str, title: str) -> None:
+    answer = Ok(ShippingQuote(Money.of(fee), int(days)))
+    world.fakes[source].answer_shipping_quote(world.basket_of(source, title, int(units)), answer)
+
+
+@when(parsers.re(r'the (?P<source>[\w ]+?) calculator fails as "(?P<kind>\w+)" for (?P<units>\d+) "(?P<title>[^"]+)"$'))
+def the_calculator_fails(world: World, source: str, kind: str, units: str, title: str) -> None:
+    failure = ConnectorFailure(FailureKind(kind), "the calculator did not answer")
+    world.fakes[source].answer_shipping_quote(world.basket_of(source, title, int(units)), Err(failure))
+
+
+@then(parsers.re(r"the (?P<source>[\w ]+?) calculator was not asked$"))
+def the_calculator_was_not_asked(world: World, source: str) -> None:
+    assert world.fakes[source].quote_calls == []
+
+
+@then(
+    parsers.re(r"the (?P<source>[\w ]+?) calculator was asked (?P<times>\d+) times? for the CEP \"(?P<cep>[\d-]+)\"$")
+)
+def the_calculator_was_asked_for_the_cep(world: World, source: str, times: str, cep: str) -> None:
+    assert [asked_cep for _, asked_cep in world.fakes[source].quote_calls] == [cep_of(cep)] * int(times)
+
+
+@then(parsers.re(r"the (?P<source>[\w ]+?) calculator was asked (?P<times>\d+) times?$"))
+def the_calculator_was_asked(world: World, source: str, times: str) -> None:
+    assert len(world.fakes[source].quote_calls) == int(times)
+
+
+@then(parsers.re(r"the plan is complete$"))
+def the_plan_is_complete(world: World) -> None:
+    assert world.view().is_complete
