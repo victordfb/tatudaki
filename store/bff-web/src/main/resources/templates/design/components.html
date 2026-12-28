@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org" xmlns:layout="http://www.ultraq.net.nz/thymeleaf/layout"
+      layout:decorate="~{layout/storefront}">
+<head>
+    <title th:text="#{design.components.title}">Componentes</title>
+    <meta name="robots" content="noindex,nofollow">
+</head>
+<body>
+<th:block layout:fragment="header-extras">
+    <th:block th:replace="~{components/cep-indicator :: indicator}"></th:block>
+</th:block>
+<main id="main" tabindex="-1" class="mx-auto w-full max-w-page flex-1 px-4 py-8" layout:fragment="content">
+    <div class="flex flex-col gap-12">
+        <h1 th:text="#{design.components.heading}">Componentes</h1>
+        <th:block th:replace="~{components/alert :: alert(tone='info', title=#{design.note.title}, message=#{design.note.text})}"></th:block>
+
+        <section aria-labelledby="g-colors" class="flex flex-col gap-4">
+            <h2 id="g-colors" th:text="#{design.components.colors}">Cores</h2>
+            <ul class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+                <li class="flex items-center gap-3"><span class="size-10 shrink-0 rounded-md border border-edge bg-paper"></span>paper</li>
+                <li class="flex items-center gap-3"><span class="size-10 shrink-0 rounded-md border border-edge bg-surface"></span>surface</li>
+                <li class="flex items-center gap-3"><span class="size-10 shrink-0 rounded-md border border-edge bg-sand-100"></span>sand-100</li>
+                <li class="flex items-center gap-3"><span class="size-10 shrink-0 rounded-md border border-edge bg-sand-200"></span>sand-200</li>
+                <li class="flex items-center gap-3"><span class="size-10 shrink-0 rounded-md bg-edge"></span>edge</li>
+                <li class="flex items-center gap-3"><span class="size-10 shrink-0 rounded-md bg-line"></span>line</li>
+                <li class="flex items-center gap-3"><span class="size-10 shrink-0 rounded-md bg-ink-900"></span>ink-900</li>
+                <li class="flex items-center gap-3"><span class="size-10 shrink-0 rounded-md bg-ink-700"></span>ink-700</li>
+                <li class="flex items-center gap-3"><span class="size-10 shrink-0 rounded-md bg-ink-600"></span>ink-600</li>
+                <li class="flex items-center gap-3"><span class="size-10 shrink-0 rounded-md border border-edge bg-shell-100"></span>shell-100</li>
+                <li class="flex items-center gap-3"><span class="size-10 shrink-0 rounded-md bg-shell-700"></span>shell-700</li>
+                <li class="flex items-center gap-3"><span class="size-10 shrink-0 rounded-md bg-shell-800"></span>shell-800</li>
+                <li class="flex items-center gap-3"><span class="size-10 shrink-0 rounded-md border border-edge bg-pix-50"></span>pix-50</li>
+                <li class="flex items-center gap-3"><span class="size-10 shrink-0 rounded-md bg-pix-700"></span>pix-700</li>
+                <li class="flex items-center gap-3"><span class="size-10 shrink-0 rounded-md bg-pix-800"></span>pix-800</li>
+                <li class="flex items-center gap-3"><span class="size-10 shrink-0 rounded-md border border-edge bg-danger-50"></span>danger-50</li>
+                <li class="flex items-center gap-3"><span class="size-10 shrink-0 rounded-md bg-danger-700"></span>danger-700</li>
+                <li class="flex items-center gap-3"><span class="size-10 shrink-0 rounded-md bg-danger-800"></span>danger-800</li>
+                <li class="flex items-center gap-3"><span class="size-10 shrink-0 rounded-md border border-edge bg-warn-50"></span>warn-50</li>
+                <li class="flex items-center gap-3"><span class="size-10 shrink-0 rounded-md bg-warn-900"></span>warn-900</li>
+                <li class="flex items-center gap-3"><span class="size-10 shrink-0 rounded-md bg-warn-edge"></span>warn-edge</li>
+                <li class="flex items-center gap-3"><span class="size-10 shrink-0 rounded-md border border-edge bg-info-50"></span>info-50</li>
+                <li class="flex items-center gap-3"><span class="size-10 shrink-0 rounded-md bg-info-800"></span>info-800</li>
+            </ul>
+        </section>
+
+        <section aria-labelledby="g-type" class="flex flex-col gap-2">
+            <h2 id="g-type" th:text="#{design.components.type}">Tipografia</h2>
+            <p class="text-4xl font-bold" th:text="#{design.components.sample}">Amostra</p>
+            <p class="text-3xl font-bold" th:text="#{design.components.sample}">Amostra</p>
+            <p class="text-2xl font-bold" th:text="#{design.components.sample}">Amostra</p>
+            <p class="text-xl font-bold" th:text="#{design.components.sample}">Amostra</p>
+            <p class="text-lg" th:text="#{design.components.sample}">Amostra</p>
+            <p class="text-base" th:text="#{design.components.sample}">Amostra</p>
+            <p class="text-sm" th:text="#{design.components.sample}">Amostra</p>
+            <p class="text-xs" th:text="#{design.components.sample}">Amostra</p>
+        </section>
+
+        <section aria-labelledby="g-brand" class="flex flex-col gap-4">
+            <h2 id="g-brand" th:text="#{design.components.brand}">Marca</h2>
+            <div class="flex flex-wrap items-center gap-6">
+                <th:block th:replace="~{components/brand :: mark(class='size-24 text-shell-700')}"></th:block>
+                <th:block th:replace="~{components/brand :: mark(class='size-12 text-shell-700')}"></th:block>
+                <th:block th:replace="~{components/brand :: mark(class='size-6 text-shell-700')}"></th:block>
+                <th:block th:replace="~{components/brand :: wordmark}"></th:block>
+            </div>
+        </section>
+
+        <section aria-labelledby="g-buttons" class="flex flex-col gap-4">
+            <h2 id="g-buttons" th:text="#{design.components.buttons}">Botões</h2>
+            <div class="flex flex-wrap items-center gap-3">
+                <th:block th:replace="~{components/button :: button(label=#{design.components.button.primary}, variant='primary')}"></th:block>
+                <th:block th:replace="~{components/button :: button(label=#{design.components.button.secondary}, variant='secondary')}"></th:block>
+                <th:block th:replace="~{components/button :: button(label=#{design.components.button.danger}, variant='danger')}"></th:block>
+                <th:block th:replace="~{components/button :: button(label=#{design.components.button.ghost}, variant='ghost')}"></th:block>
+                <th:block th:replace="~{components/button :: button(label=#{design.components.button.large}, variant='primary', size='lg')}"></th:block>
+                <th:block th:replace="~{components/button :: button(label=#{design.components.button.disabled}, variant='primary', disabled=true)}"></th:block>
+                <th:block th:replace="~{components/button :: link(label=#{design.components.button.link}, href=@{/design}, variant='secondary')}"></th:block>
+            </div>
+        </section>
+
+        <section aria-labelledby="g-inputs" class="flex flex-col gap-4">
+            <h2 id="g-inputs" th:text="#{design.components.inputs}">Campos</h2>
+            <div class="grid gap-6 md:grid-cols-2">
+                <th:block th:replace="~{components/input :: text(id='g-name', name='name', label=#{design.components.input.label})}"></th:block>
+                <th:block th:replace="~{components/input :: text(id='g-hint', name='hint', label=#{design.components.input.label}, hint=#{design.components.input.hint}, required=true)}"></th:block>
+                <th:block th:replace="~{components/input :: text(id='g-error', name='error', label=#{design.components.input.label}, value='x', error=#{design.components.input.error}, required=true)}"></th:block>
+                <th:block th:replace="~{components/cep-field :: field(id='g-cep-field', name='cep')}"></th:block>
+                <th:block th:replace="~{components/cep-field :: field(id='g-cep-error', name='cepError', value='123', error=#{design.components.cep.error})}"></th:block>
+                <th:block th:replace="~{components/input :: checkbox(id='g-check', name='check', label=#{design.components.input.checkbox})}"></th:block>
+                <th:block th:replace="~{components/input :: checkbox(id='g-check-error', name='checkError', label=#{design.components.input.checkbox}, required=true, error=#{design.components.input.error})}"></th:block>
+            </div>
+        </section>
+
+        <section aria-labelledby="g-price" class="flex flex-col gap-4">
+            <h2 id="g-price" th:text="#{design.components.price}">Preço, selos e prazos</h2>
+            <div class="flex flex-wrap items-center gap-4">
+                <th:block th:replace="~{components/price :: pix(amount=${view.price}, size='lg')}"></th:block>
+                <th:block th:replace="~{components/price :: pix(amount=${view.price}, size='md')}"></th:block>
+            </div>
+            <div class="flex flex-wrap items-center gap-3">
+                <th:block th:replace="~{components/badge :: onDemand}"></th:block>
+                <th:block th:replace="~{components/badge :: tone(text=#{design.components.badge.pix}, tone='pix')}"></th:block>
+                <th:block th:replace="~{components/badge :: tone(text=#{design.components.badge.warn}, tone='warn')}"></th:block>
+                <th:block th:replace="~{components/badge :: tone(text=#{design.components.badge.danger}, tone='danger')}"></th:block>
+                <th:block th:replace="~{components/badge :: tone(text=#{design.components.badge.info}, tone='info')}"></th:block>
+                <th:block th:replace="~{components/badge :: tone(text=#{design.components.badge.neutral}, tone='neutral')}"></th:block>
+            </div>
+            <div class="flex flex-wrap items-center gap-3">
+                <th:block th:replace="~{components/coverage :: served}"></th:block>
+                <th:block th:replace="~{components/coverage :: notServed}"></th:block>
+            </div>
+            <div class="flex flex-col gap-2">
+                <th:block th:replace="~{components/delivery-range :: delivery(min=10, max=15)}"></th:block>
+                <th:block th:replace="~{components/delivery-range :: delivery(min=12, max=12)}"></th:block>
+                <th:block th:replace="~{components/delivery-range :: pickup(min=10, max=15)}"></th:block>
+                <th:block th:replace="~{components/delivery-range :: pickup(min=12, max=12)}"></th:block>
+            </div>
+        </section>
+
+        <section aria-labelledby="g-cep" class="flex flex-col gap-4">
+            <h2 id="g-cep" th:text="#{design.components.cep}">CEP</h2>
+            <div class="flex flex-wrap items-center gap-3">
+                <th:block th:replace="~{components/cep-indicator :: indicator(id='g-indicator-served', cep='01310-100', serviceable=true)}"></th:block>
+                <th:block th:replace="~{components/cep-indicator :: indicator(id='g-indicator-not-served', cep='69900-000', serviceable=false)}"></th:block>
+            </div>
+            <th:block th:replace="~{components/cep-prompt :: prompt(action=@{/design/components})}"></th:block>
+        </section>
+
+        <section aria-labelledby="g-cards" class="flex flex-col gap-4">
+            <h2 id="g-cards" th:text="#{design.components.cards}">Cartões de produto</h2>
+            <ul class="grid gap-6 sm:grid-cols-2">
+                <li><th:block th:replace="~{components/product-card :: card(product=${view.product})}"></th:block></li>
+                <li><th:block th:replace="~{components/product-card :: card(product=${view.outOfAreaProduct})}"></th:block></li>
+            </ul>
+        </section>
+
+        <section aria-labelledby="g-alerts" class="flex flex-col gap-4">
+            <h2 id="g-alerts" th:text="#{design.components.alerts}">Avisos</h2>
+            <th:block th:replace="~{components/alert :: alert(tone='info', title=#{design.components.alert.info}, message=#{design.components.alert.text})}"></th:block>
+            <th:block th:replace="~{components/alert :: alert(tone='success', title=#{design.components.alert.success}, message=#{design.components.alert.text})}"></th:block>
+            <th:block th:replace="~{components/alert :: alert(tone='warn', title=#{design.components.alert.warn}, message=#{design.components.alert.text})}"></th:block>
+            <th:block th:replace="~{components/alert :: alert(tone='danger', title=#{design.components.alert.danger}, message=#{design.components.alert.text})}"></th:block>
+        </section>
+
+        <section aria-labelledby="g-table" class="flex flex-col gap-4">
+            <h2 id="g-table" th:text="#{design.components.table}">Tabela</h2>
+            <th:block th:replace="~{components/table :: table(caption=#{design.components.table.caption}, headers=${view.tableHeaders}, rows=${view.tableRows}, rightAligned=${view.rightAligned})}"></th:block>
+        </section>
+
+        <section aria-labelledby="g-form" class="flex flex-col gap-4">
+            <h2 id="g-form" th:text="#{design.components.form}">Formulário</h2>
+            <form th:action="@{/design/components}" method="get" class="flex flex-col gap-6">
+                <th:block th:replace="~{components/form-layout :: section(legend=#{design.components.form.legend}, description=#{design.components.form.description}, body=~{::#g-form-fields})}">
+                    <div id="g-form-fields" class="flex flex-col gap-4">
+                        <th:block th:replace="~{components/input :: text(id='g-form-name', name='formName', label=#{design.components.input.label}, required=true)}"></th:block>
+                    </div>
+                </th:block>
+                <th:block th:replace="~{components/form-layout :: actions(body=~{::#g-form-actions})}">
+                    <div id="g-form-actions" class="flex flex-wrap justify-end gap-3">
+                        <th:block th:replace="~{components/button :: button(label=#{design.components.button.secondary}, variant='secondary')}"></th:block>
+                        <th:block th:replace="~{components/button :: button(label=#{design.components.button.primary}, type='submit', variant='primary')}"></th:block>
+                    </div>
+                </th:block>
+            </form>
+        </section>
+
+        <section aria-labelledby="g-admin" class="flex flex-col gap-4">
+            <h2 id="g-admin" th:text="#{design.components.admin}">Painel</h2>
+            <th:block th:replace="~{components/admin-shell :: bar(brand=#{layout.admin.brand}, items=${view.nav})}"></th:block>
+        </section>
+    </div>
+</main>
+</body>
+</html>

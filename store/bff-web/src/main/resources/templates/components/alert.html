@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org">
+<body>
+<!--/* alert: tone (info|success|warn|danger, default info), title, message. role is alert for warn and danger, else status. */-->
+<div th:fragment="alert" th:role="${tone == 'warn' or tone == 'danger'} ? 'alert' : 'status'"
+     class="flex items-start gap-3 rounded-md border-2 p-4"
+     th:classappend="${tone == 'success'} ? 'border-pix-700 bg-pix-50 text-pix-800' : (${tone == 'warn'} ? 'border-warn-edge bg-warn-50 text-warn-900' : (${tone == 'danger'} ? 'border-danger-700 bg-danger-50 text-danger-800' : 'border-info-800 bg-info-50 text-info-800'))">
+    <svg class="mt-0.5 size-6 shrink-0" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2"
+         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+        <th:block th:if="${tone == 'success'}"><circle cx="10" cy="10" r="8"/><path d="M6 10.5l3 3 5-6"/></th:block>
+        <th:block th:if="${tone == 'warn'}"><path d="M10 3l8 14H2z"/><path d="M10 8v4M10 14.5v.5"/></th:block>
+        <th:block th:if="${tone == 'danger'}"><circle cx="10" cy="10" r="8"/><path d="M7 7l6 6M13 7l-6 6"/></th:block>
+        <th:block th:unless="${tone == 'success' or tone == 'warn' or tone == 'danger'}"><circle cx="10" cy="10" r="8"/><path d="M10 9v5M10 6v.5"/></th:block>
+    </svg>
+    <div class="flex flex-col gap-1">
+        <p class="font-bold" th:text="${title}">Título</p>
+        <p th:if="${message}" th:text="${message}">Mensagem</p>
+    </div>
+</div>
+</body>
+</html>

@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="pt-BR" xmlns:th="http://www.thymeleaf.org">
+<body>
+<!--/*
+  section: legend, description (optional), body (a fragment expression, e.g. body=~{::#fields} pointing at an element
+           of the calling template).
+  actions: body (fragment expression), right-aligned button row.
+*/-->
+<fieldset th:fragment="section" class="flex min-w-0 flex-col gap-4 rounded-lg border border-line bg-surface p-5">
+    <legend class="px-2 text-lg font-bold text-ink-900" th:text="${legend}">Legenda</legend>
+    <p th:if="${description}" class="text-ink-700" th:text="${description}"></p>
+    <div class="flex flex-col gap-4" th:insert="${body}"></div>
+</fieldset>
+<div th:fragment="actions" class="flex flex-wrap justify-end gap-3" th:insert="${body}"></div>
+</body>
+</html>

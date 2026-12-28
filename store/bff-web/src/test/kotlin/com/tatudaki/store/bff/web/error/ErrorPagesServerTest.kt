@@ -39,7 +39,7 @@ class ErrorPagesServerTest {
         val response = fetch("/nao-existe")
         response.statusCode() shouldBe 404
         response.body() shouldContain "Página não encontrada"
-        response.body() shouldContain "<footer>"
+        response.body() shouldContain Regex("""<footer(\s[^>]*)?>""")
         response.body() shouldNotContain "Whitelabel"
         response.body() shouldNotContain "Exception"
     }

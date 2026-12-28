@@ -31,6 +31,7 @@ dependencies {
     "e2eTestImplementation"(libs.playwright)
     "e2eTestImplementation"(libs.junit.platform.suite)
     "e2eTestRuntimeOnly"(libs.cucumber.junit.platform.engine)
+    "e2eTestRuntimeOnly"(libs.webjars.axe.core)
 }
 
 val e2eTest = tasks.register<Test>("e2eTest") {
