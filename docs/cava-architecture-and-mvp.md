@@ -551,6 +551,8 @@ Domain objects are plain dataclasses with no imports from adapters. Money is alw
 | `IdentifyProduct` | listing ids (none: every open listing) | per listing: linked product and basis, unmatched, conflict with both products, doubtful, or ignored; review items opened, updated or withdrawn |
 | `ResolveProducts` | per line, its items (EAN, MPN, brand, model) | per line: products, those created, ignored codes, or the rejection; every accepted product is watched |
 | `ReadShoppingList` | pasted text or file bytes | the lines, or every problem with its row number; creates nothing |
+| `FindProducts` | per line, its items (EAN, MPN, brand, model) | per line: the known products, or the rejection; creates and watches nothing (M2-16) |
+| `CoverageReport` | pasted text or file bytes | per line: products, sources with a linked fresh offer, listings awaiting review; the list's review backlog and a summary such as `42/50 found on 4 sources`; reads only (M2-16) |
 | `CreateBuyPlan` | shopping list (lines by product id or by identifiers, mode, deadline, refs), options | what the identifiers of each line turned out to be, and `BuyPlan` (orders, coupons, payment, shipping, cashback, extras, expected arrivals, deadline met, unfulfillable lines, saving, listings awaiting review), from collected offers or the JSON fixture; published if it came from Kafka |
 | `AddCoupon` | source, optional seller, code, discount, minimum with base, eligible products, expiry date, who | the coupon id; stored unverified with its first history event; refused when the same code is current |
 | `VerifyCoupon` | coupon id, who | verified for 7 days; refused for an expired coupon |

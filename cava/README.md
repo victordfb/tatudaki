@@ -29,6 +29,18 @@ uv run pytest -m live -k terabyte
 uv run pytest -m live -k mercado_livre
 ```
 
+## Coverage report
+
+`validation/validation-list.csv` is a list of 50 invented parts in the shopping-list format. The `CoverageReport` query tells, for each line, on which sources a linked offer fresh enough for a plan exists, and how many listings wait for review. It only reads: it never collects, identifies or creates anything, so the numbers are as good as the data already collected and identified (run `IdentifyProduct` after `CollectOffers`; until then the coverage is low).
+
+The tests marked `coverage_report` print that report for the committed list. They are skipped unless the `-m` expression names `coverage_report`. They read a local database that already holds collected data, opened read-only and never migrated or created:
+
+```
+CAVA_COVERAGE_DATABASE=<path of the SQLite file> uv run pytest -m coverage_report -s
+```
+
+`CAVA_VALIDATION_LIST` names another list file, and `CAVA_COVERAGE_REPORT_FILE` a path where the report is also written. The test fails, with what to set, when `CAVA_COVERAGE_DATABASE` is missing or the file does not exist.
+
 ## Shipping settings
 
 Shipping rules and estimates are not built in: they live in a JSON file loaded by `cava.app.shipping_settings` (`load_shipping_settings`). `shipping-settings.example.json` shows the keys with a fake postcode (`00000000`) and made-up values; it is an example, not real prices.
