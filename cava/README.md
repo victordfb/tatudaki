@@ -29,6 +29,10 @@ uv run pytest -m live -k terabyte
 uv run pytest -m live -k mercado_livre
 ```
 
+## Running the app
+
+`python -m cava.app` starts Cava (there are no arguments and no flags). The data folder is `%LOCALAPPDATA%\Cava` on Windows and `~/.local/share/cava` elsewhere; the `CAVA_HOME` environment variable replaces it. It holds `cava.db`, `browser-profiles/` and three hand-edited files: `monitoring-settings.json` and `alert-settings.json` (a missing one means the defaults) and `shipping-settings.json` (a missing one shows a banner and plans fail until it is filled in; a malformed one disables planning). The window itself needs PySide6, which is not a dependency yet: until it is added, the command builds the runtime and exits with code 1 and a message.
+
 ## Coverage report
 
 `validation/validation-list.csv` is a list of 50 invented parts in the shopping-list format. The `CoverageReport` query tells, for each line, on which sources a linked offer fresh enough for a plan exists, and how many listings wait for review. It only reads: it never collects, identifies or creates anything, so the numbers are as good as the data already collected and identified (run `IdentifyProduct` after `CollectOffers`; until then the coverage is low).
