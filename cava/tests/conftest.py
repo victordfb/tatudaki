@@ -50,6 +50,11 @@ def pichau_page(name: str) -> str:
     return (_PICHAU_PAGES / f"{name}.html").read_text(encoding="utf-8")
 
 
+def pichau_promotions_page(variant: str = "") -> str:
+    """The saved promotions page: no variant is the page with PICH5, `empty` and `unreadable` are the others."""
+    return pichau_page("promotions" + (f"_{variant}" if variant else ""))
+
+
 def terabyte_page(name: str) -> str:
     return (_TERABYTE_PAGES / f"{name}.html").read_text(encoding="utf-8")
 

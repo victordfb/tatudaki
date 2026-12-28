@@ -41,6 +41,9 @@ class CouponView:
     verified_at: datetime | None
     verified_until: datetime | None  # also shown when the verification has lapsed
     added_at: datetime
+    origin: str | None  # what supplied it, such as a provider id; None: added by hand
+    first_seen_at: datetime | None  # None: never seen by a provider
+    last_seen_at: datetime | None
     history: tuple[CouponEventView, ...]  # oldest first
 
 

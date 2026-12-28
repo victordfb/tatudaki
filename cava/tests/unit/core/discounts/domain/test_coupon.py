@@ -1,4 +1,4 @@
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
@@ -291,3 +291,69 @@ def test_an_event_is_immutable() -> None:
 
     with pytest.raises(FrozenInstanceError):
         event.by = "other"  # type: ignore[misc]
+
+
+SEEN = datetime(2026, 12, 28, 9, 0, tzinfo=BUSINESS_TIME_ZONE)
+
+
+def test_a_coupon_added_by_hand_has_no_origin_and_was_never_seen() -> None:
+    coupon = a_coupon()
+
+    assert (coupon.origin, coupon.first_seen_at, coupon.last_seen_at) == (None, None, None)
+
+
+def test_a_coupon_added_with_an_origin_and_a_seen_time_carries_them() -> None:
+    coupon = a_coupon(origin=" pichau-promotions ", seen_at=SEEN, provenance=CouponProvenance.SCRAPED)
+
+    assert (coupon.origin, coupon.first_seen_at, coupon.last_seen_at) == ("pichau-promotions", SEEN, SEEN)
+    assert coupon.verification is CouponVerificationState.UNVERIFIED
+
+
+def test_a_blank_origin_is_refused() -> None:
+    with pytest.raises(ValueError, match="origin"):
+        a_coupon(origin="  ")
+
+
+def test_the_seen_times_are_both_set_or_both_none() -> None:
+    with pytest.raises(ValueError, match="first and last seen"):
+        replace(a_coupon(), first_seen_at=SEEN)
+    with pytest.raises(ValueError, match="first and last seen"):
+        replace(a_coupon(), last_seen_at=SEEN)
+
+
+def test_last_seen_cannot_be_before_first_seen_and_naive_times_are_refused() -> None:
+    with pytest.raises(ValueError, match="before"):
+        replace(a_coupon(), first_seen_at=SEEN, last_seen_at=SEEN - ONE_MICROSECOND)
+    with pytest.raises(ValueError, match="naive"):
+        replace(a_coupon(), first_seen_at=datetime(2026, 12, 28, 9), last_seen_at=datetime(2026, 12, 28, 9))
+
+
+def test_seen_again_only_moves_last_seen_forward() -> None:
+    coupon = a_coupon(origin="pichau-promotions", seen_at=SEEN)
+
+    later = coupon.seen_again(SEEN + timedelta(days=1))
+
+    assert (later.first_seen_at, later.last_seen_at) == (SEEN, SEEN + timedelta(days=1))
+    assert replace(later, last_seen_at=SEEN) == coupon
+
+
+def test_seen_again_never_moves_last_seen_back() -> None:
+    coupon = a_coupon(origin="pichau-promotions", seen_at=SEEN).seen_again(SEEN + timedelta(days=2))
+
+    earlier = coupon.seen_again(SEEN + timedelta(days=1))
+
+    assert earlier == coupon
+
+
+def test_seen_again_on_a_coupon_never_seen_sets_both_times() -> None:
+    seen = a_coupon().seen_again(SEEN)
+
+    assert (seen.first_seen_at, seen.last_seen_at) == (SEEN, SEEN)
+
+
+def test_seen_again_keeps_terms_verification_and_expiry() -> None:
+    coupon = verified_coupon()
+
+    seen = coupon.seen_again(SEEN)
+
+    assert replace(seen, first_seen_at=None, last_seen_at=None) == coupon

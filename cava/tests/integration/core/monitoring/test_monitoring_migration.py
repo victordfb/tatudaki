@@ -59,14 +59,14 @@ def test_the_branch_comes_and_goes_without_touching_the_products(engine: Engine)
     upgrade_database(engine)
 
     assert tables_of(engine) == tables | {"watched_products"} | DISCOUNTS_TABLES
-    assert revisions_of(engine) == OLDER_HEADS | {"monitoring_0001", "discounts_0001"}
+    assert revisions_of(engine) == OLDER_HEADS | {"monitoring_0001", "discounts_0002"}
     assert products.get(product.product_id) == product
     watched.watch(WatchedProduct(product.product_id.value, NOW))
 
     migrate(engine, "monitoring@base", down=True)
 
     assert tables_of(engine) == tables | DISCOUNTS_TABLES
-    assert revisions_of(engine) == OLDER_HEADS | {"discounts_0001"}
+    assert revisions_of(engine) == OLDER_HEADS | {"discounts_0002"}
     assert products.get(product.product_id) == product
 
     upgrade_database(engine)

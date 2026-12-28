@@ -121,6 +121,9 @@ class Coupon:
     provenance: CouponProvenance = CouponProvenance.MANUAL
     verification: CouponVerificationState = CouponVerificationState.UNVERIFIED
     verified_at: datetime | None = None
+    origin: str | None = None  # what supplied it, such as a provider id; None: someone typed it in
+    first_seen_at: datetime | None = None
+    last_seen_at: datetime | None = None
 
     def __post_init__(self) -> None:
         if not self.source.strip():
@@ -140,6 +143,16 @@ class Coupon:
             raise ValueError(f"coupon {self.code.value} has a blank cashback provider")
         if self.verification is CouponVerificationState.VERIFIED and self.verified_at is None:
             raise ValueError(f"coupon {self.code.value} is verified without a verification time")
+        if self.origin is not None and not self.origin.strip():
+            raise ValueError(f"coupon {self.code.value} has a blank origin")
+        if (self.first_seen_at is None) != (self.last_seen_at is None):
+            raise ValueError(f"coupon {self.code.value} has only one of its first and last seen times")
+        if self.first_seen_at is not None and self.last_seen_at is not None:
+            for name, instant in (("first seen time", self.first_seen_at), ("last seen time", self.last_seen_at)):
+                if instant.tzinfo is None or instant.utcoffset() is None:
+                    raise ValueError(f"coupon {self.code.value} has a naive {name} {instant.isoformat()}")
+            if self.last_seen_at < self.first_seen_at:
+                raise ValueError(f"coupon {self.code.value} was last seen before it was first seen")
 
     @classmethod
     def add(
@@ -159,6 +172,8 @@ class Coupon:
         multi_use: bool = False,
         expires_at: datetime | None = None,
         cashback_provider: str | None = None,
+        origin: str | None = None,
+        seen_at: datetime | None = None,
     ) -> tuple[Coupon, CouponEvent]:
         """A new coupon starts unverified whatever its provenance (BR-DSC-4), with its first history event."""
         coupon = cls(
@@ -176,6 +191,9 @@ class Coupon:
             expires_at=expires_at,
             cashback_provider=None if cashback_provider is None else cashback_provider.strip(),
             provenance=provenance,
+            origin=None if origin is None else origin.strip(),
+            first_seen_at=seen_at,
+            last_seen_at=seen_at,
         )
         return coupon, CouponEvent(coupon.coupon_id.value, CouponEventKind.ADDED, now, by)
 
@@ -202,6 +220,12 @@ class Coupon:
     def is_expired_at(self, instant: datetime) -> bool:
         """Expiry is inclusive: the coupon is usable through its last instant."""
         return self.expires_at is not None and instant > self.expires_at
+
+    def seen_again(self, at: datetime) -> Coupon:
+        """Only the last seen time moves, and never back; terms, verification and history are untouched."""
+        if self.first_seen_at is None or self.last_seen_at is None:
+            return replace(self, first_seen_at=at, last_seen_at=at)
+        return replace(self, last_seen_at=max(self.last_seen_at, at))
 
     def verify(self, by: str, now: datetime) -> Result[tuple[Coupon, CouponEvent], CouponIsExpired]:
         if self.expires_at is not None and self.is_expired_at(now):

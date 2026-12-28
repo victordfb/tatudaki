@@ -66,6 +66,21 @@ class SqliteCouponRepository:
                 raise ValueError(f"coupon {row['id']} was never added")
             _insert_event(connection, event)
 
+    def record_sighting(self, coupon_id: CouponId, at: datetime) -> None:
+        with self._engine.begin() as connection:
+            row = connection.execute(select(coupons).where(coupons.c.id == str(coupon_id.value))).first()
+            if row is None:
+                raise ValueError(f"coupon {coupon_id.value} was never added")
+            seen = _coupon_from(row, {}).seen_again(at)
+            connection.execute(
+                coupons.update()
+                .where(coupons.c.id == row.id)
+                .values(
+                    first_seen_at=optional_instant_to_text(seen.first_seen_at),
+                    last_seen_at=optional_instant_to_text(seen.last_seen_at),
+                )
+            )
+
     def list_all(self) -> tuple[Coupon, ...]:
         with self._engine.connect() as connection:
             rows = connection.execute(
@@ -152,6 +167,9 @@ def _row_of(coupon: Coupon) -> dict[str, Any]:
         "verification": coupon.verification.value,
         "verified_at": optional_instant_to_text(coupon.verified_at),
         "added_at": instant_to_text(coupon.added_at),
+        "origin": coupon.origin,
+        "first_seen_at": optional_instant_to_text(coupon.first_seen_at),
+        "last_seen_at": optional_instant_to_text(coupon.last_seen_at),
     }
 
 
@@ -196,4 +214,7 @@ def _coupon_from(row: Row[Any], products: dict[str, frozenset[str]]) -> Coupon:
         provenance=CouponProvenance(row.provenance),
         verification=CouponVerificationState(row.verification),
         verified_at=text_to_optional_instant(row.verified_at),
+        origin=row.origin,
+        first_seen_at=text_to_optional_instant(row.first_seen_at),
+        last_seen_at=text_to_optional_instant(row.last_seen_at),
     )
