@@ -97,6 +97,27 @@ def test_invalid_json_is_rejected(tmp_path: Path) -> None:
     assert str(path) in result.error.message
 
 
+def test_a_file_with_a_utf_8_bom_loads(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    path.write_bytes(b"\xef\xbb\xbf" + json.dumps(VALID).encode("utf-8"))
+
+    result = load_shipping_settings(path)
+
+    assert isinstance(result, Ok)
+    assert result.value.workshop_cep == Cep("01310100")
+
+
+def test_a_file_that_is_not_utf_8_is_an_error_result_and_never_an_exception(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    path.write_bytes(b'{"workshop_cep": "\xff\xfe\x00"}')
+
+    result = load_shipping_settings(path)
+
+    assert isinstance(result, Err)
+    assert "not valid UTF-8" in result.error.message
+    assert str(path) in result.error.message
+
+
 @pytest.mark.parametrize(
     ("document", "fragments"),
     [

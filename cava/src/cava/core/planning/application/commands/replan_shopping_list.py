@@ -1,0 +1,39 @@
+from dataclasses import dataclass
+from uuid import UUID
+
+from cava.core.planning.application.commands.create_buy_plan import MissingShippingFees, PlanningFailed
+from cava.core.shared_kernel.messaging import Command
+from cava.core.shared_kernel.money import Money
+
+# Entry modules may import this module, so it carries primitives and Money only, never planning-domain types.
+
+
+@dataclass(frozen=True, slots=True)
+class ShoppingListReplanned:
+    buy_plan_id: UUID
+    shopping_list_id: UUID
+    pay_now: Money
+    cashback: Money
+    real_total: Money
+    deadline_met: bool | None
+    is_complete: bool
+    proven_optimal: bool
+
+
+@dataclass(frozen=True, slots=True)
+class UnknownShoppingList:
+    shopping_list_id: UUID
+
+    @property
+    def message(self) -> str:
+        return f"unknown shopping list: {self.shopping_list_id}"
+
+
+type ReplanShoppingListError = UnknownShoppingList | MissingShippingFees | PlanningFailed
+
+
+@dataclass(frozen=True, slots=True)
+class ReplanShoppingList(Command[ShoppingListReplanned, ReplanShoppingListError]):
+    """A new plan for a saved list with the data collected now; the list itself never changes."""
+
+    shopping_list_id: UUID

@@ -31,7 +31,9 @@ class ShippingSettingsRejected:
 def load_shipping_settings(path: Path | str) -> Result[ShippingSettings, ShippingSettingsRejected]:
     settings_path = Path(path)
     try:
-        text = settings_path.read_text(encoding="utf-8")
+        text = settings_path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        return Err(ShippingSettingsRejected(str(settings_path), "cannot read the file: it is not valid UTF-8"))
     except OSError as error:
         reason = error.strerror or str(error)
         return Err(ShippingSettingsRejected(str(settings_path), f"cannot read the file: {reason}"))
