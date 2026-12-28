@@ -403,7 +403,8 @@ price_snapshots  (listing_id, seen_at, price_card, price_pix, stock)
 coupons          (id, source, seller, code, provenance: manual/scraped/account, discount_kind: percent/amount/free_shipping, percent, cap, amount, minimum_amount, minimum_base: eligible_items/whole_order, stackable, multi_use, expires_at, eligibility_known, cashback_provider, verification: unverified/verified/failed, verified_at, added_at)
 coupon_eligible_products (coupon_id, product_id)
 coupon_events    (id, coupon_id, kind: added/verified/failed, at, recorded_by, note)   -- append-only
-cashback_rules   (id, source_id, provider, percent, cap, min_order, valid_until)
+cashback_rules   (id, source, provider, provider_key, kind, percent, cap, minimum, valid_until, void_with_outside_coupons, origin manual|portal, version, created_at, ended_at; one current version per source and provider)
+cashback_providers (provider_key, provider, enabled, changed_at) + cashback_provider_changes (append-only log)
 shopping_lists   (id, name, constraints, mode: purchase/quote, deadline, request_id, batch_id)
 list_lines       (list_id, quantity, acceptable product_ids, used_allowed, refs, rejection)
 plans            (id, list_id, version, created_at, pay_now, cashback, total, deadline_met, data_as_of, listings_awaiting_review, orders JSON with shipping basis per order and expected arrival and estimated mark per item)
@@ -508,8 +509,12 @@ class CouponProviders(Protocol):
     def providers(self) -> tuple[CouponProviderInfo, ...]: ...
     def open(self, provider_id: str) -> AbstractContextManager[CouponProvider]: ...
 
+class CashbackProviders(Protocol):
+    def names(self) -> tuple[str, ...]: ...
+    def open(self, name: str) -> AbstractContextManager[CashbackProvider]: ...  # one run of one portal
+
 class CashbackProvider(Protocol):
-    def fetch(self, source_id: str) -> list[CashbackRule]: ...
+    def fetch(self) -> Result[tuple[PortalRate, ...], CashbackFetchFailure]: ...  # every store the portal lists, one read
 
 class ProductMatcher(Protocol):
     def match(self, identifiers: ProductIdentifiers) -> Linked | Conflict | Unmatched: ...  # by codes only
@@ -551,6 +556,10 @@ Domain objects are plain dataclasses with no imports from adapters. Money is alw
 | `VerifyCoupon` | coupon id, who | verified for 7 days; refused for an expired coupon |
 | `MarkCouponFailed` | coupon id, who, optional note | coupon failed until verified again; event kept |
 | `ListCoupons` | optional source, usable only | every coupon with terms, provenance, verification as of now, `verified_until`, expiry and history |
+| `AddCashbackRule` | source, provider, kind, percent, optional cap, minimum, last valid day, void flag | rule added, changed (new version) or unchanged; refused when invalid, unknown source or provider kind conflict |
+| `SetCashbackEnabled` | provider, on or off | the switch (rules and versions stay); one logged change per real change |
+| `RefreshCashbackRules` | portal name | counts: added, changed, unchanged, ended, skipped (manual wins), ignored stores, unreadable entries; or the failure, with nothing changed |
+| `ListCashbackRules` | include history | rules with origin, version, validity and whether their provider is on |
 | `MonitorWatchlists` | schedule tick | collections run, plans refreshed, alerts raised |
 | `RaiseAlert` | alert rule result | alert stored + sent to every enabled channel |
 | `ReviewMatch` (`ListReviewItems`, `AnswerReviewItem`) | review item, and the person's same/different/new/ignore | open items with their candidates; answer saved, applied at once and reused until the codes change |

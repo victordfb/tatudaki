@@ -62,7 +62,7 @@ class InMemoryCouponCatalog:
 
 
 class InMemoryCashbackCatalog:
-    """Cashback rules held in memory: the JSON fixture's catalog until the Discounts context owns them (#28)."""
+    """Cashback rules held in memory, for the JSON fixture and tests; `DiscountsCashbackCatalog` reads stored ones."""
 
     def __init__(self, rules: Iterable[CashbackRule] = ()) -> None:
         self._rules = tuple(rules)
