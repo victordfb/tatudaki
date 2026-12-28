@@ -6,6 +6,7 @@ from alembic.migration import MigrationContext
 from sqlalchemy import Engine, MetaData, inspect, text
 
 from cava.app.database import create_database_engine, upgrade_database
+from cava.core.alerts.infrastructure.persistence.tables import alerts_metadata
 from cava.core.collection.infrastructure.persistence.tables import collection_metadata
 from cava.core.discounts.infrastructure.persistence.cashback_tables import cashback_metadata
 from cava.core.discounts.infrastructure.persistence.tables import discounts_metadata
@@ -34,6 +35,7 @@ MONITORING_TABLES = {"watched_products", "monitoring_runs", "monitoring_run_sour
 DISCOUNTS_TABLES = {"coupons", "coupon_events", "coupon_eligible_products"}
 CASHBACK_TABLES = {"cashback_rules", "cashback_providers", "cashback_provider_changes"}
 PURCHASING_TABLES = {"purchase_lists", "purchases", "purchase_items"}
+ALERTS_TABLES = {"alerts", "alert_deliveries"}
 EVERY_TABLE = (
     PLANNING_TABLES
     | COLLECTION_TABLES
@@ -42,6 +44,7 @@ EVERY_TABLE = (
     | DISCOUNTS_TABLES
     | CASHBACK_TABLES
     | PURCHASING_TABLES
+    | ALERTS_TABLES
     | {"alembic_version"}
 )
 HEADS = {
@@ -52,6 +55,7 @@ HEADS = {
     "discounts_0002",
     "cashback_0001",
     "purchasing_0001",
+    "alerts_0001",
 }
 
 
@@ -92,6 +96,7 @@ def test_the_table_definitions_match_the_migrated_schema(engine: Engine) -> None
         discounts_metadata,
         cashback_metadata,
         purchasing_metadata,
+        alerts_metadata,
     ):
         for table in context.sorted_tables:
             table.to_metadata(every_context)

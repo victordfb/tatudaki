@@ -1,10 +1,29 @@
-from collections.abc import Iterable
+import logging
+import sys
+from collections.abc import Iterable, Sequence
 from typing import NamedTuple, NoReturn
 
 from sqlalchemy import Engine
 
+from cava.app.alert_settings import AlertSettings
 from cava.app.mediation import MediatrMediator
 from cava.app.monitoring_settings import MonitoringSettings, default_monitoring_settings
+from cava.core.alerts.application.commands.clear_alert import ClearAlert
+from cava.core.alerts.application.commands.mark_alert_seen import MarkAlertSeen
+from cava.core.alerts.application.commands.raise_alert import RaiseAlert
+from cava.core.alerts.application.commands.reconcile_connector_alerts import ReconcileConnectorAlerts
+from cava.core.alerts.application.handlers.clear_alert_handler import ClearAlertHandler
+from cava.core.alerts.application.handlers.list_alerts_handler import ListAlertsHandler
+from cava.core.alerts.application.handlers.mark_alert_seen_handler import MarkAlertSeenHandler
+from cava.core.alerts.application.handlers.raise_alert_handler import RaiseAlertHandler
+from cava.core.alerts.application.handlers.reconcile_connector_alerts_handler import ReconcileConnectorAlertsHandler
+from cava.core.alerts.application.ports.alert_channel import AlertChannel
+from cava.core.alerts.application.queries.list_alerts import ListAlerts
+from cava.core.alerts.infrastructure.collection_connector_health import CollectionConnectorHealth
+from cava.core.alerts.infrastructure.command_runner import SubprocessCommandRunner
+from cava.core.alerts.infrastructure.connector_alert_listener import ConnectorAlertListener
+from cava.core.alerts.infrastructure.persistence.sqlite_alert_repository import SqliteAlertRepository
+from cava.core.alerts.infrastructure.windows_toast_channel import WindowsToastChannel
 from cava.core.collection.application.commands.collect_offers import CollectOffers
 from cava.core.collection.application.commands.quote_basket_shipping import QuoteBasketShipping
 from cava.core.collection.application.handlers.collect_offers_handler import CollectOffersHandler
@@ -107,7 +126,7 @@ from cava.core.monitoring.application.handlers.run_monitoring_now_handler import
 from cava.core.monitoring.application.handlers.tick_schedule_handler import TickScheduleHandler
 from cava.core.monitoring.application.ports.monitored_scope import OpenPurchaseLists
 from cava.core.monitoring.application.ports.run_launcher import RunLauncher
-from cava.core.monitoring.application.ports.run_listener import NoRunListener, RunListener
+from cava.core.monitoring.application.ports.run_listener import RunListener
 from cava.core.monitoring.application.ports.scheduler import Scheduler
 from cava.core.monitoring.application.queries.list_monitoring_runs import ListMonitoringRuns
 from cava.core.monitoring.infrastructure.collection_offer_collection import CollectionOfferCollection
@@ -199,6 +218,7 @@ from cava.core.shared_kernel.clock import Clock
 from cava.core.shared_kernel.messaging import Mediator
 
 _NO_PORTALS = InMemoryCashbackProviders({})
+_logger = logging.getLogger(__name__)
 
 
 class IdentificationHandlers(NamedTuple):
@@ -240,6 +260,7 @@ def build_mediator(
     run_launcher: RunLauncher | None = None,
     run_listener: RunListener | None = None,
     open_purchase_lists: OpenPurchaseLists | None = None,
+    alert_channels: Sequence[AlertChannel] = (),
 ) -> Mediator:
     mediator = MediatrMediator()
     # Each bounded context registers its handlers here as it arrives.
@@ -260,17 +281,30 @@ def build_mediator(
     verify_coupon_used = _register_discounts(mediator, engine, clock, coupon_providers or _NoCouponProviders())
     _register_cashback_rules(mediator, engine, clock, source_connectors, cashback_providers or _NO_PORTALS)
     purchasing = _register_purchasing(mediator, engine, clock, verify_coupon_used)
+    alerts_listener = _register_alerts(mediator, engine, clock, alert_channels)
     _register_monitoring(
         mediator,
         engine,
         clock,
         monitoring_settings or default_monitoring_settings(),
         run_launcher,
-        run_listener or NoRunListener(),
+        run_listener or alerts_listener,
         open_purchase_lists or PurchasingOpenPurchaseLists(purchasing.list_purchase_lists),
         _Stages(collect_offers, identification, planning, purchasing),
     )
     return mediator
+
+
+def build_alert_channels(settings: AlertSettings, platform: str = sys.platform) -> tuple[AlertChannel, ...]:
+    """The outbound channels the settings enable; the Windows one exists only on Windows."""
+    channels: list[AlertChannel] = []
+    for channel_id in settings.enabled_channels:
+        if channel_id == WindowsToastChannel.channel_id:
+            if platform == "win32":
+                channels.append(WindowsToastChannel(SubprocessCommandRunner(), platform))
+            else:
+                _logger.warning("The alert channel '%s' is enabled but works only on Windows; skipped", channel_id)
+    return tuple(channels)
 
 
 def build_scheduler(mediator: Mediator, clock: Clock) -> Scheduler:
@@ -509,6 +543,22 @@ def _register_cashback_rules(
         RefreshCashbackRules, RefreshCashbackRulesHandler(rules, cashback_providers, known_sources, clock)
     )
     mediator.register(ListCashbackRules, ListCashbackRulesHandler(rules))
+
+
+def _register_alerts(
+    mediator: MediatrMediator, engine: Engine, clock: Clock, channels: Sequence[AlertChannel]
+) -> ConnectorAlertListener:
+    """Also returns the listener that raises the connector alerts after each monitoring run."""
+    alerts = SqliteAlertRepository(engine)
+    raise_alert = RaiseAlertHandler(alerts, channels, clock)
+    clear_alert = ClearAlertHandler(alerts, clock)
+    mediator.register(RaiseAlert, raise_alert)
+    mediator.register(ClearAlert, clear_alert)
+    mediator.register(MarkAlertSeen, MarkAlertSeenHandler(alerts, clock))
+    mediator.register(ListAlerts, ListAlertsHandler(alerts))
+    reconcile = ReconcileConnectorAlertsHandler(raise_alert, clear_alert, CollectionConnectorHealth(mediator))
+    mediator.register(ReconcileConnectorAlerts, reconcile)
+    return ConnectorAlertListener(reconcile)
 
 
 def _register_monitoring(
