@@ -142,7 +142,7 @@ def test_the_branch_comes_and_goes_without_touching_older_data(engine: Engine) -
         "collection_0002",
         "monitoring_0001",
         "identification_0002",
-        "discounts_0001",
+        "discounts_0002",
     }
     assert older_rows_of(engine) == before
 
@@ -154,7 +154,7 @@ def test_the_branch_comes_and_goes_without_touching_older_data(engine: Engine) -
     migrate(engine, "identification@base", down=True)
 
     assert tables_of(engine) == tables | DISCOUNTS_TABLES
-    assert revisions_of(engine) == {"planning_0011", "collection_0002", "monitoring_0001", "discounts_0001"}
+    assert revisions_of(engine) == {"planning_0011", "collection_0002", "monitoring_0001", "discounts_0002"}
     assert older_rows_of(engine) == before
 
     upgrade_database(engine)
@@ -226,7 +226,7 @@ def test_the_review_tables_come_and_go_and_only_unreadable_decisions_are_lost(en
         "collection_0002",
         "monitoring_0001",
         "identification_0001",
-        "discounts_0001",
+        "discounts_0002",
     }
 
     upgrade_database(engine)

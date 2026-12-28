@@ -78,5 +78,8 @@ def _view_of(coupon: Coupon, history: tuple[CouponEvent, ...], now: datetime) ->
         verified_at=coupon.verified_at,
         verified_until=coupon.verified_until,
         added_at=coupon.added_at,
+        origin=coupon.origin,
+        first_seen_at=coupon.first_seen_at,
+        last_seen_at=coupon.last_seen_at,
         history=tuple(CouponEventView(event.kind.value, event.at, event.by, event.note) for event in history),
     )

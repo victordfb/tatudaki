@@ -36,6 +36,12 @@ class InMemoryCouponRepository:
         self._coupons[coupon.coupon_id] = coupon
         self._events.append(event)
 
+    def record_sighting(self, coupon_id: CouponId, at: datetime) -> None:
+        coupon = self._coupons.get(coupon_id)
+        if coupon is None:
+            raise ValueError(f"coupon {coupon_id.value} was never added")
+        self._coupons[coupon_id] = coupon.seen_again(at)
+
     def list_all(self) -> tuple[Coupon, ...]:
         return tuple(self._coupons.values())
 

@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -319,3 +320,91 @@ def test_a_coupon_is_never_deleted_by_the_repository_code() -> None:
 
     assert "delete" not in source
     assert ".drop" not in source
+
+
+def test_origin_and_the_seen_times_survive_the_round_trip(repository: SqliteCouponRepository) -> None:
+    coupon, event = new_coupon(provenance=CouponProvenance.SCRAPED, origin="pichau-promotions", seen_at=NOW)
+    repository.add(coupon, event)
+
+    stored = repository.get(coupon.coupon_id)
+
+    assert stored == coupon
+    assert stored is not None
+    assert (stored.origin, stored.first_seen_at, stored.last_seen_at) == ("pichau-promotions", NOW, NOW)
+    assert repository.list_all() == (coupon,)
+
+
+def test_a_coupon_added_by_hand_has_no_origin_and_no_seen_times(repository: SqliteCouponRepository) -> None:
+    coupon, event = new_coupon()
+    repository.add(coupon, event)
+
+    stored = repository.get(coupon.coupon_id)
+
+    assert stored is not None
+    assert (stored.origin, stored.first_seen_at, stored.last_seen_at) == (None, None, None)
+
+
+def test_a_sighting_moves_only_last_seen_and_writes_no_event(repository: SqliteCouponRepository) -> None:
+    coupon, event = new_coupon(origin="pichau-promotions", seen_at=NOW)
+    repository.add(coupon, event)
+    later = NOW + timedelta(days=1)
+
+    repository.record_sighting(coupon.coupon_id, later)
+
+    stored = repository.get(coupon.coupon_id)
+    assert stored == replace(coupon, last_seen_at=later)
+    assert repository.events_of([coupon.coupon_id]) == {coupon.coupon_id: (event,)}
+    assert len(repository.list_all()) == 1
+
+
+def test_a_sighting_never_moves_last_seen_back(repository: SqliteCouponRepository) -> None:
+    coupon, event = new_coupon(origin="pichau-promotions", seen_at=NOW)
+    repository.add(coupon, event)
+    repository.record_sighting(coupon.coupon_id, NOW + timedelta(days=2))
+
+    repository.record_sighting(coupon.coupon_id, NOW + timedelta(days=1))
+
+    stored = repository.get(coupon.coupon_id)
+    assert stored is not None
+    assert (stored.first_seen_at, stored.last_seen_at) == (NOW, NOW + timedelta(days=2))
+
+
+def test_a_sighting_of_a_coupon_never_seen_sets_both_times(repository: SqliteCouponRepository) -> None:
+    coupon, event = new_coupon()
+    repository.add(coupon, event)
+
+    repository.record_sighting(coupon.coupon_id, NOW)
+
+    stored = repository.get(coupon.coupon_id)
+    assert stored is not None
+    assert (stored.first_seen_at, stored.last_seen_at) == (NOW, NOW)
+
+
+def test_a_sighting_keeps_a_verified_and_a_failed_coupon_as_they_are(repository: SqliteCouponRepository) -> None:
+    coupon, event = new_coupon(origin="pichau-promotions", seen_at=NOW)
+    repository.add(coupon, event)
+    result = coupon.verify("ana", NOW)
+    assert isinstance(result, Ok)
+    repository.save(*result.value)
+    other, other_event = new_coupon(code="OTHER", origin="pichau-promotions", seen_at=NOW)
+    repository.add(other, other_event)
+    repository.save(*other.mark_failed("victor", NOW, "no checkout"))
+    later = NOW + timedelta(days=1)
+
+    repository.record_sighting(coupon.coupon_id, later)
+    repository.record_sighting(other.coupon_id, later)
+
+    verified, failed = repository.get(coupon.coupon_id), repository.get(other.coupon_id)
+    assert verified is not None
+    assert failed is not None
+    assert (verified.verification, verified.verified_at, verified.last_seen_at) == (
+        CouponVerificationState.VERIFIED,
+        NOW,
+        later,
+    )
+    assert (failed.verification, failed.last_seen_at) == (CouponVerificationState.FAILED, later)
+
+
+def test_a_sighting_of_an_unknown_coupon_fails(repository: SqliteCouponRepository) -> None:
+    with pytest.raises(ValueError, match="never added"):
+        repository.record_sighting(CouponId.new(), NOW)

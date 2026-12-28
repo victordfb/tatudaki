@@ -1,5 +1,5 @@
 import inspect
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -25,11 +25,21 @@ def test_no_coupon_repository_has_a_method_that_deletes(cls: type) -> None:
 
 
 def test_the_port_methods_are_exactly_the_planned_ones() -> None:
-    assert public_methods(CouponRepository) == {"add", "get", "find_current", "save", "list_all", "events_of"}
+    assert public_methods(CouponRepository) == {
+        "add",
+        "get",
+        "find_current",
+        "save",
+        "record_sighting",
+        "list_all",
+        "events_of",
+    }
 
 
 def a_coupon(code: str) -> tuple[Coupon, CouponEvent]:
-    return Coupon.add(source="Kabum", code=CouponCode(code), discount=PercentDiscount(Decimal(5)), now=NOW, by="v")
+    return Coupon.add(
+        source="Kabum", code=CouponCode(code), discount=PercentDiscount(Decimal(5)), now=NOW, by="v", seen_at=NOW
+    )
 
 
 def test_the_in_memory_repository_refuses_to_add_twice_or_save_an_unknown_coupon() -> None:
@@ -43,3 +53,20 @@ def test_the_in_memory_repository_refuses_to_add_twice_or_save_an_unknown_coupon
     with pytest.raises(ValueError, match="never added"):
         repository.save(other, other_event)
     assert repository.get(CouponId.new()) is None
+
+
+def test_the_in_memory_repository_records_a_sighting_without_an_event_and_refuses_an_unknown_coupon() -> None:
+    repository = InMemoryCouponRepository()
+    coupon, event = a_coupon("A")
+    repository.add(coupon, event)
+    later = NOW + timedelta(days=1)
+
+    repository.record_sighting(coupon.coupon_id, later)
+    repository.record_sighting(coupon.coupon_id, NOW)
+
+    stored = repository.get(coupon.coupon_id)
+    assert stored is not None
+    assert (stored.first_seen_at, stored.last_seen_at) == (NOW, later)
+    assert repository.events_of([coupon.coupon_id]) == {coupon.coupon_id: (event,)}
+    with pytest.raises(ValueError, match="never added"):
+        repository.record_sighting(CouponId.new(), NOW)
