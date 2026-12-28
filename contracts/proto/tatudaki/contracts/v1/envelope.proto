@@ -2,10 +2,10 @@ syntax = "proto3";
 
 package tatudaki.contracts.v1;
 
+import "google/protobuf/timestamp.proto";
+
 option java_multiple_files = true;
 option java_package = "br.com.tatudaki.contracts.v1";
-
-import "google/protobuf/timestamp.proto";
 
 // Which side produced a message.
 enum Producer {

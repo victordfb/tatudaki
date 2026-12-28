@@ -40,7 +40,6 @@ jobs:
           breaking_against: ".git#branch=main,subdir=contracts"
           push: false
           archive: false
-          comment: false
 
   gradle:
     runs-on: ubuntu-latest
@@ -74,7 +73,7 @@ jobs:
       - name: Import every generated module and create each message
         run: |
           python3 -m venv "$RUNNER_TEMP/stubs-venv"
-          "$RUNNER_TEMP/stubs-venv/bin/pip" install "protobuf>=6.37.1,<7"
+          "$RUNNER_TEMP/stubs-venv/bin/pip" install "protobuf>=7.37.1,<8"
           PYTHONPATH=cava/build/generated "$RUNNER_TEMP/stubs-venv/bin/python" -I - <<'PY'
           import importlib
           import sys

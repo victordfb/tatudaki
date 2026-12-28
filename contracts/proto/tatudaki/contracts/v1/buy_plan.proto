@@ -2,12 +2,12 @@ syntax = "proto3";
 
 package tatudaki.contracts.v1;
 
-option java_multiple_files = true;
-option java_package = "br.com.tatudaki.contracts.v1";
-
 import "google/protobuf/timestamp.proto";
 import "tatudaki/contracts/v1/envelope.proto";
 import "tatudaki/contracts/v1/plan.proto";
+
+option java_multiple_files = true;
+option java_package = "br.com.tatudaki.contracts.v1";
 
 // Cava to store, topic tatudaki.cava.buy-plans. Kafka key: request_id (the batch id).
 //

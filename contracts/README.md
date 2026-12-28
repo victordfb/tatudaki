@@ -6,7 +6,7 @@ Protobuf contracts of package `tatudaki.contracts.v1`; created in #68 [M7-1]. `c
 
 - `proto/tatudaki/contracts/v1/`: `envelope.proto`, `product.proto` (`ProductIdentifier`, `Line`), `purchase_request.proto`, `quote_request.proto`, `plan.proto` (types shared by plans and quotes), `buy_plan.proto`, `quote.proto`, `purchases_recorded.proto`, `relay_gateway.proto` (gRPC `RelayGateway`).
 - Every top-level message has `Envelope envelope = 1` (`message_id`, `occurred_at`, `producer`). `message_id` is the consumer's idempotency key: a repeated one has no effect.
-- `buf.yaml` (lint `STANDARD`, breaking `FILE`; the only lint exception is an inline `buf:lint:ignore SERVICE_SUFFIX` in `relay_gateway.proto`, because the service is named `RelayGateway`), `buf.gen.yaml` (Python plugin pinned to `v37.1`, the protoc line of Java protobuf 4.37.1), `scripts/generate-python.{sh,ps1}`.
+- `buf.yaml` (lint `STANDARD`, breaking `FILE`; the only lint exception is an inline `buf:lint:ignore SERVICE_SUFFIX` in `relay_gateway.proto`, because the service is named `RelayGateway`), `buf.gen.yaml` (Python plugin pinned to `v37.1`, protoc 37.1, the line of Java protobuf 4.37.1; its Python runtime is `protobuf` 7.37.1, so stubs need `protobuf>=7.37.1,<8`), `scripts/generate-python.{sh,ps1}`.
 - A standalone Gradle build (`settings.gradle.kts`, `build.gradle.kts`, `gradle/libs.versions.toml`) that generates Java, gRPC-Java and gRPC-Kotlin classes. The store and the relay use it with `includeBuild("../contracts")`. `registerSchemas` (#69) will live in this build.
 
 ## Topics and keys

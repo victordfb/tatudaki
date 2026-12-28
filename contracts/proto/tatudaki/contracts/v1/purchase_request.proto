@@ -2,11 +2,11 @@ syntax = "proto3";
 
 package tatudaki.contracts.v1;
 
-option java_multiple_files = true;
-option java_package = "br.com.tatudaki.contracts.v1";
-
 import "tatudaki/contracts/v1/envelope.proto";
 import "tatudaki/contracts/v1/product.proto";
+
+option java_multiple_files = true;
+option java_package = "br.com.tatudaki.contracts.v1";
 
 enum PurchaseRequestMode {
   PURCHASE_REQUEST_MODE_UNSPECIFIED = 0;
