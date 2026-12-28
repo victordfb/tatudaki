@@ -256,7 +256,7 @@ Every plan also shows the saving versus simpler options: all from one store, and
   - an item dropped below a target price or its 90-day low,
   - a new verified coupon applies to a saved list,
   - a connector becomes Failing or Blocked.
-- **Alert providers are pluggable:** every channel implements one `AlertChannel` interface. WhatsApp, Telegram or e-mail can be added later without changing the rules that create alerts. Implemented in M3-2: the in-app list is the alert store itself, written first; `AlertChannel` serves the outbound channels (Windows now); one open alert per type and subject, and the connector Failing and Blocked triggers.
+- **Alert providers are pluggable:** every channel implements one `AlertChannel` interface. WhatsApp, Telegram or e-mail can be added later without changing the rules that create alerts. Implemented in M3-2: the in-app list is the alert store itself, written first; `AlertChannel` serves the outbound channels (Windows now); one open alert per type and subject, and the connector Failing and Blocked triggers. Implemented in M3-3 (`watchlists` context): the list-cheaper (reference: the last alerted total, else the oldest complete plan), target, 90-day-low (14 days of history) and coupon triggers run after each completed or partially failed run, through a `CompositeRunListener` beside the connector listener; the screens come with #36.
 
 ---
 
@@ -414,7 +414,8 @@ purchase_items   (purchase_id, item_number, offer_id, line_number, quantity)  �
 processed_msgs   (message_id, processed_at)                       ← idempotent consumer
 outbox           (id, topic, key, payload, created_at, published_at)
 watched_products (product_id, watched_since)                      ← every product a shopping list named by identifiers
-watchlists       (id, product_ids / list_id, schedule)
+watchlist_items  (product_id, target_price, added_at)                ← M3-3; saved lists are the purchase-mode shopping_lists
+list_references  (shopping_list_id, reference_total, kind first_plan/alerted, set_at, source_plan_id)  ← M3-3
 monitoring_runs  (id, trigger, status, skip_reason, due_at, started_at, finished_at, failure)  ← never deleted
 monitoring_run_sources / monitoring_run_lists  (per-source and per-list results of a run)
 alerts           (id, type, payload, created_at, seen)

@@ -66,6 +66,7 @@ SHIPPING_TABLES = {"shipping_quotes"}
 MONITORING_RUN_TABLES = {"monitoring_runs", "monitoring_run_sources", "monitoring_run_lists"}
 PURCHASING_TABLES = {"purchase_lists", "purchases", "purchase_items"}
 ALERTS_TABLES = {"alerts", "alert_deliveries"}
+WATCHLISTS_TABLES = {"watchlist_items", "list_references"}
 
 
 def migrate(engine: Engine, revision: str, *, down: bool = False) -> None:
@@ -105,6 +106,7 @@ def older_rows_of(engine: Engine) -> dict[str, list[tuple[object, ...]]]:
         | SHIPPING_TABLES
         | PURCHASING_TABLES
         | ALERTS_TABLES
+        | WATCHLISTS_TABLES
         | {"alembic_version"}
     )
     return rows_of(engine, tables_of(engine) - newer)
@@ -160,6 +162,7 @@ def test_the_branch_comes_and_goes_without_touching_older_data(engine: Engine) -
         | SHIPPING_TABLES
         | PURCHASING_TABLES
         | ALERTS_TABLES
+        | WATCHLISTS_TABLES
     )
     assert revisions_of(engine) == {
         "planning_0011",
@@ -170,6 +173,7 @@ def test_the_branch_comes_and_goes_without_touching_older_data(engine: Engine) -
         "cashback_0001",
         "purchasing_0001",
         "alerts_0001",
+        "watchlists_0001",
     }
     assert older_rows_of(engine) == before
 
@@ -188,6 +192,7 @@ def test_the_branch_comes_and_goes_without_touching_older_data(engine: Engine) -
         | SHIPPING_TABLES
         | PURCHASING_TABLES
         | ALERTS_TABLES
+        | WATCHLISTS_TABLES
     )
     assert revisions_of(engine) == {
         "planning_0011",
@@ -197,6 +202,7 @@ def test_the_branch_comes_and_goes_without_touching_older_data(engine: Engine) -
         "cashback_0001",
         "purchasing_0001",
         "alerts_0001",
+        "watchlists_0001",
     }
     assert older_rows_of(engine) == before
 
@@ -254,6 +260,7 @@ def test_the_review_tables_come_and_go_and_only_unreadable_decisions_are_lost(en
         | SHIPPING_TABLES
         | PURCHASING_TABLES
         | ALERTS_TABLES
+        | WATCHLISTS_TABLES
     )
     assert rows_of(engine, older_tables) == before
     assert SqliteReviewItemRepository(engine).open_items() == ()
@@ -279,6 +286,7 @@ def test_the_review_tables_come_and_go_and_only_unreadable_decisions_are_lost(en
         | SHIPPING_TABLES
         | PURCHASING_TABLES
         | ALERTS_TABLES
+        | WATCHLISTS_TABLES
     )
     assert rows_of(engine, older_tables) == before
     assert revisions_of(engine) == {
@@ -290,6 +298,7 @@ def test_the_review_tables_come_and_go_and_only_unreadable_decisions_are_lost(en
         "cashback_0001",
         "purchasing_0001",
         "alerts_0001",
+        "watchlists_0001",
     }
 
     upgrade_database(engine)

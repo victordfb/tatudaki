@@ -5,7 +5,7 @@ from cava.core.alerts.application.queries.list_alerts import (
     InvalidAlertQuery,
     ListAlerts,
 )
-from cava.core.alerts.domain.alert import Alert
+from cava.core.alerts.domain.alert import Alert, parse_alert_type
 from cava.core.alerts.domain.alert_delivery import AlertDelivery
 from cava.core.shared_kernel.clock import in_business_time_zone
 from cava.core.shared_kernel.result import Err, Ok, Result
@@ -18,7 +18,12 @@ class ListAlertsHandler:
     def handle(self, request: ListAlerts) -> Result[tuple[AlertView, ...], InvalidAlertQuery]:
         if request.limit < 1:
             return Err(InvalidAlertQuery((f"the limit must be at least 1, got {request.limit}",)))
-        alerts = self._alerts.list_recent(request.unseen_only, request.limit)
+        alert_type = None
+        if request.alert_type is not None:
+            alert_type = parse_alert_type(request.alert_type)
+            if alert_type is None:
+                return Err(InvalidAlertQuery((f"unknown alert type '{request.alert_type}'",)))
+        alerts = self._alerts.list_recent(request.unseen_only, request.limit, request.open_only, alert_type)
         deliveries = self._alerts.deliveries_of(tuple(alert.alert_id for alert in alerts))
         return Ok(tuple(_view_of(alert, deliveries) for alert in alerts))
 

@@ -1,8 +1,10 @@
 from collections.abc import Mapping, Set
+from datetime import datetime
 from typing import Protocol
 
 from cava.core.collection.domain.listing import Listing, ListingId
 from cava.core.collection.domain.listing_details import ListingKey
+from cava.core.collection.domain.price_point import PricePoint
 from cava.core.collection.domain.price_snapshot import PriceSnapshot
 from cava.core.collection.domain.source import SourceId
 
@@ -44,4 +46,11 @@ class ListingRepository(Protocol):
 
     def newest_trusted_snapshots_of(self, listing_ids: Set[ListingId]) -> Mapping[ListingId, PriceSnapshot]:
         """Per listing, the newest one that is not suspect, with or without a price; a listing without one is absent."""
+        ...
+
+    def price_points_linked_to(
+        self, product_ids: Set[str], since: datetime, before: datetime
+    ) -> tuple[PricePoint, ...]:
+        """The trusted prices of new listings linked to the products, open or closed, in stock or of unknown stock,
+        seen from `since` (included) until `before` (excluded); oldest first."""
         ...
