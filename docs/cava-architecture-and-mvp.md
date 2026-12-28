@@ -382,7 +382,7 @@ cava/
 5. **Review queue:** uncertain product matches.
 6. **Sources:** last run and health per connector, run now, open the browser for a site.
 
-Implementation status (#35): the Qt-free part of screens 1 and 2 exists in `cava.desktop` (pt-BR formatting and messages, the plan screen model, the shopping-list and plan view models over a `Dispatcher` port) and `cava.app.desktop_launch` builds the `DesktopRuntime` (`python -m cava.app`; data folder from `CAVA_HOME`, else `%LOCALAPPDATA%\Cava`, else `~/.local/share/cava`). The Qt widgets, the tray ("Abrir Cava", "Sair"; closing hides the window) and the scheduler start/stop in the app shell are pending the PySide6 dependency decision. Screens 3-6 are #36 and #37.
+Implementation status (#35): the Qt-free part of screens 1 and 2 exists in `cava.desktop` (pt-BR formatting and messages, the plan screen model, the shopping-list and plan view models over a `Dispatcher` port) and `cava.app.desktop_launch` builds the `DesktopRuntime` (`python -m cava.app`; data folder from `CAVA_HOME`, else `%LOCALAPPDATA%\Cava`, else `~/.local/share/cava`). The Qt widgets, the tray ("Abrir Cava", "Sair"; closing hides the window) and the scheduler start/stop in the app shell are pending: PySide6 is now a dependency and the Qt shell is the next step. Screens 3-6 are #36 and #37.
 
 Cava never buys on its own. A person places each order.
 
