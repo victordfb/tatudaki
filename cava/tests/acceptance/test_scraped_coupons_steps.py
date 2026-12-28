@@ -14,6 +14,7 @@ from sqlalchemy import Engine
 from cava.app.composition_root import build_mediator, build_stored_coupon_catalog
 from cava.app.database import create_database_engine, upgrade_database
 from cava.core.collection.domain.connector_failure import ConnectorFailure
+from cava.core.collection.infrastructure.browser.calculator_script import CalculatorScript
 from cava.core.collection.infrastructure.browser.page_reader import LoadedPage
 from cava.core.collection.infrastructure.in_memory import InMemorySourceConnectors
 from cava.core.discounts.application.commands.collect_coupons import CollectCoupons, CouponCollectionReport
@@ -49,6 +50,9 @@ class OnePage:
     def read(self, url: str, wait_for: str | None = None) -> Result[LoadedPage, ConnectorFailure]:
         assert url == PROMOTIONS_URL
         return Ok(LoadedPage(url, url, 200, self.html, datetime(2026, 12, 28, 9, 0, tzinfo=BUSINESS_TIME_ZONE)))
+
+    def run(self, script: CalculatorScript) -> Result[LoadedPage, ConnectorFailure]:
+        raise AssertionError("this test reads no calculator")
 
 
 class SavedPromotions:

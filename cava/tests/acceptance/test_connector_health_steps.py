@@ -1,5 +1,5 @@
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -17,7 +17,7 @@ from cava.core.collection.application.queries.list_sources_health import ListSou
 from cava.core.collection.domain.connector_failure import ConnectorFailure
 from cava.core.collection.domain.price_snapshot import PriceSnapshot
 from cava.core.collection.domain.source import Source, SourceId
-from cava.core.collection.infrastructure.browser.page_loader import RobotsAnswer
+from cava.core.collection.infrastructure.browser.page_loader import RobotsAnswer, ScriptSession
 from cava.core.collection.infrastructure.browser.page_pacer import PagePacer
 from cava.core.collection.infrastructure.browser.page_reader import LoadedPage, PageReader
 from cava.core.collection.infrastructure.browser.polite_page_reader import PolitePageReader
@@ -94,6 +94,9 @@ class SavedSites:
 
     def sleep(self, seconds: float) -> None:
         self.now += seconds
+
+    def open_script_session(self) -> AbstractContextManager[ScriptSession]:
+        raise AssertionError("this test runs no calculator script")
 
 
 class FreshConnectors:

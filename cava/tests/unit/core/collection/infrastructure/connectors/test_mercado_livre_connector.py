@@ -11,7 +11,8 @@ from cava.core.collection.domain.listing import Listing
 from cava.core.collection.domain.listing_details import Condition, ListingIdentifiers, Seller
 from cava.core.collection.domain.observation import ListingGone, ObservedListing
 from cava.core.collection.domain.product_query import ProductQuery
-from cava.core.collection.domain.shipping import BasketItem, Cep
+from cava.core.collection.domain.shipping import BasketItem, Cep, ShippingQuote
+from cava.core.collection.infrastructure.browser.calculator_script import OpenPage
 from cava.core.collection.infrastructure.browser.page_reader import LoadedPage
 from cava.core.collection.infrastructure.connectors.mercado_livre.mercado_livre_connector import (
     MERCADO_LIVRE,
@@ -622,11 +623,14 @@ def test_a_human_check_in_a_refresh_is_passed_on(pages: SavedPages, known: Listi
 # Port methods that read nothing
 
 
-def test_shipping_quotes_are_refused_without_reading_a_page(pages: SavedPages) -> None:
+def test_a_shipping_quote_runs_the_calculator_script_and_reads_no_other_page(pages: SavedPages) -> None:
+    pages.serve_script(mercado_livre_page("shipping_quote"))
+    url = "https://www.example.com.br/produto/1"
     connector = MercadoLivreConnector(pages)
 
-    result = connector.shipping_quote((BasketItem(listing(1).key, 1),), Cep("01001000"))
+    result = connector.shipping_quote((BasketItem(listing(1).key, 2, url),), Cep("70000001"))
 
-    assert isinstance(result, Err)
-    assert result.error.detail == "Mercado Livre shipping quotes are not available yet"
+    assert result == Ok(ShippingQuote(Money.of("39.90"), 4))
     assert pages.reads == []
+    (script,) = pages.scripts
+    assert script.steps[0] == OpenPage(url)

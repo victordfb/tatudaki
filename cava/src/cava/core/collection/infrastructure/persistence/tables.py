@@ -60,6 +60,20 @@ price_snapshots = sa.Table(
     sa.Index("ix_price_snapshots_listing_id_seen_at", "listing_id", "seen_at"),
 )
 
+# Rows are only added: the history is kept for later accuracy checks.
+shipping_quotes = sa.Table(
+    "shipping_quotes",
+    collection_metadata,
+    sa.Column("quote_id", sa.Text, primary_key=True),
+    sa.Column("source_id", sa.Text, nullable=False),
+    sa.Column("cep", sa.Text, nullable=False),
+    sa.Column("basket", sa.Text, nullable=False),
+    sa.Column("fee", sa.Text, nullable=False),
+    sa.Column("delivery_business_days", sa.Integer, nullable=True),
+    sa.Column("quoted_at", sa.Text, nullable=False),
+    sa.Index("ix_shipping_quotes_source_id_cep_basket_quoted_at", "source_id", "cep", "basket", "quoted_at"),
+)
+
 source_health = sa.Table(
     "source_health",
     collection_metadata,

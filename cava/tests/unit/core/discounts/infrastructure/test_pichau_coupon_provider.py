@@ -1,6 +1,7 @@
 from datetime import datetime
 
 from cava.core.collection.domain.connector_failure import ConnectorFailure, FailureKind
+from cava.core.collection.infrastructure.browser.calculator_script import CalculatorScript
 from cava.core.collection.infrastructure.browser.page_reader import LoadedPage
 from cava.core.discounts.application.ports.coupon_provider import CouponProviderFailure, CouponProviderInfo
 from cava.core.discounts.infrastructure.providers.pichau.pichau_coupon_provider import (
@@ -23,6 +24,9 @@ class OnePageReader:
     def read(self, url: str, wait_for: str | None = None) -> Result[LoadedPage, ConnectorFailure]:
         self.reads.append((url, wait_for))
         return self.answer
+
+    def run(self, script: CalculatorScript) -> Result[LoadedPage, ConnectorFailure]:
+        raise AssertionError("this test reads no calculator")
 
 
 def page(html: str, status: int = 200, final_url: str = PROMOTIONS_URL) -> Result[LoadedPage, ConnectorFailure]:

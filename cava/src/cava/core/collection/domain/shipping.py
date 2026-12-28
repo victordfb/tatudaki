@@ -5,6 +5,7 @@ from cava.core.collection.domain.listing_details import ListingKey
 from cava.core.shared_kernel.money import Money
 
 _CEP = re.compile(r"[0-9]{8}")
+_WEB_ADDRESS = re.compile(r"https?://\S+", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,12 +19,17 @@ class Cep:
 
 @dataclass(frozen=True, slots=True)
 class BasketItem:
+    """What a calculator needs of one line: the listing, how many units and its page."""
+
     listing_key: ListingKey
     quantity: int
+    url: str
 
     def __post_init__(self) -> None:
         if self.quantity < 1:
             raise ValueError(f"a basket item quantity must be at least 1, got {self.quantity}")
+        if _WEB_ADDRESS.fullmatch(self.url) is None:
+            raise ValueError(f'a basket item needs an http or https address, got "{self.url}"')
 
 
 @dataclass(frozen=True, slots=True)

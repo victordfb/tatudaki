@@ -28,14 +28,30 @@ from cava.core.collection.infrastructure.connectors.mercado_livre.mercado_livre_
 )
 from cava.core.collection.infrastructure.connectors.mercado_livre.mercado_livre_sellers_list import SellersList
 from cava.core.collection.infrastructure.connectors.mercado_livre.mercado_livre_sellers_page import parse_sellers_page
+from cava.core.collection.infrastructure.connectors.mercado_livre.mercado_livre_shipping_page import (
+    calculator_script as mercado_livre_calculator_script,
+)
+from cava.core.collection.infrastructure.connectors.mercado_livre.mercado_livre_shipping_page import (
+    parse_quote_page as mercado_livre_parse_quote_page,
+)
 from cava.core.collection.infrastructure.connectors.mercado_livre.top_sellers import top_sellers
-from cava.core.collection.infrastructure.connectors.product_pages_connector import ProductPagesConnector, SourcePages
+from cava.core.collection.infrastructure.connectors.product_pages_connector import (
+    ProductPagesConnector,
+    ShippingCalculatorPages,
+    SourcePages,
+)
 from cava.core.shared_kernel.result import Err, Ok, Result
 
 MERCADO_LIVRE = Source(MERCADO_LIVRE_ID, "Mercado Livre")
 MAX_SELLERS_PAGES = 5
 
-_PAGES = SourcePages(MERCADO_LIVRE.name, search_url, parse_search_page, parse_item_page)
+_PAGES = SourcePages(
+    MERCADO_LIVRE.name,
+    search_url,
+    parse_search_page,
+    parse_item_page,
+    ShippingCalculatorPages(mercado_livre_calculator_script, mercado_livre_parse_quote_page),
+)
 
 _logger = logging.getLogger(__name__)
 

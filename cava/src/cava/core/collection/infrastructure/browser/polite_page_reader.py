@@ -1,9 +1,18 @@
 from collections.abc import Callable
+from dataclasses import replace
 from http import HTTPStatus
 from urllib.parse import urldefrag, urlsplit, urlunsplit
 
 from cava.core.collection.domain.connector_failure import ConnectorFailure, FailureKind
-from cava.core.collection.infrastructure.browser.page_loader import PageLoader
+from cava.core.collection.infrastructure.browser.calculator_script import (
+    CalculatorScript,
+    Click,
+    Fill,
+    OpenPage,
+    ScriptStep,
+    WaitFor,
+)
+from cava.core.collection.infrastructure.browser.page_loader import PageLoader, ScriptSession
 from cava.core.collection.infrastructure.browser.page_pacer import PagePacer
 from cava.core.collection.infrastructure.browser.page_reader import LoadedPage
 from cava.core.collection.infrastructure.browser.robots_policy import RobotsPolicy
@@ -43,6 +52,38 @@ class PolitePageReader:
         if isinstance(result, Ok):
             self._page_by_request[address, wait_for] = result.value
         return result
+
+    def run(self, script: CalculatorScript) -> Result[LoadedPage, ConnectorFailure]:
+        """Never cached: what a step shows depends on the steps before it."""
+        with self._loader.open_script_session() as session:
+            page: LoadedPage | None = None
+            for step in script.steps:
+                answer = self._run_step(session, step)
+                if isinstance(answer, Err):
+                    return answer
+                page = answer.value
+        if page is None:
+            raise AssertionError("a script has at least one step")
+        return Ok(page)
+
+    def _run_step(self, session: ScriptSession, step: ScriptStep) -> Result[LoadedPage, ConnectorFailure]:
+        match step:
+            case OpenPage(url):
+                address = urldefrag(url).url
+                step_to_run: ScriptStep = replace(step, url=address)
+                answer = self._require_allowed(address).and_then(
+                    lambda _: self._paced(lambda: session.run(step_to_run))
+                )
+            case Click():
+                # Not retried: a second click on a button could add the product twice.
+                answer = self._load_in_turn(lambda: session.run(step))
+            case Fill() | WaitFor():
+                answer = session.run(step)
+        return (
+            answer.and_then(_require_no_human_check)
+            .and_then(_require_readable_status)
+            .and_then(lambda page: self._require_allowed(page.final_url).map(lambda _: page))
+        )
 
     def _require_allowed_destination(self, page: LoadedPage) -> Result[LoadedPage, ConnectorFailure]:
         if page.final_url == page.requested_url:
