@@ -110,8 +110,8 @@ def test_coupon_catalog_returns_the_coupons_of_the_requested_groups_in_insertion
     kabum_coupon = a_coupon("TATU50", KABUM)
     catalog = InMemoryCouponCatalog([pichau_coupon, terabyte_coupon, kabum_coupon])
 
-    assert catalog.coupons_for(frozenset({KABUM, PICHAU})) == (pichau_coupon, kabum_coupon)
-    assert catalog.coupons_for(frozenset({OrderGroup("Mercado Livre", "XYZ")})) == ()
+    assert catalog.coupons_for(frozenset({KABUM, PICHAU}), NOW) == (pichau_coupon, kabum_coupon)
+    assert catalog.coupons_for(frozenset({OrderGroup("Mercado Livre", "XYZ")}), NOW) == ()
 
 
 def test_coupon_catalog_returns_the_price_bases_of_the_requested_sources_in_insertion_order() -> None:
@@ -126,7 +126,7 @@ def test_coupon_catalog_returns_the_price_bases_of_the_requested_sources_in_inse
 def test_coupon_catalog_is_empty_by_default() -> None:
     catalog = InMemoryCouponCatalog()
 
-    assert catalog.coupons_for(frozenset({KABUM})) == ()
+    assert catalog.coupons_for(frozenset({KABUM}), NOW) == ()
     assert catalog.coupon_price_bases_for(frozenset({"Kabum"})) == ()
 
 
@@ -178,3 +178,12 @@ def test_buy_plan_repository_lists_newest_first_then_by_id_descending() -> None:
         repository.add(plan)
 
     assert repository.list_all() == (tied_higher, tied_lower, oldest)
+
+
+def test_coupon_catalog_ignores_the_planning_instant() -> None:
+    coupon = a_coupon("TATU50", KABUM)
+    catalog = InMemoryCouponCatalog([coupon])
+
+    assert catalog.coupons_for(frozenset({KABUM}), NOW) == (coupon,)
+    assert catalog.coupons_for(frozenset({KABUM}), NOW + timedelta(days=3650)) == (coupon,)
+    assert catalog.coupons_for(frozenset({KABUM}), NOW - timedelta(days=3650)) == (coupon,)

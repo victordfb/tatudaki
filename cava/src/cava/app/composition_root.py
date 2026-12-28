@@ -26,19 +26,28 @@ from cava.core.collection.infrastructure.persistence.sqlite_source_health_reposi
     SqliteSourceHealthRepository,
 )
 from cava.core.discounts.application.commands.add_cashback_rule import AddCashbackRule
+from cava.core.discounts.application.commands.add_coupon import AddCoupon
+from cava.core.discounts.application.commands.mark_coupon_failed import MarkCouponFailed
 from cava.core.discounts.application.commands.refresh_cashback_rules import RefreshCashbackRules
 from cava.core.discounts.application.commands.set_cashback_enabled import SetCashbackEnabled
+from cava.core.discounts.application.commands.verify_coupon import VerifyCoupon
 from cava.core.discounts.application.handlers.add_cashback_rule_handler import AddCashbackRuleHandler
+from cava.core.discounts.application.handlers.add_coupon_handler import AddCouponHandler
 from cava.core.discounts.application.handlers.list_cashback_rules_handler import ListCashbackRulesHandler
+from cava.core.discounts.application.handlers.list_coupons_handler import ListCouponsHandler
+from cava.core.discounts.application.handlers.mark_coupon_failed_handler import MarkCouponFailedHandler
 from cava.core.discounts.application.handlers.refresh_cashback_rules_handler import RefreshCashbackRulesHandler
 from cava.core.discounts.application.handlers.set_cashback_enabled_handler import SetCashbackEnabledHandler
+from cava.core.discounts.application.handlers.verify_coupon_handler import VerifyCouponHandler
 from cava.core.discounts.application.ports.cashback_providers import CashbackProviders
 from cava.core.discounts.application.queries.list_cashback_rules import ListCashbackRules
+from cava.core.discounts.application.queries.list_coupons import ListCoupons
 from cava.core.discounts.infrastructure.in_memory import InMemoryCashbackProviders
 from cava.core.discounts.infrastructure.known_sources import SourceNames
 from cava.core.discounts.infrastructure.persistence.sqlite_cashback_rule_repository import (
     SqliteCashbackRuleRepository,
 )
+from cava.core.discounts.infrastructure.persistence.sqlite_coupon_repository import SqliteCouponRepository
 from cava.core.discounts.infrastructure.providers.meliuz.meliuz_cashback_provider import (
     MELIUZ,
     MeliuzCashbackProvider,
@@ -83,6 +92,7 @@ from cava.core.planning.application.ports.product_resolver import ProductResolve
 from cava.core.planning.application.queries.get_plan import GetPlan
 from cava.core.planning.application.queries.list_plans import ListPlans
 from cava.core.planning.application.queries.read_shopping_list import ReadShoppingList
+from cava.core.planning.domain.coupon import CouponPriceBaseRule
 from cava.core.planning.domain.source_shipping import SourceShippingEstimate, SourceShippingRate
 from cava.core.planning.infrastructure.collected_offer_catalog import CollectedOfferCatalog
 from cava.core.planning.infrastructure.csv_shopping_list_reader import CsvShoppingListReader
@@ -93,6 +103,7 @@ from cava.core.planning.infrastructure.persistence.sqlite_shopping_list_reposito
     SqliteShoppingListRepository,
 )
 from cava.core.planning.infrastructure.solver.highs_plan_solver import HighsPlanSolver
+from cava.core.planning.infrastructure.stored_coupon_catalog import StoredCouponCatalog
 from cava.core.shared_kernel.business_calendar import BusinessCalendar
 from cava.core.shared_kernel.clock import Clock
 from cava.core.shared_kernel.messaging import Mediator
@@ -124,6 +135,7 @@ def build_mediator(
         IdentifiedProductResolver(resolve_products),
     )
     _register_offer_collection(mediator, engine, clock, source_connectors)
+    _register_discounts(mediator, engine, clock)
     _register_cashback_rules(mediator, engine, clock, source_connectors, cashback_providers or _NO_PORTALS)
     return mediator
 
@@ -166,6 +178,19 @@ def build_collected_offer_catalog(
         shipping_estimates,
         BusinessCalendar(),
     )
+
+
+def build_stored_coupon_catalog(engine: Engine, price_bases: Iterable[CouponPriceBaseRule] = ()) -> CouponCatalog:
+    """Plans with the coupons people entered; `AddCoupon`, `VerifyCoupon` and `MarkCouponFailed` change them."""
+    return StoredCouponCatalog(SqliteCouponRepository(engine), price_bases)
+
+
+def _register_discounts(mediator: MediatrMediator, engine: Engine, clock: Clock) -> None:
+    coupons = SqliteCouponRepository(engine)
+    mediator.register(AddCoupon, AddCouponHandler(coupons, clock))
+    mediator.register(VerifyCoupon, VerifyCouponHandler(coupons, clock))
+    mediator.register(MarkCouponFailed, MarkCouponFailedHandler(coupons, clock))
+    mediator.register(ListCoupons, ListCouponsHandler(coupons, clock))
 
 
 def _register_buy_planning(
