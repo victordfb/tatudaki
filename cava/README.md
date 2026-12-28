@@ -27,7 +27,10 @@ uv run pytest -m live -k kabum
 uv run pytest -m live -k pichau
 uv run pytest -m live -k terabyte
 uv run pytest -m live -k mercado_livre
+uv run pytest -m live -k amazon_br
 ```
+
+Amazon BR (`amazon-br`, M9-1) is registered like the other sources, but every page layout it reads is an assumption and `shipping-settings.example.json` has no row for it: add an `Amazon BR` row to your own `shipping-settings.json`, or plans that use it fail with `MissingShippingFees`.
 
 ## Running the app
 
