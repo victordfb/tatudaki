@@ -79,7 +79,13 @@ class DesignSteps {
 
     @Then("the CEP prompt is hidden")
     fun thePromptIsHidden() {
-        page.locator(promptSelector).isVisible shouldBe false
+        val prompt = page.locator(promptSelector)
+        runCatching {
+            prompt.waitFor(
+                Locator.WaitForOptions().setState(WaitForSelectorState.HIDDEN).setTimeout(5000.0),
+            )
+        }
+        prompt.isVisible shouldBe false
     }
 
     @When("I press Tab until the focus is inside the CEP prompt")
