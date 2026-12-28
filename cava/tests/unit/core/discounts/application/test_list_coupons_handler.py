@@ -10,6 +10,7 @@ from cava.core.discounts.application.handlers.list_coupons_handler import ListCo
 from cava.core.discounts.application.handlers.mark_coupon_failed_handler import MarkCouponFailedHandler
 from cava.core.discounts.application.handlers.verify_coupon_handler import VerifyCouponHandler
 from cava.core.discounts.application.queries.list_coupons import CouponEventView, CouponView, ListCoupons
+from cava.core.discounts.domain.coupon import Coupon, CouponCode, CouponProvenance, PercentDiscount
 from cava.core.discounts.infrastructure.in_memory import InMemoryCouponRepository
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE, FakeClock
 from cava.core.shared_kernel.result import Ok
@@ -202,3 +203,36 @@ def test_the_order_is_source_then_seller_with_none_first_then_code_then_added_ti
         ("Pichau", None, "Z"),
     ]
     assert order[0][3] <= order[1][3]
+
+
+def test_a_coupon_added_by_hand_shows_no_origin_and_no_seen_times(
+    clock: FakeClock, repository: InMemoryCouponRepository
+) -> None:
+    add(repository, clock)
+
+    [view] = listed(repository, clock)
+
+    assert (view.origin, view.first_seen_at, view.last_seen_at) == (None, None, None)
+
+
+def test_a_scraped_coupon_shows_its_origin_and_first_and_last_seen(
+    clock: FakeClock, repository: InMemoryCouponRepository
+) -> None:
+    coupon, event = Coupon.add(
+        source="Pichau",
+        code=CouponCode("PICH5"),
+        discount=PercentDiscount(Decimal(5)),
+        now=NOW,
+        by="scraper:pichau-promotions",
+        provenance=CouponProvenance.SCRAPED,
+        origin="pichau-promotions",
+        seen_at=NOW,
+    )
+    repository.add(coupon, event)
+    later = NOW + timedelta(days=1)
+    repository.record_sighting(coupon.coupon_id, later)
+
+    [view] = listed(repository, clock)
+
+    assert view.provenance == "scraped"
+    assert (view.origin, view.first_seen_at, view.last_seen_at) == ("pichau-promotions", NOW, later)

@@ -126,7 +126,7 @@ Generic, no category knowledge:
 
 **Cashback is counted** as a reduction of the total. The plan shows it on its own line ("you pay R$ X now, R$ Y comes back later") so cash flow stays visible.
 
-**Where coupons come from (MVP):** scraping store promo pages and coupon/cashback aggregator sites, plus coupons entered by hand (`AddCoupon`, then `VerifyCoupon` or `MarkCouponFailed`; a manual coupon starts unverified, a verification lasts 7 days, and nothing is ever deleted). Each coupon is **verified** (worked recently) or **unverified**; the plan shows the total with verified coupons and the total if unverified ones also work.
+**Where coupons come from (MVP):** scraping store promo pages and coupon/cashback aggregator sites, plus coupons entered by hand (`AddCoupon`, then `VerifyCoupon` or `MarkCouponFailed`; a manual coupon starts unverified, a verification lasts 7 days, and nothing is ever deleted). `CollectCoupons` reads the registered `CouponProvider`s (M2-14: the Pichau promotions page) and stores each coupon as `scraped` and unverified with its origin and first and last seen times; a coupon already stored is only marked as seen again, never changed. Each coupon is **verified** (worked recently) or **unverified**; the plan shows the total with verified coupons and the total if unverified ones also work.
 
 ---
 
@@ -340,7 +340,7 @@ Dependencies point **inward only**. The core (what Cava *is*) knows nothing abou
 | Port | MVP adapter | Future adapters |
 |---|---|---|
 | `SourceConnector` (search, read offer, read shipping) | Playwright scrapers per store | Official APIs, affiliate feeds, HTTP scrapers |
-| `CouponProvider` | Scraped promo/aggregator pages, manual entry | Affiliate coupon feeds |
+| `CouponProvider` | Pichau promotions page (M2-14), manual entry | Affiliate coupon feeds |
 | `ProductMatcher` | Codes | None planned |
 | `ProductTextMatcher` | Brand, model and title words | AI matcher |
 | `PlanSolver` | HiGHS MILP | Any other solver |
@@ -498,11 +498,16 @@ class CouponRepository(Protocol):                                          # Dis
     def get(self, coupon_id: CouponId) -> Coupon | None: ...
     def find_current(self, source: str, seller: str | None, code: CouponCode, at: datetime) -> Coupon | None: ...
     def save(self, coupon: Coupon, event: CouponEvent) -> None: ...
+    def record_sighting(self, coupon_id: CouponId, at: datetime) -> None: ...
     def list_all(self) -> tuple[Coupon, ...]: ...
     def events_of(self, coupon_ids: Iterable[CouponId]) -> dict[CouponId, tuple[CouponEvent, ...]]: ...
 
-class CouponProvider(Protocol):
-    def fetch(self, source_id: str) -> list[Coupon]: ...
+class CouponProvider(Protocol):                                            # Discounts; primitives, no domain types
+    def fetch(self) -> Result[CouponsRead, CouponProviderFailure]: ...
+
+class CouponProviders(Protocol):
+    def providers(self) -> tuple[CouponProviderInfo, ...]: ...
+    def open(self, provider_id: str) -> AbstractContextManager[CouponProvider]: ...
 
 class CashbackProviders(Protocol):
     def names(self) -> tuple[str, ...]: ...

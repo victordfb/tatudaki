@@ -46,7 +46,7 @@ HEADS = {
     "collection_0002",
     "identification_0002",
     "monitoring_0001",
-    "discounts_0001",
+    "discounts_0002",
     "cashback_0001",
 }
 

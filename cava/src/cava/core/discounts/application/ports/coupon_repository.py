@@ -23,6 +23,10 @@ class CouponRepository(Protocol):
         """Writes the new state of a stored coupon and appends the event that caused it, together."""
         ...
 
+    def record_sighting(self, coupon_id: CouponId, at: datetime) -> None:
+        """Moves the coupon's last seen time to `at`, never back; no event, terms and verification stay."""
+        ...
+
     def list_all(self) -> tuple[Coupon, ...]: ...
 
     def events_of(self, coupon_ids: Iterable[CouponId]) -> dict[CouponId, tuple[CouponEvent, ...]]:
