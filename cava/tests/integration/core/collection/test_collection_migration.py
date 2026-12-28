@@ -97,6 +97,7 @@ def test_downgrading_the_collection_branch_leaves_the_planning_data_intact(engin
         "monitoring_0002",
         "discounts_0002",
         "cashback_0001",
+        "purchasing_0001",
         "alerts_0001",
         "watchlists_0001",
     }

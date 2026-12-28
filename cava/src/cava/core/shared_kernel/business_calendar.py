@@ -49,6 +49,18 @@ class BusinessCalendar:
             day = self.next_business_day(day)
         return day
 
+    def business_days_between(self, start: date, end: date) -> int:
+        """The inverse of `add_business_days`: the smallest n with `add_business_days(start, n) >= end`, so an end
+        that is not a business day counts up to the next business day."""
+        if end < start:
+            raise ValueError(f"end {end} is before start {start}")
+        business_days = 0
+        day = start
+        while day < end:
+            day = self.next_business_day(day)
+            business_days += 1
+        return business_days
+
     def to_calendar_date(self, observed_at: datetime, business_days: int) -> date:
         if observed_at.tzinfo is None or observed_at.utcoffset() is None:
             raise ValueError(f"{observed_at.isoformat()} is a naive datetime; a timezone-aware instant is required")

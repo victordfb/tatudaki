@@ -24,6 +24,7 @@ CASHBACK_TABLES = {"cashback_rules", "cashback_providers", "cashback_provider_ch
 OLDER_HEADS = {"planning_0011", "collection_0002", "identification_0002"}
 RUN_TABLES = {"monitoring_runs", "monitoring_run_sources", "monitoring_run_lists"}
 SHIPPING_TABLES = {"shipping_quotes"}
+PURCHASING_TABLES = {"purchase_lists", "purchases", "purchase_items"}
 ALERTS_TABLES = {"alerts", "alert_deliveries"}
 WATCHLISTS_TABLES = {"watchlist_items", "list_references"}
 CURRENT_OLDER_HEADS = (OLDER_HEADS - {"collection_0002"}) | {"collection_0003"}
@@ -72,6 +73,7 @@ def test_the_branch_comes_and_goes_without_touching_the_products(engine: Engine)
         | DISCOUNTS_TABLES
         | CASHBACK_TABLES
         | SHIPPING_TABLES
+        | PURCHASING_TABLES
         | ALERTS_TABLES
         | WATCHLISTS_TABLES
     )
@@ -79,6 +81,7 @@ def test_the_branch_comes_and_goes_without_touching_the_products(engine: Engine)
         "monitoring_0002",
         "discounts_0002",
         "cashback_0001",
+        "purchasing_0001",
         "alerts_0001",
         "watchlists_0001",
     }
@@ -89,11 +92,18 @@ def test_the_branch_comes_and_goes_without_touching_the_products(engine: Engine)
 
     assert (
         tables_of(engine)
-        == tables | DISCOUNTS_TABLES | CASHBACK_TABLES | SHIPPING_TABLES | ALERTS_TABLES | WATCHLISTS_TABLES
+        == tables
+        | DISCOUNTS_TABLES
+        | CASHBACK_TABLES
+        | SHIPPING_TABLES
+        | PURCHASING_TABLES
+        | ALERTS_TABLES
+        | WATCHLISTS_TABLES
     )
     assert revisions_of(engine) == CURRENT_OLDER_HEADS | {
         "discounts_0002",
         "cashback_0001",
+        "purchasing_0001",
         "alerts_0001",
         "watchlists_0001",
     }

@@ -61,6 +61,7 @@ from cava.core.discounts.application.commands.mark_coupon_failed import MarkCoup
 from cava.core.discounts.application.commands.refresh_cashback_rules import RefreshCashbackRules
 from cava.core.discounts.application.commands.set_cashback_enabled import SetCashbackEnabled
 from cava.core.discounts.application.commands.verify_coupon import VerifyCoupon
+from cava.core.discounts.application.commands.verify_coupon_used import VerifyCouponUsed
 from cava.core.discounts.application.handlers.add_cashback_rule_handler import AddCashbackRuleHandler
 from cava.core.discounts.application.handlers.add_coupon_handler import AddCouponHandler
 from cava.core.discounts.application.handlers.collect_coupons_handler import CollectCouponsHandler
@@ -70,6 +71,7 @@ from cava.core.discounts.application.handlers.mark_coupon_failed_handler import 
 from cava.core.discounts.application.handlers.refresh_cashback_rules_handler import RefreshCashbackRulesHandler
 from cava.core.discounts.application.handlers.set_cashback_enabled_handler import SetCashbackEnabledHandler
 from cava.core.discounts.application.handlers.verify_coupon_handler import VerifyCouponHandler
+from cava.core.discounts.application.handlers.verify_coupon_used_handler import VerifyCouponUsedHandler
 from cava.core.discounts.application.ports.cashback_providers import CashbackProviders
 from cava.core.discounts.application.ports.coupon_provider import CouponProviderInfo, CouponProviders
 from cava.core.discounts.application.queries.list_cashback_rules import ListCashbackRules
@@ -137,7 +139,6 @@ from cava.core.monitoring.infrastructure.identification_listing_identification i
 from cava.core.monitoring.infrastructure.identified_product_search_texts import IdentifiedProductSearchTexts
 from cava.core.monitoring.infrastructure.in_app_scheduler import InAppScheduler
 from cava.core.monitoring.infrastructure.monitored_scope import CompositeMonitoredScope
-from cava.core.monitoring.infrastructure.no_open_purchase_lists import NoOpenPurchaseLists
 from cava.core.monitoring.infrastructure.persistence.sqlite_monitoring_run_repository import (
     SqliteMonitoringRunRepository,
 )
@@ -146,11 +147,16 @@ from cava.core.monitoring.infrastructure.persistence.sqlite_watched_product_repo
 )
 from cava.core.monitoring.infrastructure.planning_list_replanner import PlanningListReplanner
 from cava.core.monitoring.infrastructure.planning_scope import PlanningSavedLists
+from cava.core.monitoring.infrastructure.purchasing_open_lists import (
+    PurchasingOpenPurchaseLists,
+    ReplannableSavedLists,
+)
 from cava.core.monitoring.infrastructure.static_schedule_settings import StaticScheduleSettings
 from cava.core.monitoring.infrastructure.threaded_run_launcher import ThreadedRunLauncher
 from cava.core.monitoring.infrastructure.threading_run_gate import ThreadingRunGate
 from cava.core.monitoring.infrastructure.threading_waiter import ThreadingWaiter
 from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan
+from cava.core.planning.application.commands.replan_remaining import ReplanRemaining
 from cava.core.planning.application.commands.replan_shopping_list import ReplanShoppingList
 from cava.core.planning.application.handlers.coverage_report_handler import CoverageReportHandler
 from cava.core.planning.application.handlers.create_buy_plan_handler import CreateBuyPlanHandler
@@ -159,6 +165,7 @@ from cava.core.planning.application.handlers.list_best_offers_handler import Lis
 from cava.core.planning.application.handlers.list_plans_handler import ListPlansHandler
 from cava.core.planning.application.handlers.list_saved_shopping_lists_handler import ListSavedShoppingListsHandler
 from cava.core.planning.application.handlers.read_shopping_list_handler import ReadShoppingListHandler
+from cava.core.planning.application.handlers.replan_remaining_handler import ReplanRemainingHandler
 from cava.core.planning.application.handlers.replan_shopping_list_handler import ReplanShoppingListHandler
 from cava.core.planning.application.handlers.shopping_list_planner import ShoppingListPlanner
 from cava.core.planning.application.ports.cashback_catalog import CashbackCatalog
@@ -167,6 +174,7 @@ from cava.core.planning.application.ports.coverage_sources import CoverageSource
 from cava.core.planning.application.ports.offer_catalog import OfferCatalog
 from cava.core.planning.application.ports.product_lookup import ProductLookup
 from cava.core.planning.application.ports.product_resolver import ProductResolver
+from cava.core.planning.application.ports.shipping_estimate_adjuster import ShippingEstimateAdjuster
 from cava.core.planning.application.ports.shipping_quoter import ShippingQuoter
 from cava.core.planning.application.queries.coverage_report import CoverageReport
 from cava.core.planning.application.queries.get_plan import GetPlan
@@ -186,9 +194,30 @@ from cava.core.planning.infrastructure.persistence.sqlite_buy_plan_repository im
 from cava.core.planning.infrastructure.persistence.sqlite_shopping_list_repository import (
     SqliteShoppingListRepository,
 )
+from cava.core.planning.infrastructure.purchasing_recorded_purchases import PurchasingRecordedPurchases
+from cava.core.planning.infrastructure.recorded_shipping_estimates import RecordedShippingEstimates
 from cava.core.planning.infrastructure.solver.highs_plan_solver import HighsPlanSolver
 from cava.core.planning.infrastructure.source_names import RegisteredSourceNames
 from cava.core.planning.infrastructure.stored_coupon_catalog import StoredCouponCatalog
+from cava.core.purchasing.application.commands.dismiss_purchase_list import DismissPurchaseList
+from cava.core.purchasing.application.commands.mark_list_to_buy import MarkListToBuy
+from cava.core.purchasing.application.commands.record_arrival import RecordArrival
+from cava.core.purchasing.application.commands.record_purchase import RecordPurchase
+from cava.core.purchasing.application.handlers.dismiss_purchase_list_handler import DismissPurchaseListHandler
+from cava.core.purchasing.application.handlers.get_purchase_status_handler import GetPurchaseStatusHandler
+from cava.core.purchasing.application.handlers.list_purchase_lists_handler import ListPurchaseListsHandler
+from cava.core.purchasing.application.handlers.mark_list_to_buy_handler import MarkListToBuyHandler
+from cava.core.purchasing.application.handlers.record_arrival_handler import RecordArrivalHandler
+from cava.core.purchasing.application.handlers.record_purchase_handler import RecordPurchaseHandler
+from cava.core.purchasing.application.queries.get_purchase_status import GetPurchaseStatus
+from cava.core.purchasing.application.queries.list_purchase_lists import ListPurchaseLists
+from cava.core.purchasing.infrastructure.collected_offer_limits import CollectedOfferLimits
+from cava.core.purchasing.infrastructure.discounts_coupon_use_verifier import DiscountsCouponUseVerifier
+from cava.core.purchasing.infrastructure.persistence.sqlite_purchase_list_repository import (
+    SqlitePurchaseListRepository,
+)
+from cava.core.purchasing.infrastructure.persistence.sqlite_purchase_repository import SqlitePurchaseRepository
+from cava.core.purchasing.infrastructure.planning_planned_plans import PlanningPlannedPlans
 from cava.core.shared_kernel.business_calendar import BusinessCalendar
 from cava.core.shared_kernel.clock import Clock
 from cava.core.shared_kernel.messaging import Mediator
@@ -235,10 +264,15 @@ class PlanningHandlers(NamedTuple):
     list_saved_shopping_lists: ListSavedShoppingListsHandler
 
 
+class PurchasingHandlers(NamedTuple):
+    list_purchase_lists: ListPurchaseListsHandler
+
+
 class _Stages(NamedTuple):
     collect_offers: CollectOffersHandler
     identification: IdentificationHandlers
     planning: PlanningHandlers
+    purchasing: PurchasingHandlers
 
 
 def build_mediator(
@@ -275,8 +309,9 @@ def build_mediator(
         RegisteredSourceNames(source_connectors),
     )
     collect_offers = _register_offer_collection(mediator, engine, clock, source_connectors)
-    _register_discounts(mediator, engine, clock, coupon_providers or _NoCouponProviders())
+    verify_coupon_used = _register_discounts(mediator, engine, clock, coupon_providers or _NoCouponProviders())
     _register_cashback_rules(mediator, engine, clock, source_connectors, cashback_providers or _NO_PORTALS)
+    purchasing = _register_purchasing(mediator, engine, clock, verify_coupon_used)
     alerts_listener = _register_alerts(mediator, engine, clock, alert_channels)
     watchlist_listener = _register_watchlists(mediator, engine, clock, identification)
     _register_monitoring(
@@ -286,8 +321,8 @@ def build_mediator(
         monitoring_settings or default_monitoring_settings(),
         run_launcher,
         run_listener or CompositeRunListener(alerts_listener, watchlist_listener),
-        open_purchase_lists or NoOpenPurchaseLists(),
-        _Stages(collect_offers, identification, planning),
+        open_purchase_lists or PurchasingOpenPurchaseLists(purchasing.list_purchase_lists),
+        _Stages(collect_offers, identification, planning, purchasing),
     )
     return mediator
 
@@ -349,8 +384,11 @@ def build_collected_offer_catalog(
     sources: Iterable[Source],
     shipping_rates: Iterable[SourceShippingRate],
     shipping_estimates: Iterable[SourceShippingEstimate] = (),
+    estimate_adjuster: ShippingEstimateAdjuster | None = None,
 ) -> OfferCatalog:
-    """Plans from collected data; a plan that could buy at a source without shipping information is refused."""
+    """Plans from collected data; a plan that could buy at a source without shipping information is refused.
+
+    The adjuster, when given, corrects the estimates with what recorded purchases really paid and waited."""
     return CollectedOfferCatalog(
         SqliteListingRepository(engine),
         SqliteSourceHealthRepository(engine),
@@ -359,7 +397,13 @@ def build_collected_offer_catalog(
         shipping_rates,
         shipping_estimates,
         BusinessCalendar(),
+        estimate_adjuster,
     )
+
+
+def build_recorded_shipping_estimates(engine: Engine) -> ShippingEstimateAdjuster:
+    """Shipping estimates corrected by the actuals of recorded purchases; the settings file is never rewritten."""
+    return RecordedShippingEstimates(SqlitePurchaseRepository(engine))
 
 
 def build_shipping_quoter(
@@ -377,13 +421,46 @@ def build_stored_coupon_catalog(engine: Engine, price_bases: Iterable[CouponPric
 
 def _register_discounts(
     mediator: MediatrMediator, engine: Engine, clock: Clock, coupon_providers: CouponProviders
-) -> None:
+) -> VerifyCouponUsedHandler:
+    """Also returns the handler that Purchasing verifies a used coupon with."""
     coupons = SqliteCouponRepository(engine)
     mediator.register(CollectCoupons, CollectCouponsHandler(coupon_providers, coupons, clock))
     mediator.register(AddCoupon, AddCouponHandler(coupons, clock))
     mediator.register(VerifyCoupon, VerifyCouponHandler(coupons, clock))
+    verify_coupon_used = VerifyCouponUsedHandler(coupons)
+    mediator.register(VerifyCouponUsed, verify_coupon_used)
     mediator.register(MarkCouponFailed, MarkCouponFailedHandler(coupons, clock))
     mediator.register(ListCoupons, ListCouponsHandler(coupons, clock))
+    return verify_coupon_used
+
+
+def _register_purchasing(
+    mediator: MediatrMediator, engine: Engine, clock: Clock, verify_coupon_used: VerifyCouponUsedHandler
+) -> PurchasingHandlers:
+    purchase_lists = SqlitePurchaseListRepository(engine)
+    purchases = SqlitePurchaseRepository(engine)
+    planned_plans = PlanningPlannedPlans(SqliteBuyPlanRepository(engine), SqliteShoppingListRepository(engine))
+    offer_limits = CollectedOfferLimits(SqliteListingRepository(engine))
+    mediator.register(MarkListToBuy, MarkListToBuyHandler(purchase_lists, planned_plans, clock))
+    mediator.register(
+        RecordPurchase,
+        RecordPurchaseHandler(
+            purchase_lists,
+            purchases,
+            planned_plans,
+            DiscountsCouponUseVerifier(verify_coupon_used),
+            offer_limits,
+            clock,
+        ),
+    )
+    mediator.register(RecordArrival, RecordArrivalHandler(purchases, BusinessCalendar(), clock))
+    mediator.register(DismissPurchaseList, DismissPurchaseListHandler(purchase_lists, clock))
+    mediator.register(
+        GetPurchaseStatus, GetPurchaseStatusHandler(purchase_lists, purchases, planned_plans, offer_limits, clock)
+    )
+    list_purchase_lists = ListPurchaseListsHandler(purchase_lists, purchases, planned_plans)
+    mediator.register(ListPurchaseLists, list_purchase_lists)
+    return PurchasingHandlers(list_purchase_lists)
 
 
 def _register_buy_planning(
@@ -415,11 +492,13 @@ def _register_buy_planning(
             shipping_quoter,
         ),
     )
-    replan_shopping_list = ReplanShoppingListHandler(
-        shopping_lists,
-        buy_plans,
-        ShoppingListPlanner(offer_catalog, coupon_catalog, cashback_catalog, solver, shipping_quoter),
-        clock,
+    planner = ShoppingListPlanner(offer_catalog, coupon_catalog, cashback_catalog, solver, shipping_quoter)
+    recorded_purchases = PurchasingRecordedPurchases(
+        SqlitePurchaseListRepository(engine), SqlitePurchaseRepository(engine)
+    )
+    replan_shopping_list = ReplanShoppingListHandler(shopping_lists, buy_plans, planner, clock, recorded_purchases)
+    mediator.register(
+        ReplanRemaining, ReplanRemainingHandler(shopping_lists, buy_plans, recorded_purchases, planner, clock)
     )
     list_saved_shopping_lists = ListSavedShoppingListsHandler(shopping_lists)
     mediator.register(ReplanShoppingList, replan_shopping_list)
@@ -567,7 +646,9 @@ def _register_monitoring(
     starter = MonitoringRunStarter(runs, gate, launcher, run_listener, clock)
     scope = CompositeMonitoredScope(
         SqliteWatchedProductRepository(engine),
-        PlanningSavedLists(stages.planning.list_saved_shopping_lists),
+        ReplannableSavedLists(
+            PlanningSavedLists(stages.planning.list_saved_shopping_lists), stages.purchasing.list_purchase_lists
+        ),
         open_purchase_lists,
     )
     mediator.register(

@@ -115,8 +115,16 @@ class WatchlistAlertEvaluator:
             report.skipped.append(f"list {outcome.shopping_list_id}: incomplete plan")
             return
         complete = [plan for plan in plans if plan.is_complete]
-        self._check_cheaper(outcome, new, complete[-1], report)
-        self._check_coupons(outcome, new, complete, report)
+        try:
+            self._check_cheaper(outcome, new, complete[-1], report)
+        except Exception:
+            _logger.exception("Could not evaluate the alerts of the list %s", outcome.shopping_list_id)
+            report.skipped.append(f"list {outcome.shopping_list_id}: failed")
+        try:
+            self._check_coupons(outcome, new, complete, report)
+        except Exception:
+            _logger.exception("Could not evaluate the alerts of the list %s", outcome.shopping_list_id)
+            report.skipped.append(f"list {outcome.shopping_list_id}: failed")
 
     def _check_cheaper(self, outcome: ListOutcome, new: PlanRecord, oldest: PlanRecord, report: _Report) -> None:
         list_id = outcome.shopping_list_id
