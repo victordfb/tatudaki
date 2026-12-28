@@ -8,6 +8,7 @@ from cava.core.collection.domain.listing import Listing
 from cava.core.collection.domain.observation import ListingGone, ObservedListing
 from cava.core.collection.domain.product_query import ProductQuery
 from cava.core.collection.domain.shipping import BasketItem, Cep, ShippingQuote
+from cava.core.collection.infrastructure.browser.calculator_script import CalculatorScript
 from cava.core.collection.infrastructure.browser.page_reader import LoadedPage, PageReader
 from cava.core.shared_kernel.result import Err, Ok, Result
 
@@ -24,6 +25,15 @@ class SourcePages:
     search_url: Callable[[ProductQuery], str]
     parse_search_page: Callable[[LoadedPage], Result[tuple[str, ...], ConnectorFailure]]
     parse_product_page: Callable[[LoadedPage], Result[ObservedListing | ListingGone, ConnectorFailure]]
+    shipping_calculator: ShippingCalculatorPages | None = None  # None: the source has no calculator to read
+
+
+@dataclass(frozen=True, slots=True)
+class ShippingCalculatorPages:
+    """How a source's calculator is driven and read; the browser steps are shared by every source."""
+
+    script_for: Callable[[tuple[BasketItem, ...], Cep], Result[CalculatorScript, ConnectorFailure]]
+    parse_quote_page: Callable[[LoadedPage], Result[ShippingQuote | None, ConnectorFailure]]
 
 
 class ProductPagesConnector:
@@ -44,9 +54,15 @@ class ProductPagesConnector:
     def shipping_quote(
         self, basket: tuple[BasketItem, ...], cep: Cep
     ) -> Result[ShippingQuote | None, ConnectorFailure]:
-        # Not Ok(None), which would mean that the source does not deliver there.
-        detail = f"{self._pages.source_name} shipping quotes are not available yet"
-        return Err(ConnectorFailure(FailureKind.UNEXPECTED, detail))
+        """Runs the source's calculator script and reads its answer. A failure never changes the source's health."""
+        if not basket:
+            return Err(ConnectorFailure(FailureKind.UNEXPECTED, "a shipping quote needs at least one item"))
+        calculator = self._pages.shipping_calculator
+        if calculator is None:
+            # Not Ok(None), which would mean that the source does not deliver there.
+            detail = f"{self._pages.source_name} has no shipping calculator to read"
+            return Err(ConnectorFailure(FailureKind.UNEXPECTED, detail))
+        return calculator.script_for(basket, cep).and_then(self._reader.run).and_then(calculator.parse_quote_page)
 
     def _read_products(self, urls: tuple[str, ...]) -> Result[tuple[ObservedListing, ...], ConnectorFailure]:
         """Skips the pages that cannot be read; it fails only when no page gave an answer worth keeping,

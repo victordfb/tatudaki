@@ -1,5 +1,5 @@
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from uuid import UUID
 
 from cava.core.collection.application.ports.listing_repository import ListingRepository
@@ -49,7 +49,10 @@ class CollectedOfferCatalog:
         self._estimates = _estimates_by_source(shipping_estimates, known_sources)
         self._calendar = BusinessCalendar() if calendar is None else calendar
 
-    def offers_for(self, product_ids: frozenset[ProductId]) -> tuple[Offer, ...]:
+    def offers_for(
+        self, product_ids: frozenset[ProductId], quotes: Mapping[OrderGroup, QuotedShipping] | None = None
+    ) -> tuple[Offer, ...]:
+        known_quotes = quotes or {}
         listings = [
             listing
             for listing in self._listings.open_listings_linked_to({product_id.value for product_id in product_ids})
@@ -68,7 +71,7 @@ class CollectedOfferCatalog:
             order_group = order_groups[_seller_key_of(listing)]
             arrival = expected_arrival_of(
                 snapshot.seen_at,
-                self._quote_for(order_group.source),
+                known_quotes.get(order_group),
                 self._estimates.get(order_group.source),
                 self._calendar,
             )
@@ -88,23 +91,22 @@ class CollectedOfferCatalog:
             )
         return tuple(offers)
 
-    def shipping_rules_for(self, order_groups: frozenset[OrderGroup]) -> tuple[ShippingRule, ...]:
+    def shipping_rules_for(
+        self, order_groups: frozenset[OrderGroup], quotes: Mapping[OrderGroup, QuotedShipping] | None = None
+    ) -> tuple[ShippingRule, ...]:
         """Omit a source without quote, rule or estimate: a fee is never assumed (BR-COL-14)."""
+        known_quotes = quotes or {}
         rules = []
         for group in sorted(order_groups, key=lambda group: group.sort_key):
             rule = shipping_rule_of(
                 group,
-                self._quote_for(group.source),
+                known_quotes.get(group),
                 self._rates.get(group.source),
                 self._estimates.get(group.source),
             )
             if rule is not None:
                 rules.append(rule)
         return tuple(rules)
-
-    def _quote_for(self, source: str) -> QuotedShipping | None:
-        """The single place where #25's real quotes will enter; until then a source has none."""
-        return None
 
     def pix_rules_for(self, sources: frozenset[str]) -> tuple[PixDiscountRule, ...]:
         """None: the connectors store the PIX price that the page shows."""

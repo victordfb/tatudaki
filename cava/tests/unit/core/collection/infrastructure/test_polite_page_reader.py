@@ -1,10 +1,11 @@
+from contextlib import AbstractContextManager
 from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
 
 from cava.core.collection.domain.connector_failure import ConnectorFailure, FailureKind
-from cava.core.collection.infrastructure.browser.page_loader import RobotsAnswer
+from cava.core.collection.infrastructure.browser.page_loader import RobotsAnswer, ScriptSession
 from cava.core.collection.infrastructure.browser.page_pacer import PagePacer
 from cava.core.collection.infrastructure.browser.page_reader import LoadedPage
 from cava.core.collection.infrastructure.browser.polite_page_reader import PolitePageReader
@@ -59,6 +60,9 @@ class ScriptedLoader:
 
     def sleep(self, seconds: float) -> None:
         self.now += seconds
+
+    def open_script_session(self) -> AbstractContextManager[ScriptSession]:
+        raise AssertionError("these tests run no calculator script")
 
     def pacer(self) -> PagePacer:
         return PagePacer(monotonic=lambda: self.now, sleep=self.sleep)

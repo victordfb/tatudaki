@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from uuid import UUID, uuid7
 
@@ -15,6 +16,7 @@ from cava.core.planning.application.queries.coverage_report import (
 from cava.core.planning.application.queries.read_shopping_list import UnreadableShoppingList
 from cava.core.planning.domain.offer import Offer, OfferId
 from cava.core.planning.domain.shopping_list import LineRejection
+from cava.core.planning.domain.source_shipping import QuotedShipping
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, ProductId
 from cava.core.planning.infrastructure.csv_shopping_list_reader import CsvShoppingListReader
 from cava.core.planning.infrastructure.in_memory import InMemoryOfferCatalog
@@ -46,9 +48,11 @@ class RecordingCatalog(InMemoryOfferCatalog):
         self.calls: list[str] = []
         self._awaiting = awaiting or {}  # product id -> one listing awaiting review
 
-    def offers_for(self, product_ids: frozenset[ProductId]) -> tuple[Offer, ...]:
+    def offers_for(
+        self, product_ids: frozenset[ProductId], quotes: Mapping[OrderGroup, QuotedShipping] | None = None
+    ) -> tuple[Offer, ...]:
         self.calls.append("offers")
-        return super().offers_for(product_ids)
+        return super().offers_for(product_ids, quotes)
 
     def failing_sources_for(self, sources: frozenset[str]) -> frozenset[str]:
         self.calls.append("failing")

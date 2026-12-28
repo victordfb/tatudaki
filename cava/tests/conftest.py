@@ -7,6 +7,7 @@ import mediatr
 import pytest
 
 from cava.core.collection.domain.connector_failure import ConnectorFailure
+from cava.core.collection.infrastructure.browser.calculator_script import CalculatorScript, OpenPage
 from cava.core.collection.infrastructure.browser.page_reader import LoadedPage
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
 from cava.core.shared_kernel.result import Err, Ok, Result
@@ -86,13 +87,30 @@ class SavedPages:
     def __init__(self, loaded_at: datetime = datetime(2026, 12, 27, 8, 0, tzinfo=BUSINESS_TIME_ZONE)) -> None:
         self.loaded_at = loaded_at
         self.reads: list[str] = []
+        self.scripts: list[CalculatorScript] = []
         self._answers: dict[str, tuple[str, int, str] | ConnectorFailure] = {}
+        self._script_answer: str | ConnectorFailure | None = None
 
     def serve(self, url: str, html: str, *, status: int = 200, final_url: str | None = None) -> None:
         self._answers[url] = (html, status, final_url or url)
 
     def fail(self, url: str, failure: ConnectorFailure) -> None:
         self._answers[url] = failure
+
+    def serve_script(self, html: str) -> None:
+        """The page that every script ends on."""
+        self._script_answer = html
+
+    def fail_script(self, failure: ConnectorFailure) -> None:
+        self._script_answer = failure
+
+    def run(self, script: CalculatorScript) -> Result[LoadedPage, ConnectorFailure]:
+        self.scripts.append(script)
+        answer = self._script_answer
+        assert answer is not None, "the test gave no page for the scripts"
+        if isinstance(answer, ConnectorFailure):
+            return Err(answer)
+        return Ok(LoadedPage(_last_address(script), _last_address(script), 200, answer, self.loaded_at))
 
     def read(self, url: str, wait_for: str | None = None) -> Result[LoadedPage, ConnectorFailure]:
         assert wait_for is None, "the embedded data comes with the page, so there is nothing to wait for"
@@ -102,3 +120,8 @@ class SavedPages:
             return Err(answer)
         html, status, final_url = answer
         return Ok(LoadedPage(url, final_url, status, html, self.loaded_at))
+
+
+def _last_address(script: CalculatorScript) -> str:
+    opened = [step.url for step in script.steps if isinstance(step, OpenPage)]
+    return opened[-1]

@@ -1,3 +1,4 @@
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 
@@ -71,12 +72,31 @@ def shipping_rule_of(
 ) -> ShippingRule | None:
     """The order group's terms by basis order: quote, else its source's rule, else its source's estimate (BR-COL-14)."""
     if quote is not None:
-        return ShippingRule(order_group, quote.fee, None, FeeCharge.PER_ORDER, ShippingBasis.QUOTE)
+        return quote_rule_of(order_group, quote)
     if rate is not None:
         return rate.rule_for(order_group)
     if estimate is not None:
         return ShippingRule(order_group, estimate.fee, None, FeeCharge.PER_ORDER, ShippingBasis.ESTIMATE)
     return None
+
+
+def quote_rule_of(order_group: OrderGroup, quote: QuotedShipping) -> ShippingRule:
+    """A quote overrides the rule completely: it is for exactly this basket, so no threshold applies (Q48 D10)."""
+    return ShippingRule(order_group, quote.fee, None, FeeCharge.PER_ORDER, ShippingBasis.QUOTE)
+
+
+def apply_quotes(
+    rules: Iterable[ShippingRule], order_groups: Iterable[OrderGroup], quotes: Mapping[OrderGroup, QuotedShipping]
+) -> tuple[ShippingRule, ...]:
+    """One rule per given group that has a quote or a rule, the quote winning; none for a group with neither."""
+    rule_by_group = {rule.order_group: rule for rule in rules}
+    applied = []
+    for group in order_groups:
+        quote = quotes.get(group)
+        rule = rule_by_group.get(group) if quote is None else quote_rule_of(group, quote)
+        if rule is not None:
+            applied.append(rule)
+    return tuple(applied)
 
 
 def expected_arrival_of(

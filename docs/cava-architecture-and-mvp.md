@@ -137,9 +137,9 @@ Shipping is per **order** (one per store, or per seller on marketplaces), not pe
 2. **Rule:** fixed fee, free above R$ X, or fee per item / weight band.
 3. **Estimate table** from past orders, until real quotes exist.
 
-**Today (M2-11):** plans from collected data choose each order group's shipping terms by basis, in fixed order: a real quote (none yet; #25), else the source's **rule** (a fee per order or per item, with an optional free-shipping threshold; a per-item fee multiplies every unit of the order, extras included), else the source's **estimate** table entry (fee, handling days and shipping days). The rules and estimates come from a hand-edited settings JSON file that also holds the workshop CEP. There is no default, so a plan that could buy at a source with none of the three is refused. Every order records which basis it used, even when shipping is free. #25 remains to supply real quotes.
+**Today (M2-11):** plans from collected data choose each order group's shipping terms by basis, in fixed order: a real quote (M2-12, read from the site's calculator for the basket and valid for 24 h), else the source's **rule** (a fee per order or per item, with an optional free-shipping threshold; a per-item fee multiplies every unit of the order, extras included), else the source's **estimate** table entry (fee, handling days and shipping days). The rules and estimates come from a hand-edited settings JSON file that also holds the workshop CEP. There is no default, so a plan that could buy at a source with none of the three is refused. Every order records which basis it used, even when shipping is free. Since M2-12, `CreateBuyPlan` solves, quotes the chosen baskets for the workshop CEP, updates the fees and solves again until the quotes stop changing (at most 3 quote rounds); a source that cannot be quoted keeps its rule or estimate.
 
-Delivery time: every collected offer has an **expected arrival date** = handling days from the estimate row + shipping days for the workshop CEP (from the quote when it states them, else from the estimate row), counted once from the next business day after the snapshot's São Paulo date. An arrival whose shipping days come from the estimate row is marked **estimated**; rules carry no days, so until #25 every arrival of a collected offer is estimated. Estimated arrivals satisfy a **deadline** like any other (§10b), and without an estimate row an offer has no arrival date.
+Delivery time: every collected offer has an **expected arrival date** = handling days from the estimate row + shipping days for the workshop CEP (from the quote when it states them, else from the estimate row), counted once from the next business day after the snapshot's São Paulo date. An arrival whose shipping days come from the estimate row is marked **estimated**; rules carry no days, so an arrival is not estimated only when the order group has a quote that states days and an estimate row gives the handling days. Estimated arrivals satisfy a **deadline** like any other (§10b), and without an estimate row an offer has no arrival date.
 
 ---
 
@@ -220,7 +220,7 @@ At TatuDaki's size (tens of items, tens of sources, hundreds of offers) it solve
 
 `product.md` §5 describes the implemented model.
 
-**Extensions kept out of v1 but compatible with the model:** shipping quotes that depend on the exact basket (handled by a re-solve loop: solve, quote the chosen baskets, update fees, solve again until stable), minimum seller trust (filter offers), splitting one store into two orders to use a per-order coupon twice (duplicate the group).
+**Extensions kept out of v1 but compatible with the model:** (shipping quotes for the exact basket are in v1 since M2-12, handled by a re-solve loop: solve, quote the chosen baskets, update fees, solve again until stable), minimum seller trust (filter offers), splitting one store into two orders to use a per-order coupon twice (duplicate the group).
 
 ### What the plan looks like
 
@@ -428,7 +428,7 @@ alerts           (id, type, payload, created_at, seen)
 | 2 | **Optimizer v1** (with fake data): quantities, stock limits, shipping, PIX, coupons, cashback, extra items | Unit tests prove the cheapest plan on hand-made cases |
 | 3 | **Playwright connectors**: Kabum, Pichau, Terabyte, Mercado Livre | Offers for a test list of ~50 items collected reliably |
 | 4 | **Identify**: codes + text match + review queue | Same product recognized across the 4 sources |
-| 5 | **Shipping** via each site's calculator for the workshop CEP | Within ~10% of real checkout |
+| 5 | **Shipping** via each site's calculator for the workshop CEP (M2-12; the calculator layouts are assumptions until observed) | Within ~10% of real checkout |
 | 6 | **Coupons + cashback** v1: manual + one scraped source each | Plan applies them with their rules |
 | 7 | **Monitor**: 5×/day schedule, tray, history, in-app + Windows alerts | Alert fires when a saved list gets cheaper |
 | 8 | **Desktop UI** screens (§12) | Team pastes "parts for 3 PCs" and gets the plan |

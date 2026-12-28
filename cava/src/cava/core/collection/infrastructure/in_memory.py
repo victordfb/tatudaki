@@ -11,6 +11,7 @@ from cava.core.collection.domain.observation import ListingGone, ObservedListing
 from cava.core.collection.domain.price_snapshot import PriceSnapshot
 from cava.core.collection.domain.product_query import ProductQuery
 from cava.core.collection.domain.shipping import BasketItem, Cep, ShippingQuote
+from cava.core.collection.domain.shipping_quote_validity import BasketKey, StoredShippingQuote
 from cava.core.collection.domain.source import Source, SourceId
 from cava.core.collection.domain.source_health import SourceHealth
 from cava.core.shared_kernel.result import Ok, Result
@@ -120,6 +121,7 @@ class InMemoryListingRepository:
 
 type SearchAnswer = Result[tuple[ObservedListing, ...], ConnectorFailure] | Exception
 type RefreshAnswer = Result[ObservedListing | ListingGone, ConnectorFailure] | Exception
+type ShippingQuoteAnswer = Result[ShippingQuote | None, ConnectorFailure] | Exception
 
 
 class FakeSourceConnector:
@@ -132,16 +134,22 @@ class FakeSourceConnector:
         self,
         searches: Mapping[str, SearchAnswer] | None = None,
         refreshes: Mapping[ListingKey, RefreshAnswer] | None = None,
+        shipping_quotes: Mapping[BasketKey, ShippingQuoteAnswer] | None = None,
     ) -> None:
         self._searches = dict(searches or {})
         self._refreshes = dict(refreshes or {})
+        self._shipping_quotes = dict(shipping_quotes or {})
         self.calls: list[ProductQuery | ListingKey] = []
+        self.quote_calls: list[tuple[tuple[BasketItem, ...], Cep]] = []
 
     def answer_search(self, text: str, answer: SearchAnswer) -> None:
         self._searches[text] = answer
 
     def answer_refresh(self, key: ListingKey, answer: RefreshAnswer) -> None:
         self._refreshes[key] = answer
+
+    def answer_shipping_quote(self, basket: tuple[BasketItem, ...], answer: ShippingQuoteAnswer) -> None:
+        self._shipping_quotes[BasketKey.of(basket)] = answer
 
     def search(self, query: ProductQuery) -> Result[tuple[ObservedListing, ...], ConnectorFailure]:
         self.calls.append(query)
@@ -162,7 +170,26 @@ class FakeSourceConnector:
     def shipping_quote(
         self, basket: tuple[BasketItem, ...], cep: Cep
     ) -> Result[ShippingQuote | None, ConnectorFailure]:
-        return Ok(None)
+        """A basket without a script is not delivered; its calls are in `quote_calls`, apart from `calls`."""
+        self.quote_calls.append((basket, cep))
+        answer = self._shipping_quotes.get(BasketKey.of(basket), Ok(None)) if basket else Ok(None)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+class InMemoryShippingQuoteRepository:
+    def __init__(self) -> None:
+        self._quotes: list[StoredShippingQuote] = []
+
+    def add(self, quote: StoredShippingQuote) -> None:
+        self._quotes.append(quote)
+
+    def newest_for(self, source_id: SourceId, cep: Cep, basket: BasketKey) -> StoredShippingQuote | None:
+        matching = [
+            quote for quote in self._quotes if (quote.source_id, quote.cep, quote.basket) == (source_id, cep, basket)
+        ]
+        return max(matching, key=lambda quote: quote.quoted_at, default=None)
 
 
 class InMemorySourceConnectors:

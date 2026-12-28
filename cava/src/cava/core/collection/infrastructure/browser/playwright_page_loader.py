@@ -1,6 +1,6 @@
-from collections.abc import Iterator
-from contextlib import contextmanager
-from datetime import timedelta
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
+from datetime import datetime, timedelta
 from http import HTTPStatus
 
 from playwright.sync_api import Error as PlaywrightError
@@ -10,7 +10,8 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from cava.core.collection.domain.connector_failure import ConnectorFailure, FailureKind
 from cava.core.collection.domain.source import SourceId
 from cava.core.collection.infrastructure.browser.browser_settings import BrowserSettings
-from cava.core.collection.infrastructure.browser.page_loader import RobotsAnswer
+from cava.core.collection.infrastructure.browser.calculator_script import Click, Fill, OpenPage, ScriptStep, WaitFor
+from cava.core.collection.infrastructure.browser.page_loader import RobotsAnswer, ScriptSession
 from cava.core.collection.infrastructure.browser.page_reader import LoadedPage
 from cava.core.shared_kernel.clock import Clock
 from cava.core.shared_kernel.result import Err, Ok, Result
@@ -26,10 +27,18 @@ class PlaywrightPageLoader:
     either, because request interception turns off the browser's HTTP cache.
     """
 
-    def __init__(self, page: Page, timeout: timedelta, clock: Clock) -> None:
+    def __init__(
+        self,
+        page: Page,
+        timeout: timedelta,
+        clock: Clock,
+        throwaway_pages: Callable[[], AbstractContextManager[Page]] | None = None,
+    ) -> None:
         self._page = page
-        self._timeout_milliseconds = timeout.total_seconds() * 1000
+        self._timeout = timeout
         self._clock = clock
+        self._throwaway_pages = throwaway_pages
+        self._timeout_milliseconds = timeout.total_seconds() * 1000
         self._user_agent = str(page.evaluate("navigator.userAgent"))
 
     @property
@@ -55,7 +64,7 @@ class PlaywrightPageLoader:
             )
         except PlaywrightError as error:
             no_answer = "net::" in _first_line_of(error)
-            return Err(self._failure_of(error, url, FailureKind.UNREACHABLE if no_answer else FailureKind.UNREADABLE))
+            return Err(self.failure_of(error, url, FailureKind.UNREACHABLE if no_answer else FailureKind.UNREADABLE))
 
     def fetch_robots(self, robots_url: str) -> Result[RobotsAnswer, ConnectorFailure]:
         try:
@@ -65,7 +74,14 @@ class PlaywrightPageLoader:
             )
             return Ok(RobotsAnswer(response.status, response.body().decode("utf-8-sig", errors="replace")))
         except PlaywrightError as error:
-            return Err(self._failure_of(error, robots_url, FailureKind.UNREACHABLE))
+            return Err(self.failure_of(error, robots_url, FailureKind.UNREACHABLE))
+
+    @contextmanager
+    def open_script_session(self) -> Iterator[ScriptSession]:
+        if self._throwaway_pages is None:
+            raise RuntimeError("this loader has no throwaway browser context to run scripts in")
+        with self._throwaway_pages() as page:
+            yield _PlaywrightScriptSession(PlaywrightPageLoader(page, self._timeout, self._clock), page)
 
     def _navigate(self, url: str) -> Result[Response, ConnectorFailure]:
         response = self._page.goto(url, timeout=self._timeout_milliseconds)
@@ -78,12 +94,51 @@ class PlaywrightPageLoader:
             return Err(ConnectorFailure(FailureKind.UNREADABLE, f"{url} gave no answer to read"))
         return Ok(response)
 
-    def _failure_of(self, error: PlaywrightError, url: str, kind: FailureKind) -> ConnectorFailure:
+    @property
+    def timeout_milliseconds(self) -> float:
+        return self._timeout_milliseconds
+
+    def now(self) -> datetime:
+        return self._clock.now()
+
+    def failure_of(self, error: PlaywrightError, url: str, kind: FailureKind) -> ConnectorFailure:
         if self._page.is_closed():  # no later read can work, so this ends the run instead of failing one read
             raise RuntimeError(f"the browser closed while reading {url}") from None
         if isinstance(error, PlaywrightTimeoutError):
             return ConnectorFailure(FailureKind.TIMEOUT, f"{url} did not load in time")
         return ConnectorFailure(kind, f"{url}: {_first_line_of(error)}")
+
+
+class _PlaywrightScriptSession:
+    """The steps of a script on one page of a throwaway context."""
+
+    def __init__(self, loader: PlaywrightPageLoader, page: Page) -> None:
+        self._loader = loader
+        self._page = page
+        self._timeout_milliseconds = loader.timeout_milliseconds
+        self._status: int = HTTPStatus.OK
+
+    def run(self, step: ScriptStep) -> Result[LoadedPage, ConnectorFailure]:
+        try:
+            match step:
+                case OpenPage(url, wait_for):
+                    opened = self._loader.load(url, wait_for)
+                    if isinstance(opened, Ok):
+                        self._status = opened.value.status
+                    return opened
+                case Fill(selector, text):
+                    self._page.fill(selector, text, timeout=self._timeout_milliseconds)
+                case Click(selector):
+                    self._page.click(selector, timeout=self._timeout_milliseconds)
+                case WaitFor(selector):
+                    self._page.wait_for_selector(selector, state="attached", timeout=self._timeout_milliseconds)
+            return Ok(self._current_page())
+        except PlaywrightError as error:
+            return Err(self._loader.failure_of(error, self._page.url, FailureKind.UNREADABLE))
+
+    def _current_page(self) -> LoadedPage:
+        url = self._page.url
+        return LoadedPage(url, url, self._status, self._page.content(), self._loader.now())
 
 
 @contextmanager
@@ -100,7 +155,17 @@ def open_page_loader(settings: BrowserSettings, source_id: SourceId, clock: Cloc
         )
         try:
             page = context.pages[0] if context.pages else context.new_page()
-            yield PlaywrightPageLoader(page, settings.navigation_timeout, clock)
+
+            @contextmanager
+            def throwaway_page() -> Iterator[Page]:
+                """No profile folder, so nothing is read from or written to the source's own profile."""
+                browser = playwright.chromium.launch(headless=settings.headless)
+                try:
+                    yield browser.new_context(accept_downloads=False, service_workers="block").new_page()
+                finally:
+                    browser.close()
+
+            yield PlaywrightPageLoader(page, settings.navigation_timeout, clock, throwaway_page)
         finally:
             context.close()
 

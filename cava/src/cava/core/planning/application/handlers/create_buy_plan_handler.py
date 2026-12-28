@@ -10,13 +10,14 @@ from cava.core.planning.application.commands.create_buy_plan import (
     LineResolution,
     ShoppingListLine,
 )
-from cava.core.planning.application.handlers.shopping_list_planner import ShoppingListPlanner
+from cava.core.planning.application.handlers.shopping_list_planner import MAX_QUOTE_ROUNDS, ShoppingListPlanner
 from cava.core.planning.application.ports.buy_plan_repository import BuyPlanRepository
 from cava.core.planning.application.ports.cashback_catalog import CashbackCatalog
 from cava.core.planning.application.ports.coupon_catalog import CouponCatalog
 from cava.core.planning.application.ports.offer_catalog import OfferCatalog
 from cava.core.planning.application.ports.plan_solver import PlanSolver
 from cava.core.planning.application.ports.product_resolver import LineProducts, ProductResolver
+from cava.core.planning.application.ports.shipping_quoter import ShippingQuoter
 from cava.core.planning.application.ports.shopping_list_repository import ShoppingListRepository
 from cava.core.planning.domain.shopping_list import (
     LineDraft,
@@ -28,6 +29,8 @@ from cava.core.planning.domain.shopping_list import (
 from cava.core.planning.domain.values import PlanningMode
 from cava.core.shared_kernel.clock import Clock
 from cava.core.shared_kernel.result import Err, Ok, Result
+
+__all__ = ["MAX_QUOTE_ROUNDS", "CreateBuyPlanHandler"]
 
 
 class CreateBuyPlanHandler:
@@ -41,10 +44,13 @@ class CreateBuyPlanHandler:
         plan_solver: PlanSolver,
         product_resolver: ProductResolver,
         clock: Clock,
+        shipping_quoter: ShippingQuoter | None = None,
     ) -> None:
         self._shopping_lists = shopping_lists
         self._buy_plans = buy_plans
-        self._planner = ShoppingListPlanner(offer_catalog, coupon_catalog, cashback_catalog, plan_solver)
+        self._planner = ShoppingListPlanner(
+            offer_catalog, coupon_catalog, cashback_catalog, plan_solver, shipping_quoter
+        )
         self._product_resolver = product_resolver
         self._clock = clock
 
