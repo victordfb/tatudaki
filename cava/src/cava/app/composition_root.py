@@ -75,10 +75,12 @@ from cava.core.identification.application.commands.answer_review_item import Ans
 from cava.core.identification.application.commands.identify_product import IdentifyProduct
 from cava.core.identification.application.commands.resolve_products import ResolveProducts
 from cava.core.identification.application.handlers.answer_review_item_handler import AnswerReviewItemHandler
+from cava.core.identification.application.handlers.find_products_handler import FindProductsHandler
 from cava.core.identification.application.handlers.identify_product_handler import IdentifyProductHandler
 from cava.core.identification.application.handlers.list_review_items_handler import ListReviewItemsHandler
 from cava.core.identification.application.handlers.listing_judge import ListingJudge
 from cava.core.identification.application.handlers.resolve_products_handler import ResolveProductsHandler
+from cava.core.identification.application.queries.find_products import FindProducts
 from cava.core.identification.application.queries.list_review_items import ListReviewItems
 from cava.core.identification.domain.text_match import TextMatchPolicy
 from cava.core.identification.infrastructure.brand_model_text_matcher import BrandModelTextMatcher
@@ -96,15 +98,19 @@ from cava.core.monitoring.infrastructure.persistence.sqlite_watched_product_repo
     SqliteWatchedProductRepository,
 )
 from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan
+from cava.core.planning.application.handlers.coverage_report_handler import CoverageReportHandler
 from cava.core.planning.application.handlers.create_buy_plan_handler import CreateBuyPlanHandler
 from cava.core.planning.application.handlers.get_plan_handler import GetPlanHandler
 from cava.core.planning.application.handlers.list_plans_handler import ListPlansHandler
 from cava.core.planning.application.handlers.read_shopping_list_handler import ReadShoppingListHandler
 from cava.core.planning.application.ports.cashback_catalog import CashbackCatalog
 from cava.core.planning.application.ports.coupon_catalog import CouponCatalog
+from cava.core.planning.application.ports.coverage_sources import CoverageSources
 from cava.core.planning.application.ports.offer_catalog import OfferCatalog
+from cava.core.planning.application.ports.product_lookup import ProductLookup
 from cava.core.planning.application.ports.product_resolver import ProductResolver
 from cava.core.planning.application.ports.shipping_quoter import ShippingQuoter
+from cava.core.planning.application.queries.coverage_report import CoverageReport
 from cava.core.planning.application.queries.get_plan import GetPlan
 from cava.core.planning.application.queries.list_plans import ListPlans
 from cava.core.planning.application.queries.read_shopping_list import ReadShoppingList
@@ -114,12 +120,14 @@ from cava.core.planning.infrastructure.collected_offer_catalog import CollectedO
 from cava.core.planning.infrastructure.collected_shipping_quoter import CollectedShippingQuoter
 from cava.core.planning.infrastructure.csv_shopping_list_reader import CsvShoppingListReader
 from cava.core.planning.infrastructure.discounts_cashback_catalog import DiscountsCashbackCatalog
+from cava.core.planning.infrastructure.identified_product_lookup import IdentifiedProductLookup
 from cava.core.planning.infrastructure.identified_product_resolver import IdentifiedProductResolver
 from cava.core.planning.infrastructure.persistence.sqlite_buy_plan_repository import SqliteBuyPlanRepository
 from cava.core.planning.infrastructure.persistence.sqlite_shopping_list_repository import (
     SqliteShoppingListRepository,
 )
 from cava.core.planning.infrastructure.solver.highs_plan_solver import HighsPlanSolver
+from cava.core.planning.infrastructure.source_names import RegisteredSourceNames
 from cava.core.planning.infrastructure.stored_coupon_catalog import StoredCouponCatalog
 from cava.core.shared_kernel.business_calendar import BusinessCalendar
 from cava.core.shared_kernel.clock import Clock
@@ -143,7 +151,9 @@ def build_mediator(
 ) -> Mediator:
     mediator = MediatrMediator()
     # Each bounded context registers its handlers here as it arrives.
-    resolve_products = _register_product_identification(mediator, engine, clock, text_match_policy or TextMatchPolicy())
+    resolve_products, find_products = _register_product_identification(
+        mediator, engine, clock, text_match_policy or TextMatchPolicy()
+    )
     _register_buy_planning(
         mediator,
         engine,
@@ -153,6 +163,8 @@ def build_mediator(
         cashback_catalog,
         IdentifiedProductResolver(resolve_products),
         shipping_quoter,
+        IdentifiedProductLookup(find_products),
+        RegisteredSourceNames(source_connectors),
     )
     _register_offer_collection(mediator, engine, clock, source_connectors)
     _register_discounts(mediator, engine, clock, coupon_providers or _NoCouponProviders())
@@ -246,6 +258,8 @@ def _register_buy_planning(
     cashback_catalog: CashbackCatalog,
     product_resolver: ProductResolver,
     shipping_quoter: ShippingQuoter | None,
+    product_lookup: ProductLookup,
+    coverage_sources: CoverageSources,
 ) -> None:
     shopping_lists = SqliteShoppingListRepository(engine)
     buy_plans = SqliteBuyPlanRepository(engine)
@@ -266,6 +280,10 @@ def _register_buy_planning(
     mediator.register(ListPlans, ListPlansHandler(buy_plans, shopping_lists))
     mediator.register(GetPlan, GetPlanHandler(buy_plans, shopping_lists))
     mediator.register(ReadShoppingList, ReadShoppingListHandler(CsvShoppingListReader()))
+    mediator.register(
+        CoverageReport,
+        CoverageReportHandler(CsvShoppingListReader(), product_lookup, offer_catalog, coverage_sources, clock),
+    )
 
 
 def _register_offer_collection(
@@ -286,8 +304,8 @@ def _register_offer_collection(
 
 def _register_product_identification(
     mediator: MediatrMediator, engine: Engine, clock: Clock, text_match_policy: TextMatchPolicy
-) -> ResolveProductsHandler:
-    """Also returns the handler that buy planning resolves its lines with."""
+) -> tuple[ResolveProductsHandler, FindProductsHandler]:
+    """Also returns the handlers that buy planning resolves and looks up its lines with."""
     listings = CollectedListingsAdapter(SqliteListingRepository(engine))
     products = SqliteProductRepository(engine)
     matcher = CodesProductMatcher(products)
@@ -309,7 +327,9 @@ def _register_product_identification(
     mediator.register(ResolveProducts, resolve_products)
     mediator.register(AnswerReviewItem, AnswerReviewItemHandler(review_items, products, listings, judge, clock))
     mediator.register(ListReviewItems, ListReviewItemsHandler(review_items, listings, products))
-    return resolve_products
+    find_products = FindProductsHandler(products, matcher)
+    mediator.register(FindProducts, find_products)
+    return resolve_products, find_products
 
 
 def _register_cashback_rules(

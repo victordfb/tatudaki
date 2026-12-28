@@ -12,17 +12,16 @@ from cava.core.identification.application.commands.resolve_products import (
     ResolvedLine,
     ResolveProducts,
 )
+from cava.core.identification.application.handlers.item_lookup import identifiers_of, look_up_item, rejection_detail
 from cava.core.identification.application.ports.product_matcher import ProductMatcher
 from cava.core.identification.application.ports.product_repository import ProductRepository
 from cava.core.identification.application.ports.product_watch import ProductWatch
 from cava.core.identification.domain.item_resolution import (
-    ItemRejection,
     ItemResolution,
     KnownProduct,
     RejectedItem,
     UnknownProduct,
     product_name_of,
-    resolve_item,
 )
 from cava.core.identification.domain.product import Product, ProductId
 from cava.core.identification.domain.product_identifiers import ProductIdentifiers
@@ -55,7 +54,7 @@ class ResolveProductsHandler:
         return Ok(ProductsResolved(lines))
 
     def _resolve_line(self, items: tuple[RequestedItem, ...], now: datetime) -> ResolvedLine:
-        requested = [_identifiers_of(item) for item in items]
+        requested = [identifiers_of(item) for item in items]
         ignored_codes = tuple(
             dict.fromkeys(
                 code
@@ -94,14 +93,7 @@ class ResolveProductsHandler:
         )
 
     def _resolve(self, identifiers: ProductIdentifiers) -> ItemResolution:
-        same_model = (
-            ()
-            if identifiers.has_code or identifiers.model is None
-            else tuple(
-                product.product_id for product in self._products.all() if product.identifiers.model == identifiers.model
-            )
-        )
-        return resolve_item(identifiers, self._matcher.match(identifiers), same_model)
+        return look_up_item(self._products, self._matcher, identifiers)
 
     def _add(self, product: Product) -> KnownProduct | RejectedItem:
         match self._products.add(product):
@@ -125,31 +117,9 @@ class ResolveProductsHandler:
         return ResolvedLine(
             created_product_ids=tuple(product_id.value for product_id in created),
             rejection=rejected.reason.value,
-            detail=f"item {item_number}: {self._detail_of(identifiers, rejected)}",
+            detail=rejection_detail(self._products, item_number, identifiers, rejected),
             ignored_codes=ignored_codes,
         )
-
-    def _detail_of(self, identifiers: ProductIdentifiers, rejected: RejectedItem) -> str:
-        products = [self._describe(product_id) for product_id in rejected.products]
-        match rejected.reason:
-            case ItemRejection.IDENTIFIER_CONFLICT:
-                gtins = ", ".join(gtin.value for gtin in sorted(identifiers.gtins))
-                mpn = "" if identifiers.mpn is None else f"{identifiers.mpn.brand.text} {identifiers.mpn.mpn.text}"
-                return f"EAN {gtins} belongs to {products[0]}, but MPN {mpn} belongs to {products[1]}"
-            case ItemRejection.NO_USABLE_IDENTIFIER:
-                return "it needs a valid EAN, a brand with an MPN, or a brand with a model"
-            case ItemRejection.AMBIGUOUS_MODEL:
-                return f"the brand and model belong to {len(products)} products: {', '.join(products)}"
-
-    def _describe(self, product_id: ProductId) -> str:
-        product = self._products.get(product_id)
-        return str(product_id.value) if product is None else f'"{product.name}" ({product_id.value})'
-
-
-def _identifiers_of(item: RequestedItem) -> ProductIdentifiers:
-    return ProductIdentifiers.from_texts(
-        gtins=() if item.ean is None else (item.ean,), brand=item.brand, model=item.model, mpn=item.mpn
-    )
 
 
 def _ignored_codes_of(item: RequestedItem, identifiers: ProductIdentifiers) -> tuple[str, ...]:

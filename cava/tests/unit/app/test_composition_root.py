@@ -17,7 +17,7 @@ from cava.core.collection.domain.listing import Listing, ListingId
 from cava.core.collection.domain.listing_details import Condition, Seller
 from cava.core.collection.domain.source import Source, SourceId
 from cava.core.collection.infrastructure.browser.browser_settings import BrowserSettings
-from cava.core.collection.infrastructure.in_memory import InMemorySourceConnectors
+from cava.core.collection.infrastructure.in_memory import FakeSourceConnector, InMemorySourceConnectors
 from cava.core.collection.infrastructure.persistence.sqlite_listing_repository import SqliteListingRepository
 from cava.core.identification.application.commands.answer_review_item import AnswerReviewItem, ReviewItemNotFound
 from cava.core.identification.application.commands.identify_product import (
@@ -31,12 +31,14 @@ from cava.core.identification.application.commands.resolve_products import (
     ResolvedLine,
     ResolveProducts,
 )
+from cava.core.identification.application.queries.find_products import FindProducts, FoundLine, ProductsFound
 from cava.core.identification.application.queries.list_review_items import ListReviewItems
 from cava.core.identification.domain.product import Product, ProductId
 from cava.core.identification.domain.product_identifiers import ProductIdentifiers
 from cava.core.identification.domain.text_match import TextMatchPolicy
 from cava.core.identification.infrastructure.persistence.sqlite_product_repository import SqliteProductRepository
 from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan, InvalidShoppingList, ShoppingListLine
+from cava.core.planning.application.queries.coverage_report import CoverageReport
 from cava.core.planning.application.queries.get_plan import GetPlan, PlanNotFound
 from cava.core.planning.application.queries.list_plans import ListPlans
 from cava.core.planning.application.queries.read_shopping_list import ReadShoppingList, UnreadableShoppingList
@@ -122,6 +124,49 @@ def test_read_shopping_list_is_registered(mediator: Mediator) -> None:
 
     assert mediator.send(ReadShoppingList("")) == Err(unreadable)
     assert unreadable.message == "unreadable shopping list: the list has no lines"
+
+
+def test_find_products_is_registered(mediator: Mediator) -> None:
+    assert mediator.send(FindProducts(())) == Ok(ProductsFound(()))
+
+    found = mediator.send(FindProducts(((RequestedItem(),),)))
+
+    assert isinstance(found, Ok)
+    [line] = found.value.lines
+    assert line == FoundLine(rejection="no_usable_identifier", detail=line.detail)
+
+
+def test_coverage_report_is_registered(mediator: Mediator) -> None:
+    unreadable = UnreadableShoppingList(("the list has no lines",))
+
+    assert mediator.send(CoverageReport("")) == Err(unreadable)
+
+    result = mediator.send(CoverageReport("qty;EAN;MPN;brand;model;alternatives;used_allowed\n1;;;AMD;Ryzen;;\n"))
+
+    assert isinstance(result, Ok)
+    assert result.value.summary == "0/1 found on 0 sources"
+    assert [line.problem for line in result.value.lines] == ["no_products"]
+
+
+def test_the_coverage_report_names_the_registered_sources(tmp_path: Path) -> None:
+    engine = create_database_engine(tmp_path / "cava.db")
+    upgrade_database(engine)
+    kabum, pichau = Source(SourceId("kabum"), "Kabum"), Source(SourceId("pichau"), "Pichau")
+    mediator = build_mediator(
+        engine=engine,
+        clock=SaoPauloClock(),
+        offer_catalog=InMemoryOfferCatalog((), ()),
+        coupon_catalog=InMemoryCouponCatalog(),
+        cashback_catalog=InMemoryCashbackCatalog(),
+        source_connectors=InMemorySourceConnectors({kabum: FakeSourceConnector(), pichau: FakeSourceConnector()}),
+    )
+
+    result = mediator.send(CoverageReport("qty;EAN;MPN;brand;model;alternatives;used_allowed\n1;;;AMD;Ryzen;;\n"))
+
+    assert isinstance(result, Ok)
+    assert [(each.source, each.lines_found) for each in result.value.by_source] == [("Kabum", 0), ("Pichau", 0)]
+    assert result.value.summary == "0/1 found on 2 sources"
+    engine.dispose()
 
 
 def test_answer_review_item_is_registered(mediator: Mediator) -> None:
