@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # Live round trip against a Confluent-compatible registry (Apicurio 3 in CI).
 # Needs TATUDAKI_SCHEMA_REGISTRY_URL (the /apis/ccompat/v7 root), a Python with
-# confluent-kafka[protobuf] and protobuf (PYTHON, default python3) and the generated stubs
+# protobuf (PYTHON, default python3) and the generated stubs
 # (TATUDAKI_STUBS_DIR, default cava/build/generated).
 set -eu
 cd "$(dirname "$0")/../.."

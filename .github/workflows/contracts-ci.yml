@@ -117,7 +117,6 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
         with:
           gradle-home-cache-cleanup: true
-          build-root-directory: contracts
 
       - uses: bufbuild/buf-action@v1
         with:
@@ -129,7 +128,7 @@ jobs:
       - name: Create the Python environment
         run: |
           python3 -m venv "$RUNNER_TEMP/live-venv"
-          "$RUNNER_TEMP/live-venv/bin/pip" install "protobuf>=7.37.1,<8" "confluent-kafka[protobuf]"
+          "$RUNNER_TEMP/live-venv/bin/pip" install "protobuf>=7.37.1,<8"
 
       - name: Live round trip through Apicurio
         env:
