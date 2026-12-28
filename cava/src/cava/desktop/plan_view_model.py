@@ -58,13 +58,21 @@ class PlanViewModel:
         self.notices: tuple[str, ...] = ()
         self.busy = False
         self._listeners: list[Callable[[], None]] = []
+        self._then: Callable[[], None] | None = None
+        self._pending_show: tuple[BuyPlanView, Callable[[], None] | None] | None = None
 
     def add_listener(self, listener: Callable[[], None]) -> None:
         self._listeners.append(listener)
 
-    def show(self, plan: BuyPlanView) -> None:
-        """Shows a plan that was just fetched; the purchase status and the earlier plans are still read."""
-        self._start(lambda: _Loaded(self._load(plan)))
+    def show(self, plan: BuyPlanView, then: Callable[[], None] | None = None) -> None:
+        """Shows a plan that was just fetched, then calls `then`; a plan asked for while busy waits its turn.
+
+        A second pending show overwrites the first: the latest plan wins and the earlier `then` is dropped.
+        """
+        if self.busy:
+            self._pending_show = (plan, then)
+            return
+        self._start(lambda: _Loaded(self._load(plan)), then)
 
     def open(self, plan_id: UUID) -> None:
         self._start(lambda: _Loaded(self._load(call(self._mediator, GetPlan(plan_id)))))
@@ -155,10 +163,11 @@ class PlanViewModel:
             case Err(error):
                 raise CallFailed(describe_error(error), error)
 
-    def _start(self, work: Callable[[], _Loaded]) -> None:
+    def _start(self, work: Callable[[], _Loaded], then: Callable[[], None] | None = None) -> None:
         if self.busy:
             return
         self.busy = True
+        self._then = then
         self._notify()
         self._dispatcher.run_in_background(lambda: self._guarded(work), self._finish)
 
@@ -174,6 +183,7 @@ class PlanViewModel:
 
     def _finish(self, outcome: _Loaded | _Failed) -> None:
         self.busy = False
+        then, self._then = self._then, None
         match outcome:
             case _Loaded(snapshot, message, notices):
                 self._apply(snapshot, message, notices)
@@ -183,6 +193,11 @@ class PlanViewModel:
                 self._notify()
                 if reopen is not None:
                     self._start(lambda: self._reopened(reopen, message))
+        if then is not None:
+            then()
+        pending, self._pending_show = self._pending_show, None
+        if pending is not None:
+            self.show(*pending)
 
     def _reopened(self, plan_id: UUID, message: str) -> _Loaded:
         return _Loaded(self._load(call(self._mediator, GetPlan(plan_id))), message)

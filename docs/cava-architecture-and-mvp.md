@@ -248,7 +248,7 @@ Every plan also shows the saving versus simpler options: all from one store, and
 ## 9. Module 5: Monitor and alerts
 
 - **Watchlists:** items and saved shopping lists Cava keeps an eye on.
-- **Schedule:** collect prices **5 times a day** (08/11/14/17/20 h by default, configurable in `monitoring-settings.json`). The app runs in the Windows tray so the schedule keeps going with the window closed. On start, one catch-up run starts when a run time has passed since the last completed run began; a run that comes due while another is going is recorded as skipped. Implemented in M3-1 as `TickSchedule` over the `Scheduler` port (in-app adapter); the tray and the start at launch come with the desktop (#35).
+- **Schedule:** collect prices **5 times a day** (08/11/14/17/20 h by default, configurable in `monitoring-settings.json`). The app runs in the Windows tray so the schedule keeps going with the window closed. On start, one catch-up run starts when a run time has passed since the last completed run began; a run that comes due while another is going is recorded as skipped. Implemented in M3-1 as `TickSchedule` over the `Scheduler` port (in-app adapter); the tray and the start at launch are in the desktop shell (#35).
 - **Price history:** every price seen is stored with its time.
 - **Re-optimize after each run:** a run collects, then identifies, then gives every saved list a new plan (`ReplanShoppingList`); it never deletes a past run, plan or price (BR-MON-5). Implemented in M3-5: for a list still to buy, the new plan becomes the next plan version (Current; older ones Superseded) only when it differs materially (1% or R$ 50.00 of the real total, an invalidated offer or coupon, a changed deadline or completeness); a purchase-mode plan first reads again the offers older than 2 h, and the alerts `plan_ready`, `plan_version`, `deadline_not_met` and `plan_incomplete` follow (`ReportPlanState`).
 - **Alerts (MVP): in-app alert list + Windows notifications.** Triggers:
@@ -382,7 +382,7 @@ cava/
 5. **Review queue:** uncertain product matches.
 6. **Sources:** last run and health per connector, run now, open the browser for a site.
 
-Implementation status (#35): the Qt-free part of screens 1 and 2 exists in `cava.desktop` (pt-BR formatting and messages, the plan screen model, the shopping-list and plan view models over a `Dispatcher` port) and `cava.app.desktop_launch` builds the `DesktopRuntime` (`python -m cava.app`; data folder from `CAVA_HOME`, else `%LOCALAPPDATA%\Cava`, else `~/.local/share/cava`). The Qt widgets, the tray ("Abrir Cava", "Sair"; closing hides the window) and the scheduler start/stop in the app shell are pending: PySide6 is now a dependency and the Qt shell is the next step. Screens 3-6 are #36 and #37.
+Implementation status (#35): the Qt-free part of screens 1 and 2 exists in `cava.desktop` (pt-BR formatting and messages, the plan screen model, the shopping-list and plan view models over a `Dispatcher` port) and `cava.app.desktop_launch` builds the `DesktopRuntime` (`python -m cava.app`; data folder from `CAVA_HOME`, else `%LOCALAPPDATA%\Cava`, else `~/.local/share/cava`). The Qt shell is in `cava.desktop.qt` (window with two screens, widgets, record dialog, `QThreadPool` dispatcher, tray with "Abrir Cava" and "Sair", closing hides the window, scheduler started at launch and stopped once by "Sair"); it is the only package that imports PySide6. Screens 3-6 are #36 and #37.
 
 Cava never buys on its own. A person places each order.
 

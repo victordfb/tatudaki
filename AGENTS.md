@@ -15,7 +15,7 @@ Product document: [docs/product.md](docs/product.md) (problem, language, archite
 | Path | What | Build / test |
 |---|---|---|
 | `cava/` | Python 3.15 desktop app (PySide6, PyInstaller), no CLI | `uv run pytest`, `uv run ruff check`, `uv run mypy`, `uv run lint-imports` (run in `cava/`); `uv run playwright install chromium` once for the tests marked `browser`; `uv run pytest -m live -k kabum` (or `-k pichau`, `-k terabyte`, `-k mercado_livre`, `-k amazon_br`) reads the real site and runs only when asked for; `CAVA_COVERAGE_DATABASE=<file> uv run pytest -m coverage_report -s` prints the coverage report of `validation/validation-list.csv` from the local database and runs only when asked for |
-| `store/{core,bff-web,api-relay-grpc,app}` | Kotlin + Spring Boot web store | `./gradlew build` (ArchUnit and Testcontainers included), `./gradlew :app:bootRun --args=--spring.profiles.active=dev` |
+| `store/{core,bff-web,api-relay-grpc,app}` | Kotlin + Spring Boot web store | `./gradlew build` (ArchUnit, Testcontainers and the Cucumber + Playwright E2E included), `./gradlew :bff-web:test`, `./gradlew :app:e2eTest`, `./gradlew :app:bootRun --args=--spring.profiles.active=dev` |
 | `relay/` | Kotlin + Spring Boot relay (store gRPC <-> Kafka) | `./gradlew build` |
 | `contracts/` | Protobuf contracts (`tatudaki.contracts.v1`), Gradle included build | `buf lint`, `buf breaking`, `buf generate`, `./gradlew :contracts:registerSchemas` |
 | `deploy/` | Compose project `tatudaki`, provisioning and release scripts | `deploy/create-databases.ps1`, `deploy/release.ps1` |

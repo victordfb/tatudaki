@@ -1,5 +1,6 @@
 import logging
 from datetime import datetime
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -423,23 +424,153 @@ def test_refresh_reopens_the_current_plan() -> None:
     assert mediator.sent_of(GetPlan)[0].buy_plan_id == PLAN_ID
 
 
-def test_a_second_action_while_busy_is_ignored() -> None:
+class DeferredDispatcher:
+    """Keeps the work until the test runs it, so the view model stays busy in between."""
+
+    def __init__(self) -> None:
+        self.pending: list[tuple[Any, Any]] = []
+
+    def run_in_background(self, work: Any, on_done: Any) -> None:
+        self.pending.append((work, on_done))
+
+    def run_next(self) -> None:
+        work, on_done = self.pending.pop(0)
+        on_done(work())
+
+
+def test_a_show_while_busy_is_not_dropped_it_runs_after_the_first_one_finishes() -> None:
     mediator = a_mediator()
-    pending: list[tuple[object, object]] = []
-
-    class DeferredDispatcher:
-        def run_in_background(self, work, on_done) -> None:  # type: ignore[no-untyped-def]
-            pending.append((work, on_done))
-
-    model = PlanViewModel(mediator, DeferredDispatcher(), "victor")
+    dispatcher = DeferredDispatcher()
+    model = PlanViewModel(mediator, dispatcher, "victor")
     model.show(a_plan())
     assert model.busy is True
-    model.show(a_plan())
-    assert len(pending) == 1
-    work, on_done = pending[0]
-    on_done(work())  # type: ignore[operator]
-    assert model.busy is False
+    model.show(a_plan(plan_id=NEWER_PLAN_ID))
+    assert len(dispatcher.pending) == 1
+
+    dispatcher.run_next()
+
+    assert len(dispatcher.pending) == 1
+    assert model.busy is True
     assert model.model is not None
+    assert model.model.plan_id == PLAN_ID
+    dispatcher.run_next()
+    assert model.busy is False
+    assert dispatcher.pending == []
+    assert model.model.plan_id == NEWER_PLAN_ID
+
+
+def test_other_actions_while_busy_are_still_ignored() -> None:
+    mediator = a_mediator()
+    dispatcher = DeferredDispatcher()
+    model = PlanViewModel(mediator, dispatcher, "victor")
+    model.show(a_plan())
+    dispatcher.run_next()
+    mediator.sent.clear()
+    model.refresh()
+    assert model.busy is True
+    model.refresh()
+    model.open(uuid4())
+    model.load_history()
+    model.replan_remaining()
+    assert len(dispatcher.pending) == 1
+    dispatcher.run_next()
+    assert model.busy is False
+    assert dispatcher.pending == []
+    assert mediator.sent_of(ReplanRemaining) == []
+    assert len(mediator.sent_of(GetPlan)) == 1
+
+
+def test_a_second_show_while_busy_keeps_only_the_last_one_asked_for() -> None:
+    dispatcher = DeferredDispatcher()
+    model = PlanViewModel(a_mediator(), dispatcher, "victor")
+    model.show(a_plan())
+    model.show(a_plan(plan_id=uuid4()))
+    model.show(a_plan(plan_id=NEWER_PLAN_ID))
+    dispatcher.run_next()
+    dispatcher.run_next()
+    assert dispatcher.pending == []
+    assert model.model is not None
+    assert model.model.plan_id == NEWER_PLAN_ID
+
+
+def test_then_runs_after_the_load_finished_and_the_model_was_updated() -> None:
+    dispatcher = DeferredDispatcher()
+    model = PlanViewModel(a_mediator(), dispatcher, "victor")
+    seen: list[tuple[bool, object]] = []
+    model.show(a_plan(), lambda: seen.append((model.busy, model.model)))
+    assert seen == []
+
+    dispatcher.run_next()
+
+    assert len(seen) == 1
+    busy, shown = seen[0]
+    assert busy is False
+    assert shown is model.model
+    assert model.model is not None
+    assert model.model.plan_id == PLAN_ID
+
+
+def test_then_runs_also_when_the_load_fails_and_the_model_stays_empty() -> None:
+    mediator = a_mediator().reply(ListPlans, Err(NoHandlerRegistered(ListPlans)))
+    dispatcher = DeferredDispatcher()
+    model = PlanViewModel(mediator, dispatcher, "victor")
+    seen: list[tuple[bool, str | None]] = []
+    model.show(a_plan(), lambda: seen.append((model.busy, model.message)))
+
+    dispatcher.run_next()
+
+    assert len(seen) == 1
+    assert seen[0][0] is False
+    assert seen[0][1] is not None
+    assert model.model is None
+
+
+def test_then_runs_when_the_load_raises_an_unexpected_error() -> None:
+    mediator = a_mediator().reply(ListPlans, RuntimeError("boom"))
+    model = PlanViewModel(mediator, ImmediateDispatcher(), "victor")
+    seen: list[str | None] = []
+    model.show(a_plan(), lambda: seen.append(model.message))
+    assert seen == [UNEXPECTED_ERROR]
+
+
+def test_a_pending_show_runs_with_its_own_then_and_the_first_then_runs_once() -> None:
+    dispatcher = DeferredDispatcher()
+    model = PlanViewModel(a_mediator(), dispatcher, "victor")
+    order: list[str] = []
+    model.show(a_plan(), lambda: order.append("first"))
+    model.show(a_plan(plan_id=NEWER_PLAN_ID), lambda: order.append("second"))
+
+    dispatcher.run_next()
+    assert order == ["first"]
+    dispatcher.run_next()
+    assert order == ["first", "second"]
+    assert dispatcher.pending == []
+
+
+def test_a_pending_show_still_runs_when_the_first_load_failed() -> None:
+    mediator = a_mediator().reply(ListPlans, Err(NoHandlerRegistered(ListPlans)), (a_summary(),))
+    dispatcher = DeferredDispatcher()
+    model = PlanViewModel(mediator, dispatcher, "victor")
+    order: list[str] = []
+    model.show(a_plan(), lambda: order.append("first"))
+    model.show(a_plan(plan_id=NEWER_PLAN_ID), lambda: order.append("second"))
+
+    dispatcher.run_next()
+    dispatcher.run_next()
+
+    assert order == ["first", "second"]
+    assert model.model is not None
+    assert model.model.plan_id == NEWER_PLAN_ID
+    assert model.busy is False
+
+
+def test_show_without_then_still_works_and_a_then_is_not_reused_by_a_later_load() -> None:
+    model = PlanViewModel(a_mediator(), ImmediateDispatcher(), "victor")
+    calls: list[int] = []
+    model.show(a_plan(), lambda: calls.append(1))
+    model.refresh()
+    model.show(a_plan())
+    assert calls == [1]
 
 
 def test_listeners_are_told_when_busy_starts_and_when_the_result_arrives() -> None:
