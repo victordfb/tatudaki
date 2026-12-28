@@ -70,15 +70,26 @@ class SqliteShoppingListRepository:
             ).one_or_none()
             if list_row is None:
                 return None
-            return ShoppingList(
-                shopping_list_id=ShoppingListId(UUID(list_row.id)),
-                name=list_row.name,
-                mode=PlanningMode(list_row.mode),
-                lines=_load_lines(connection, list_row.id),
-                created_at=text_to_instant(list_row.created_at),
-                useful_extras=_load_useful_extras(connection, list_row.id),
-                deadline=text_to_optional_date(list_row.deadline),
-            )
+            return _load_shopping_list(connection, list_row)
+
+    def list_all(self) -> tuple[ShoppingList, ...]:
+        with self._engine.connect() as connection:
+            list_rows = connection.execute(
+                select(shopping_lists).order_by(shopping_lists.c.created_at.desc(), shopping_lists.c.id.desc())
+            ).all()
+            return tuple(_load_shopping_list(connection, list_row) for list_row in list_rows)
+
+
+def _load_shopping_list(connection: Connection, list_row: Row[Any]) -> ShoppingList:
+    return ShoppingList(
+        shopping_list_id=ShoppingListId(UUID(list_row.id)),
+        name=list_row.name,
+        mode=PlanningMode(list_row.mode),
+        lines=_load_lines(connection, list_row.id),
+        created_at=text_to_instant(list_row.created_at),
+        useful_extras=_load_useful_extras(connection, list_row.id),
+        deadline=text_to_optional_date(list_row.deadline),
+    )
 
 
 def _load_lines(connection: Connection, shopping_list_id: str) -> tuple[Line, ...]:

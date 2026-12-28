@@ -88,6 +88,16 @@ class InMemoryShoppingListRepository:
     def get(self, shopping_list_id: ShoppingListId) -> ShoppingList | None:
         return self._shopping_lists.get(shopping_list_id)
 
+    def list_all(self) -> tuple[ShoppingList, ...]:
+        """Newest first: created_at descending, then id descending (the ShoppingListRepository contract)."""
+        return tuple(
+            sorted(
+                self._shopping_lists.values(),
+                key=lambda shopping_list: (shopping_list.created_at, shopping_list.shopping_list_id.value),
+                reverse=True,
+            )
+        )
+
 
 class InMemoryBuyPlanRepository:
     def __init__(self) -> None:
