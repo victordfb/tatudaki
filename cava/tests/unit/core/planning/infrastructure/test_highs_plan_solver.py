@@ -12,9 +12,15 @@ from typing import Any, NamedTuple
 import highspy
 import pytest
 
-from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan, PlanningFailed, ShoppingListLine
+from cava.core.planning.application.commands.create_buy_plan import (
+    CreateBuyPlan,
+    ItemIdentifiers,
+    PlanningFailed,
+    ShoppingListLine,
+)
 from cava.core.planning.application.handlers.create_buy_plan_handler import CreateBuyPlanHandler
 from cava.core.planning.application.ports.plan_solver import SolverGaveUp
+from cava.core.planning.application.ports.product_resolver import LineProducts
 from cava.core.planning.domain.buy_plan import AppliedCoupon, BuyPlan, BuyPlanId
 from cava.core.planning.domain.cashback import CashbackKind, CashbackRule, EarnedCashback
 from cava.core.planning.domain.coupon import (
@@ -3269,6 +3275,11 @@ def test_the_optimistic_solve_comes_after_the_single_store(monkeypatch: pytest.M
     assert solution.optimistic_coupon_uses == (use(KABUM, "TALVEZ50"),)
 
 
+class UnusedProductResolver:
+    def resolve(self, lines: tuple[tuple[ItemIdentifiers, ...], ...]) -> tuple[LineProducts, ...]:
+        pytest.fail(f"lines given by product id need no resolution, got {lines}")
+
+
 @dataclass(frozen=True)
 class LargePlanning:
     """50 lines and 500 offers planned by the real handler with in-memory adapters."""
@@ -3343,6 +3354,7 @@ def large_planning(
         InMemoryCouponCatalog(coupons),
         InMemoryCashbackCatalog(cashback_rules),
         solver,
+        UnusedProductResolver(),
         FakeClock(NOW),
     )
     command_lines = tuple(

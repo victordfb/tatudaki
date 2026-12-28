@@ -6,7 +6,13 @@ import pytest
 from sqlalchemy import Engine
 
 from cava.app.database import create_database_engine, upgrade_database
-from cava.core.planning.domain.shopping_list import LineDraft, ShoppingList, ShoppingListId, UsefulExtraDraft
+from cava.core.planning.domain.shopping_list import (
+    LineDraft,
+    LineRejection,
+    ShoppingList,
+    ShoppingListId,
+    UsefulExtraDraft,
+)
 from cava.core.planning.domain.values import PlanningMode
 from cava.core.planning.infrastructure.persistence.sqlite_shopping_list_repository import SqliteShoppingListRepository
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
@@ -103,3 +109,26 @@ def test_the_deadline_is_read_back_unchanged(engine: Engine, deadline: date | No
     repository.add(shopping_list)
 
     assert repository.get(shopping_list.shopping_list_id) == shopping_list
+
+
+@pytest.mark.parametrize("rejection", LineRejection)
+def test_a_rejected_line_is_read_back_unchanged(engine: Engine, rejection: LineRejection) -> None:
+    created = ShoppingList.create(
+        ShoppingListId.new(),
+        "Office upgrade",
+        PlanningMode.PURCHASE,
+        [
+            LineDraft("GPU", 2, (), True, ("ref-1", "ref-2"), rejection=rejection),
+            LineDraft("SSD", 1, ("ssd",), False, ()),
+        ],
+        CREATED_AT,
+    )
+    assert isinstance(created, Ok)
+    repository = SqliteShoppingListRepository(engine)
+
+    repository.add(created.value)
+    loaded = repository.get(created.value.shopping_list_id)
+
+    assert loaded == created.value
+    assert loaded is not None
+    assert [line.rejection for line in loaded.lines] == [rejection, None]

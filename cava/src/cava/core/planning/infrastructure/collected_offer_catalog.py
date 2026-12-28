@@ -33,7 +33,7 @@ class SourceShippingRate:
 
 
 class CollectedOfferCatalog:
-    """Offers from what Cava collected and identified; the only planning module that knows those contexts.
+    """Offers from what Cava collected and identified; the only planning module that knows both contexts.
 
     It gives old offers and those of failing sources too: `PlanProblem` decides whether they are used.
     """

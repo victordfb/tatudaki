@@ -45,13 +45,18 @@ class SqliteProductRepository:
     def find_by_mpn(self, mpn: BrandedMpn) -> Product | None:
         return self._find(*_same_mpn(mpn))
 
+    def find_by_model(self, model: BrandModel) -> tuple[Product, ...]:
+        # Compared here, not in SQL: only the MPN has key columns, and there are few products.
+        with self._engine.connect() as connection:
+            rows = connection.execute(
+                select(products).where(products.c.model.is_not(None)).order_by(products.c.id)  # uuid7: by creation
+            ).all()
+            return tuple(_load_product(connection, row) for row in rows if _model_of(row) == model)
+
     def _find(self, *criteria: ColumnElement[bool]) -> Product | None:
         with self._engine.connect() as connection:
             row = connection.execute(select(products).where(*criteria)).one_or_none()
-            if row is None:
-                return None
-            gtins = connection.execute(select(product_gtins.c.gtin).where(product_gtins.c.product_id == row.id))
-            return _product_from(row, frozenset(Gtin(gtin) for gtin in gtins.scalars()))
+            return None if row is None else _load_product(connection, row)
 
 
 def _taken_code_of(connection: Connection, identifiers: ProductIdentifiers) -> CodeAlreadyTaken | None:
@@ -86,6 +91,15 @@ def _product_row_of(product: Product) -> dict[str, Any]:
     }
 
 
+def _load_product(connection: Connection, row: Row[Any]) -> Product:
+    gtins = connection.scalars(select(product_gtins.c.gtin).where(product_gtins.c.product_id == row.id))
+    return _product_from(row, frozenset(Gtin(gtin) for gtin in gtins))
+
+
+def _model_of(row: Row[Any]) -> BrandModel | None:
+    return None if row.model is None else BrandModel(CodeText(row.brand), CodeText(row.model))
+
+
 def _product_from(row: Row[Any], gtins: frozenset[Gtin]) -> Product:
     return Product(
         product_id=ProductId(UUID(row.id)),
@@ -93,6 +107,6 @@ def _product_from(row: Row[Any], gtins: frozenset[Gtin]) -> Product:
         identifiers=ProductIdentifiers(
             gtins=gtins,
             mpn=None if row.mpn is None else BrandedMpn(CodeText(row.brand), CodeText(row.mpn)),
-            model=None if row.model is None else BrandModel(CodeText(row.brand), CodeText(row.model)),
+            model=_model_of(row),
         ),
     )

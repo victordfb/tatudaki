@@ -70,7 +70,7 @@ def store_a_price(engine: Engine) -> None:
 
 
 def test_a_database_from_before_the_collection_branch_gains_its_tables(engine: Engine) -> None:
-    migrate(engine, "planning_0008")
+    migrate(engine, "planning_0010")
     shopping_list = a_stored_shopping_list(engine)
     assert not COLLECTION_TABLES & set(inspect(engine).get_table_names())
 
@@ -91,7 +91,7 @@ def test_downgrading_the_collection_branch_leaves_the_planning_data_intact(engin
     assert SqliteShoppingListRepository(engine).get(shopping_list.shopping_list_id) == shopping_list
     with engine.connect() as connection:
         remaining = set(connection.execute(text("SELECT version_num FROM alembic_version")).scalars())
-    assert remaining == {"planning_0009", "identification_0001"}
+    assert remaining == {"planning_0010", "identification_0001", "monitoring_0001"}
 
     upgrade_database(engine)
 

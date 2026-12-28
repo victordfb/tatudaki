@@ -11,7 +11,7 @@ from cava.core.identification.application.ports.match_decision_repository import
 from cava.core.identification.application.ports.product_repository import CodeAlreadyTaken
 from cava.core.identification.domain.match_decision import Conflict, Linked, MatchBasis, MatchDecision, Unmatched
 from cava.core.identification.domain.product import Product, ProductId
-from cava.core.identification.domain.product_identifiers import BrandedMpn, Gtin, ProductIdentifiers
+from cava.core.identification.domain.product_identifiers import BrandedMpn, BrandModel, Gtin, ProductIdentifiers
 from cava.core.identification.infrastructure.persistence.sqlite_match_decision_repository import (
     SqliteMatchDecisionRepository,
 )
@@ -264,3 +264,25 @@ def test_products_and_decisions_survive_closing_and_reopening_the_database(tmp_p
         assert loaded == StoredMatchDecision(decision, NOW)
         assert loaded is not None
         assert loaded.decided_at.tzinfo is BUSINESS_TIME_ZONE
+
+
+def a_model_product(brand: str, model: str, *gtins: str) -> Product:
+    return Product(ProductId.new(), f"{brand} {model}", ProductIdentifiers.from_texts(gtins, brand, model))
+
+
+def test_every_product_of_a_brand_and_model_is_found_oldest_first(products: SqliteProductRepository) -> None:
+    model = BrandModel.parse("asus", "rtx-4070 super.dual")
+    assert model is not None
+    first, second = (a_model_product("Asus", "RTX 4070 Super Dual", ean) for ean in (EAN.value, OTHER_EAN.value))
+    assert products.find_by_model(model) == ()
+
+    for product in (
+        second,
+        a_model_product("Asus", "RTX 4070 Super"),
+        a_model_product("Galax", "RTX 4070 Super Dual"),
+        a_product(brand="Asus", mpn="RTX 4070 Super Dual"),
+        first,
+    ):
+        assert products.add(product) == Ok(None)
+
+    assert products.find_by_model(model) == (first, second)

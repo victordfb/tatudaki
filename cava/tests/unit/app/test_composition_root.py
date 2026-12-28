@@ -21,9 +21,16 @@ from cava.core.identification.application.commands.identify_product import (
     ListingsIdentified,
     UnknownListings,
 )
+from cava.core.identification.application.commands.resolve_products import (
+    ProductsResolved,
+    RequestedItem,
+    ResolvedLine,
+    ResolveProducts,
+)
 from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan, InvalidShoppingList, ShoppingListLine
 from cava.core.planning.application.queries.get_plan import GetPlan, PlanNotFound
 from cava.core.planning.application.queries.list_plans import ListPlans
+from cava.core.planning.application.queries.read_shopping_list import ReadShoppingList, UnreadableShoppingList
 from cava.core.planning.infrastructure.collected_offer_catalog import SourceShippingRate
 from cava.core.planning.infrastructure.in_memory import (
     InMemoryCashbackCatalog,
@@ -89,6 +96,23 @@ def test_identify_product_is_registered(mediator: Mediator) -> None:
 
     assert mediator.send(IdentifyProduct()) == Ok(ListingsIdentified(()))
     assert mediator.send(IdentifyProduct((unknown,))) == Err(UnknownListings((unknown,)))
+
+
+def test_resolve_products_is_registered(mediator: Mediator) -> None:
+    assert mediator.send(ResolveProducts(())) == Ok(ProductsResolved(()))
+
+    resolved = mediator.send(ResolveProducts(((RequestedItem(),),)))
+
+    assert isinstance(resolved, Ok)
+    [line] = resolved.value.lines
+    assert line == ResolvedLine(rejection="no_usable_identifier", detail=line.detail)
+
+
+def test_read_shopping_list_is_registered(mediator: Mediator) -> None:
+    unreadable = UnreadableShoppingList(("the list has no lines",))
+
+    assert mediator.send(ReadShoppingList("")) == Err(unreadable)
+    assert unreadable.message == "unreadable shopping list: the list has no lines"
 
 
 def test_every_source_is_registered_in_order(tmp_path: Path) -> None:

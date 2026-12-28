@@ -7,11 +7,13 @@ from cava.core.planning.domain.shopping_list import (
     DEFAULT_EXTRA_UNITS_CAP,
     Line,
     LineDraft,
+    LineRejection,
     ShoppingList,
     ShoppingListId,
     ShoppingListRejected,
     UsefulExtra,
     UsefulExtraDraft,
+    shopping_list_problems,
 )
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, PlanningMode, ProductId, Quantity
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
@@ -312,3 +314,44 @@ def test_the_deadline_cannot_be_a_datetime() -> None:
         ShoppingList.create(
             ShoppingListId.new(), "Upgrade", PlanningMode.PURCHASE, [a_draft()], CREATED_AT, deadline=CREATED_AT
         )
+
+
+@pytest.mark.parametrize("rejection", LineRejection)
+def test_a_rejected_draft_becomes_a_line_without_products(rejection: LineRejection) -> None:
+    shopping_list = create("Upgrade", LineDraft("GPU", 2, (), False, ("ref",), rejection=rejection), a_draft())
+
+    assert isinstance(shopping_list, ShoppingList)
+    [rejected, accepted] = shopping_list.lines
+    assert (rejected.rejection, rejected.accepted_products, rejected.refs) == (rejection, (), ("ref",))
+    assert accepted.rejection is None
+    assert shopping_list.product_ids() == {ProductId("ryzen-5-7600")}
+    assert not rejected.accepts(an_offer("ryzen-5-7600"))
+
+
+def test_a_line_has_either_products_or_a_rejection() -> None:
+    with pytest.raises(ValueError, match="no accepted products"):
+        Line(1, "GPU", Quantity(1), (), False, ())
+    with pytest.raises(ValueError, match="a rejected line has no accepted products"):
+        Line(1, "GPU", Quantity(1), (ProductId("gpu"),), False, (), rejection=LineRejection.AMBIGUOUS_MODEL)
+
+
+def test_a_rejected_draft_is_still_checked_for_everything_else() -> None:
+    draft = LineDraft(" ", 0, (), False, (), -1, rejection=LineRejection.IDENTIFIER_CONFLICT)
+
+    assert create("Upgrade", draft) == ShoppingListRejected(
+        (
+            "line 1: the label is blank",
+            "line 1: quantity must be at least 1, got 0",
+            "line 1: the extra units cap must be at least 0, got -1",
+        )
+    )
+
+
+def test_an_unresolved_line_needs_no_products_yet_and_may_not_have_them() -> None:
+    unresolved, both, neither = a_draft(accepted_products=()), a_draft(), a_draft(accepted_products=())
+
+    assert shopping_list_problems("Upgrade", [unresolved], unresolved_lines={1}) == ()
+    [first, second] = shopping_list_problems("Upgrade", [unresolved, both, neither], unresolved_lines={1, 2})
+    assert first.startswith("line 2: ")
+    assert "together" in first
+    assert second == "line 3: no accepted products"

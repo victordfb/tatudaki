@@ -93,6 +93,11 @@ class ProductIdentifiers:
                 f'the MPN and the model need the same brand, got "{self.mpn.brand.text}" and "{self.model.brand.text}"'
             )
 
+    @property
+    def has_code(self) -> bool:
+        """Whether a GTIN or a brand and MPN can identify it."""
+        return bool(self.gtins) or self.mpn is not None
+
     @classmethod
     def from_texts(
         cls,

@@ -8,7 +8,7 @@ from cava.core.identification.application.ports.match_decision_repository import
 from cava.core.identification.application.ports.product_repository import CodeAlreadyTaken
 from cava.core.identification.domain.match_decision import Conflict, MatchDecision
 from cava.core.identification.domain.product import Product, ProductId
-from cava.core.identification.domain.product_identifiers import BrandedMpn, Gtin
+from cava.core.identification.domain.product_identifiers import BrandedMpn, BrandModel, Gtin
 from cava.core.shared_kernel.result import Err, Ok, Result
 
 
@@ -39,6 +39,10 @@ class InMemoryProductRepository:
 
     def find_by_mpn(self, mpn: BrandedMpn) -> Product | None:
         return self._owner_of(mpn)
+
+    def find_by_model(self, model: BrandModel) -> tuple[Product, ...]:
+        same_model = (product for product in self._products.values() if product.identifiers.model == model)
+        return tuple(sorted(same_model, key=lambda product: product.product_id.value))  # uuid7 ids sort by creation
 
     def _owner_of(self, code: Gtin | BrandedMpn) -> Product | None:
         owner = self._owner_by_code.get(code)

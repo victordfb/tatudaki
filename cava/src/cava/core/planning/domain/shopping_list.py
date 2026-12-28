@@ -1,7 +1,8 @@
 import uuid
-from collections.abc import Sequence
+from collections.abc import Sequence, Set
 from dataclasses import dataclass
 from datetime import date, datetime
+from enum import StrEnum
 
 from cava.core.planning.domain.offer import Offer
 from cava.core.planning.domain.values import PlanningMode, ProductId, Quantity
@@ -19,6 +20,14 @@ class ShoppingListId:
         return cls(uuid.uuid7())
 
 
+class LineRejection(StrEnum):
+    """Why the identifiers of a line name no product to buy (BR-IDN-11)."""
+
+    IDENTIFIER_CONFLICT = "identifier_conflict"
+    NO_USABLE_IDENTIFIER = "no_usable_identifier"
+    AMBIGUOUS_MODEL = "ambiguous_model"
+
+
 @dataclass(frozen=True, slots=True)
 class Line:
     line_number: int
@@ -28,14 +37,17 @@ class Line:
     used_allowed: bool
     refs: tuple[str, ...]  # opaque to Cava, echoed unchanged on every planned item
     extra_units_cap: int = DEFAULT_EXTRA_UNITS_CAP  # units beyond the quantity, over all its offers (BR-BP-19)
+    rejection: LineRejection | None = None  # set: the line has no accepted products and is never bought
 
     def __post_init__(self) -> None:
         if self.line_number < 1:
             raise ValueError(f"a line number must be at least 1, got {self.line_number}")
         if not self.label.strip():
             raise ValueError(f"line {self.line_number}: the label is blank")
-        if not self.accepted_products:
+        if not self.accepted_products and self.rejection is None:
             raise ValueError(f"line {self.line_number}: no accepted products")
+        if self.accepted_products and self.rejection is not None:
+            raise ValueError(f"line {self.line_number}: a rejected line has no accepted products")
         if len(set(self.accepted_products)) != len(self.accepted_products):
             raise ValueError(f"line {self.line_number}: a product is listed twice")
         if self.extra_units_cap < 0:
@@ -57,6 +69,7 @@ class LineDraft:
     used_allowed: bool
     refs: tuple[str, ...]
     extra_units_cap: int = DEFAULT_EXTRA_UNITS_CAP
+    rejection: LineRejection | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,16 +144,9 @@ class ShoppingList:
         useful_extras: Sequence[UsefulExtraDraft] = (),
         deadline: date | None = None,
     ) -> Result[ShoppingList, ShoppingListRejected]:
-        problems: list[str] = []
-        if not name.strip():
-            problems.append("the shopping list name is blank")
-        if not lines:
-            problems.append("the shopping list has no lines")
-        for line_number, draft in enumerate(lines, start=1):
-            problems.extend(_problems_of(line_number, draft))
-        problems.extend(_useful_extra_problems(useful_extras))
+        problems = shopping_list_problems(name, lines, useful_extras)
         if problems:
-            return Err(ShoppingListRejected(tuple(problems)))
+            return Err(ShoppingListRejected(problems))
         return Ok(
             cls(
                 shopping_list_id=shopping_list_id,
@@ -169,14 +175,37 @@ class ShoppingList:
         raise KeyError(line_number)
 
 
-def _problems_of(line_number: int, draft: LineDraft) -> list[str]:
+def shopping_list_problems(
+    name: str,
+    lines: Sequence[LineDraft],
+    useful_extras: Sequence[UsefulExtraDraft] = (),
+    unresolved_lines: Set[int] = frozenset(),
+) -> tuple[str, ...]:
+    """Everything wrong with a requested list. Unresolved lines are the numbers of those given by identifiers, whose
+    products are not known yet, so a request can be checked before any product is created for it."""
+    problems: list[str] = []
+    if not name.strip():
+        problems.append("the shopping list name is blank")
+    if not lines:
+        problems.append("the shopping list has no lines")
+    for line_number, draft in enumerate(lines, start=1):
+        problems.extend(_problems_of(line_number, draft, is_unresolved=line_number in unresolved_lines))
+    problems.extend(_useful_extra_problems(useful_extras))
+    return tuple(problems)
+
+
+def _problems_of(line_number: int, draft: LineDraft, *, is_unresolved: bool) -> list[str]:
     where = f"line {line_number}"
     problems: list[str] = []
     if not draft.label.strip():
         problems.append(f"{where}: the label is blank")
     if draft.quantity < 1:
         problems.append(f"{where}: quantity must be at least 1, got {draft.quantity}")
-    problems.extend(_accepted_products_problems(where, draft.accepted_products))
+    if is_unresolved:
+        if draft.accepted_products:
+            problems.append(f"{where}: accepted products and accepted items cannot be given together")
+    elif draft.rejection is None:
+        problems.extend(_accepted_products_problems(where, draft.accepted_products))
     if draft.extra_units_cap < 0:
         problems.append(f"{where}: the extra units cap must be at least 0, got {draft.extra_units_cap}")
     return problems
@@ -222,4 +251,5 @@ def _line_from(line_number: int, draft: LineDraft) -> Line:
         used_allowed=draft.used_allowed,
         refs=draft.refs,
         extra_units_cap=draft.extra_units_cap,
+        rejection=draft.rejection,
     )
