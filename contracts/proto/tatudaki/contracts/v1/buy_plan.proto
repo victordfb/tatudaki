@@ -1,0 +1,42 @@
+syntax = "proto3";
+
+package tatudaki.contracts.v1;
+
+option java_multiple_files = true;
+option java_package = "br.com.tatudaki.contracts.v1";
+
+import "google/protobuf/timestamp.proto";
+import "tatudaki/contracts/v1/envelope.proto";
+import "tatudaki/contracts/v1/plan.proto";
+
+// Cava to store, topic tatudaki.cava.buy-plans. Kafka key: request_id (the batch id).
+//
+// With status REJECTED only envelope, status, reason, request_id and revision apply; source_orders
+// and every money field stay empty. With status PLANNED, reason is unset. incomplete = true goes
+// with at least one unfulfillable line.
+message BuyPlan {
+  Envelope envelope = 1;
+  PlanStatus status = 2;
+  optional string reason = 3;
+  string request_id = 4;
+  // The PurchaseRequest revision this plan answers.
+  uint32 revision = 5;
+  string plan_id = 6;
+  uint32 version = 7;
+  repeated SourceOrder source_orders = 8;
+  // Money, decimal text: what to pay now.
+  string pay_now = 9;
+  // Money, decimal text: total cashback.
+  string cashback = 10;
+  // Money, decimal text: total after cashback.
+  string real_total = 11;
+  bool deadline_met = 12;
+  repeated LateItem late_items = 13;
+  bool incomplete = 14;
+  repeated UnfulfillableLine unfulfillable_lines = 15;
+  // Instant of the offers data the plan is based on.
+  google.protobuf.Timestamp data_as_of = 16;
+  bool proven_optimal = 17;
+  // Money, decimal text; may be negative. Unset when not computed.
+  optional string savings = 18;
+}

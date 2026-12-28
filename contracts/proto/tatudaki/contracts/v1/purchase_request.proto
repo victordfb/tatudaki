@@ -1,0 +1,32 @@
+syntax = "proto3";
+
+package tatudaki.contracts.v1;
+
+option java_multiple_files = true;
+option java_package = "br.com.tatudaki.contracts.v1";
+
+import "tatudaki/contracts/v1/envelope.proto";
+import "tatudaki/contracts/v1/product.proto";
+
+enum PurchaseRequestMode {
+  PURCHASE_REQUEST_MODE_UNSPECIFIED = 0;
+  PURCHASE_REQUEST_MODE_PURCHASE = 1;
+}
+
+// Store to Cava, topic tatudaki.purchase-requests. Kafka key: request_id.
+message PurchaseRequest {
+  Envelope envelope = 1;
+  // The batch id (the same value is the Kafka key).
+  string request_id = 2;
+  // A higher revision of the same request_id replaces the previous one.
+  uint32 revision = 3;
+  PurchaseRequestMode mode = 4;
+  // Latest date (YYYY-MM-DD, end of day in America/Sao_Paulo) by which the parts must reach the
+  // workshop. Empty means not set.
+  string deadline = 5;
+  repeated Line lines = 6;
+
+  // Extras come only from the desktop or a file, never from the store.
+  reserved 7;
+  reserved "useful_extras";
+}

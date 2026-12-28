@@ -1,0 +1,27 @@
+syntax = "proto3";
+
+package tatudaki.contracts.v1;
+
+option java_multiple_files = true;
+option java_package = "br.com.tatudaki.contracts.v1";
+
+import "google/protobuf/timestamp.proto";
+import "tatudaki/contracts/v1/envelope.proto";
+
+// Cava to store, topic tatudaki.cava.purchases-recorded. Kafka key: request_id (the batch id).
+message PurchasesRecorded {
+  Envelope envelope = 1;
+  string plan_id = 2;
+  uint32 version = 3;
+  string request_id = 4;
+  // The SourceOrder.group that was bought.
+  string source_order_group = 5;
+  // Money, decimal text: the amount actually paid.
+  string amount_paid = 6;
+  google.protobuf.Timestamp placed_at = 7;
+  optional string tracking = 8;
+  // Lines covered by the purchase.
+  repeated string line_ids = 9;
+  // Order numbers of the items covered.
+  repeated string refs = 10;
+}

@@ -1,0 +1,36 @@
+syntax = "proto3";
+
+package tatudaki.contracts.v1;
+
+option java_multiple_files = true;
+option java_package = "br.com.tatudaki.contracts.v1";
+
+import "google/protobuf/timestamp.proto";
+import "tatudaki/contracts/v1/envelope.proto";
+import "tatudaki/contracts/v1/plan.proto";
+
+// Cava to store, topic tatudaki.cava.quotes. Kafka key: quote_request_id.
+//
+// Same content as BuyPlan, without plan_id, version or an answered revision. Per-status rules are
+// those of BuyPlan.
+message Quote {
+  Envelope envelope = 1;
+  PlanStatus status = 2;
+  optional string reason = 3;
+  string quote_request_id = 4;
+  repeated SourceOrder source_orders = 5;
+  // Money, decimal text.
+  string pay_now = 6;
+  // Money, decimal text.
+  string cashback = 7;
+  // Money, decimal text.
+  string real_total = 8;
+  bool deadline_met = 9;
+  repeated LateItem late_items = 10;
+  bool incomplete = 11;
+  repeated UnfulfillableLine unfulfillable_lines = 12;
+  google.protobuf.Timestamp data_as_of = 13;
+  bool proven_optimal = 14;
+  // Money, decimal text; may be negative. Unset when not computed.
+  optional string savings = 15;
+}
