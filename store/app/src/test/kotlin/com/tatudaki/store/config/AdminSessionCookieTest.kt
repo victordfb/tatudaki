@@ -1,6 +1,7 @@
 package com.tatudaki.store.config
 
 import com.tatudaki.store.admin.infrastructure.BCryptHasher
+import com.tatudaki.admintest.AdminServerApplication
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain

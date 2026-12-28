@@ -1,4 +1,4 @@
-package com.tatudaki.store.config
+package com.tatudaki.admintest
 
 import com.tatudaki.store.admin.application.handler.AuthenticateAdminHandler
 import com.tatudaki.store.admin.application.handler.ListAuditEntriesHandler
