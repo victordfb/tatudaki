@@ -33,6 +33,7 @@ from cava.desktop.runtime import DesktopRuntime
 _logger = logging.getLogger(__name__)
 
 HOME_VARIABLE = "CAVA_HOME"
+FALLBACK_OPERATOR = "cava"
 MONITORING_FILE = "monitoring-settings.json"
 ALERT_FILE = "alert-settings.json"
 SHIPPING_FILE = "shipping-settings.json"
@@ -68,13 +69,21 @@ def resolve_app_paths(
 ) -> AppPaths:
     """`CAVA_HOME`, else `%LOCALAPPDATA%\\Cava` on Windows, else `~/.local/share/cava`."""
     env = {} if environment is None else environment
-    user_home = Path.home() if home is None else home
     if env.get(HOME_VARIABLE):
         return AppPaths(Path(env[HOME_VARIABLE]))
+    if platform == "win32" and env.get("LOCALAPPDATA"):
+        return AppPaths(Path(env["LOCALAPPDATA"]) / "Cava")
+    user_home = Path.home() if home is None else home
     if platform == "win32":
-        local = Path(env["LOCALAPPDATA"]) if env.get("LOCALAPPDATA") else user_home / "AppData" / "Local"
-        return AppPaths(local / "Cava")
+        return AppPaths(user_home / "AppData" / "Local" / "Cava")
     return AppPaths(user_home / ".local" / "share" / "cava")
+
+
+def _current_operator() -> str:
+    try:
+        return getpass.getuser() or FALLBACK_OPERATOR
+    except OSError, KeyError:
+        return FALLBACK_OPERATOR
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,7 +133,7 @@ def build_desktop_runtime(
         mediator=mediator,
         scheduler=build_scheduler(mediator, clock),
         clock=clock,
-        operator=getpass.getuser() if operator is None else operator,
+        operator=_current_operator() if operator is None else operator,
         data_directory=paths.data_directory,
         settings_problems=settings.problems,
         planning_enabled=settings.planning_enabled,
@@ -173,7 +182,13 @@ def main(
     run: Callable[[DesktopRuntime], int] = run_desktop,
 ) -> int:
     """`python -m cava.app`: no arguments and no flags, the data folder comes from `CAVA_HOME` or the platform."""
-    app_paths = resolve_app_paths(os.environ) if paths is None else paths
+    try:
+        app_paths = resolve_app_paths(os.environ) if paths is None else paths
+    except RuntimeError, OSError, KeyError:
+        message = f"Não foi possível determinar a pasta do usuário; defina {HOME_VARIABLE}."
+        _logger.error("%s", message)
+        print(message, file=sys.stderr)
+        return 1
     try:
         return run(runtime_builder(app_paths))
     except DesktopUnavailable as unavailable:
