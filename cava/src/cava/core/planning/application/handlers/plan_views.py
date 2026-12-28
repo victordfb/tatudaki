@@ -110,6 +110,7 @@ def _to_source_order_view(order: SourceOrder) -> SourceOrderView:
             cashback=order.optimistic.cashback,
             real_total=order.optimistic_real_total,
         ),
+        shipping_basis=None if order.shipping_basis is None else order.shipping_basis.value,
     )
 
 
@@ -137,6 +138,7 @@ def _to_planned_item_view(item: PlannedItem) -> PlannedItemView:
         subtotal=item.subtotal,
         refs=item.refs,
         expected_arrival=item.expected_arrival,
+        arrival_is_estimated=item.arrival_is_estimated,
     )
 
 
@@ -151,6 +153,7 @@ def _to_extra_item_view(extra: ExtraItem) -> ExtraItemView:
         unit_price=extra.unit_price,
         subtotal=extra.subtotal,
         expected_arrival=extra.expected_arrival,
+        arrival_is_estimated=extra.arrival_is_estimated,
     )
 
 
@@ -163,6 +166,7 @@ def _to_late_item_view(late: LateItem) -> LateItemView:
         expected_arrival=late.expected_arrival,
         days_late=late.days_late,
         refs=late.refs,
+        arrival_is_estimated=late.arrival_is_estimated,
     )
 
 

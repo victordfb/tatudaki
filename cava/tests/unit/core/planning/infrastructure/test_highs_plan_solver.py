@@ -30,7 +30,7 @@ from cava.core.planning.domain.coupon import (
     FreeShipping,
     PercentOff,
 )
-from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
+from cava.core.planning.domain.offer import FeeCharge, Offer, OfferId, ShippingRule
 from cava.core.planning.domain.plan_problem import (
     Allocation,
     CouponUse,
@@ -142,16 +142,31 @@ def shipping_with_thresholds(*rules: tuple[OrderGroup, str, str | None]) -> tupl
     )
 
 
+def shipping_with_charges(
+    *rules: tuple[OrderGroup, str, str | None, FeeCharge],
+) -> tuple[ShippingRule, ...]:
+    return tuple(
+        ShippingRule(group, Money.of(fee), None if threshold is None else Money.of(threshold), charge)
+        for group, fee, threshold, charge in rules
+    )
+
+
 def pay_now(problem: PlanProblem, solution: PlanSolution) -> Money:
     items_by_group: dict[OrderGroup, Decimal] = {}
+    units_by_group: dict[OrderGroup, int] = {}
     for each in solution.allocations:
         offer = problem.offer(each.offer_id)
         items_by_group[offer.order_group] = (
             items_by_group.get(offer.order_group, Decimal(0))
             + offer.unit_prices[each.payment_method].amount * each.units.units
         )
+        units_by_group[offer.order_group] = units_by_group.get(offer.order_group, 0) + each.units.units
     shipping_fees = sum(
-        (problem.shipping_for(group, Money(items)).amount for group, items in items_by_group.items()), Decimal(0)
+        (
+            problem.shipping_for(group, Money(items), units_by_group[group]).amount
+            for group, items in items_by_group.items()
+        ),
+        Decimal(0),
     )
     return Money(sum(items_by_group.values(), Decimal(0)) + shipping_fees)
 
@@ -806,6 +821,129 @@ def test_the_threshold_and_a_free_shipping_coupon_waive_the_fee_once() -> None:
     assert order.shipping == Money.zero()
     assert order.free_shipping_coupon is None
     assert order.total == Money.of("1000.00")
+
+
+@pytest.mark.parametrize(
+    ("units", "expected_allocations", "expected_pay_now"),
+    [(1, (allocation(1, "pichau-ssd", 1),), "110.00"), (3, (allocation(1, "kabum-ssd", 3),), "327.00")],
+    ids=["1 unit at Pichau", "3 units at Kabum"],
+)
+def test_a_per_item_fee_changes_where_to_buy(
+    units: int, expected_allocations: tuple[Allocation, ...], expected_pay_now: str
+) -> None:
+    problem = built(
+        [a_line(1, "SSD", units, "ssd")],
+        [
+            an_offer("pichau-ssd", "ssd", PICHAU, card("100.00")),
+            an_offer("kabum-ssd", "ssd", KABUM, card("105.00")),
+        ],
+        shipping_with_charges(
+            (PICHAU, "10.00", None, FeeCharge.PER_ITEM),
+            (KABUM, "12.00", None, FeeCharge.PER_ORDER),
+        ),
+    )
+
+    solution = solved(problem)
+
+    assert solution.allocations == expected_allocations
+    assert pay_now(problem, solution) == Money.of(expected_pay_now)
+    assert plan_of(problem, solution).pay_now == Money.of(expected_pay_now)
+
+
+@pytest.mark.parametrize(("units", "expected_pay_now"), [(1, "110.00"), (3, "300.00")])
+def test_a_per_item_fee_is_waived_at_the_free_shipping_threshold(units: int, expected_pay_now: str) -> None:
+    problem = built(
+        [a_line(1, "SSD", units, "ssd")],
+        [
+            an_offer("pichau-ssd", "ssd", PICHAU, card("100.00")),
+            an_offer("kabum-ssd", "ssd", KABUM, card("105.00")),
+        ],
+        shipping_with_charges(
+            (PICHAU, "10.00", "300.00", FeeCharge.PER_ITEM),
+            (KABUM, "12.00", None, FeeCharge.PER_ORDER),
+        ),
+    )
+
+    solution = solved(problem)
+
+    assert solution.allocations == (allocation(1, "pichau-ssd", units),)
+    assert pay_now(problem, solution) == Money.of(expected_pay_now)
+    assert plan_of(problem, solution).source_orders[0].shipping == (Money.zero() if units == 3 else Money.of("10.00"))
+
+
+@pytest.mark.parametrize(
+    ("verification", "expected_uses", "expected_optimistic_uses", "expected_pay_now", "expected_optimistic_pay_now"),
+    [
+        (
+            CouponVerification.VERIFIED,
+            (use(KABUM, "FRETEGRATIS"),),
+            None,
+            "200.00",
+            "200.00",
+        ),
+        (
+            CouponVerification.UNVERIFIED,
+            (),
+            (use(KABUM, "FRETEGRATIS"),),
+            "220.00",
+            "200.00",
+        ),
+    ],
+    ids=["verified", "unverified"],
+)
+def test_a_free_shipping_coupon_waives_the_whole_per_item_fee(
+    verification: CouponVerification,
+    expected_uses: tuple[CouponUse, ...],
+    expected_optimistic_uses: tuple[CouponUse, ...] | None,
+    expected_pay_now: str,
+    expected_optimistic_pay_now: str,
+) -> None:
+    problem = built_with_coupons(
+        [a_line(1, "SSD", 2, "ssd")],
+        [
+            an_offer("kabum-ssd", "ssd", KABUM, card("100.00")),
+            an_offer("pichau-ssd", "ssd", PICHAU, card("125.00")),
+        ],
+        shipping_with_charges(
+            (KABUM, "10.00", None, FeeCharge.PER_ITEM),
+            (PICHAU, "0.00", None, FeeCharge.PER_ORDER),
+        ),
+        [a_coupon("FRETEGRATIS", KABUM, FreeShipping(), verification=verification)],
+    )
+
+    solution = solved(problem)
+    plan = plan_of(problem, solution)
+
+    assert solution.allocations == (allocation(1, "kabum-ssd", 2),)
+    assert solution.coupon_uses == expected_uses
+    assert solution.optimistic_coupon_uses == expected_optimistic_uses
+    assert plan.source_orders[0].shipping == (
+        Money.zero() if verification is CouponVerification.VERIFIED else Money.of("20.00")
+    )
+    assert (plan.pay_now, plan.optimistic_pay_now) == (
+        Money.of(expected_pay_now),
+        Money.of(expected_optimistic_pay_now),
+    )
+
+
+def test_an_extra_reaches_the_threshold_under_a_per_item_fee() -> None:
+    problem = built_with_coupons(
+        [a_line(1, "Cooler", 2, "cooler", cap=0)],
+        [
+            an_offer("kabum-cooler", "cooler", KABUM, card("100.00")),
+            an_offer("kabum-pasta", "pasta", KABUM, card("15.00")),
+        ],
+        shipping_with_charges((KABUM, "10.00", "210.00", FeeCharge.PER_ITEM)),
+        [],
+        useful_extras=(PASTA,),
+    )
+
+    solution = solved(problem)
+    plan = plan_of(problem, solution)
+
+    assert solution.allocations == (allocation(1, "kabum-cooler", 2), extra_allocation("kabum-pasta"))
+    assert plan.source_orders[0].shipping == Money.zero()
+    assert plan.real_total == Money.of("215.00")
 
 
 def kabum_verified_and_pichau_unverified_coupons() -> PlanProblem:
@@ -1758,7 +1896,9 @@ def test_the_optimistic_total_equals_the_primary_one_without_an_optimistic_solut
     assert plan.optimistic_real_total == plan.real_total == Money.of("295.00")
 
 
-def fifty_lines_and_five_hundred_offers() -> tuple[list[Line], list[Offer], tuple[ShippingRule, ...]]:
+def fifty_lines_and_five_hundred_offers(
+    *, charge: FeeCharge = FeeCharge.PER_ORDER
+) -> tuple[list[Line], list[Offer], tuple[ShippingRule, ...]]:
     draw = random.Random(1)
     groups = [OrderGroup(f"Fonte {number}") for number in range(8)]
     lines = [a_line(number, f"Item {number}", draw.randint(1, 4), f"item-{number}") for number in range(1, 51)]
@@ -1770,8 +1910,11 @@ def fifty_lines_and_five_hundred_offers() -> tuple[list[Line], list[Offer], tupl
             prices = pix_and_card(f"{price * 0.92:.2f}", f"{price:.2f}")
             product = line.accepted_products[0].value
             offers.append(an_offer(f"{product}-{number}", product, draw.choice(groups), prices))
-    rules = shipping_with_thresholds(
-        *((group, f"{draw.randint(15, 60)}.00", draw.choice(["299.00", "999.00", "2999.00"])) for group in groups)
+    rules = shipping_with_charges(
+        *(
+            (group, f"{draw.randint(15, 60)}.00", draw.choice(["299.00", "999.00", "2999.00"]), charge)
+            for group in groups
+        )
     )
     return lines, offers, rules
 
@@ -1786,6 +1929,19 @@ def test_fifty_lines_and_five_hundred_offers_with_thresholds_are_solved_within_t
     assert len(problem.offers) == 500
     assert solution.proven_optimal is True
     assert elapsed_seconds < TIME_LIMIT.total_seconds()
+
+
+def test_fifty_lines_and_five_hundred_offers_with_per_item_fees_are_solved_within_the_target() -> None:
+    problem = built(*fifty_lines_and_five_hundred_offers(charge=FeeCharge.PER_ITEM))
+
+    started_at = time.perf_counter()
+    solution = solved(problem)
+    elapsed_seconds = time.perf_counter() - started_at
+
+    assert len(problem.offers) == 500
+    assert solution.proven_optimal is True
+    assert elapsed_seconds < TIME_LIMIT.total_seconds()
+    assert plan_of(problem, solution).pay_now == pay_now(problem, solution)
 
 
 DEADLINE = date(2027, 1, 15)
@@ -2201,7 +2357,10 @@ def a_random_small_problem(seed: int, *, contested: bool) -> PlanProblem:
         arrives = days_after(draw.choice([-1, 0, 1, 2, 4]))
         group = draw.choice((KABUM, PICHAU))
         offers.append(an_offer(f"{product}-{number}", product, group, prices, stock=stock, arrives=arrives))
-    rules = shipping_with_thresholds((KABUM, "15.00", "100.00"), (PICHAU, "10.00", "80.00"))
+    rules = shipping_with_charges(
+        (KABUM, "15.00", "100.00", FeeCharge.PER_ITEM if seed % 2 else FeeCharge.PER_ORDER),
+        (PICHAU, "10.00", "80.00", FeeCharge.PER_ITEM if seed % 3 == 0 else FeeCharge.PER_ORDER),
+    )
     return built_with_coupons(lines, offers, rules, [], deadline=draw.choice([None, DEADLINE]))
 
 

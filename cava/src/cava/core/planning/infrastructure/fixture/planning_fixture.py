@@ -22,7 +22,7 @@ from cava.core.planning.domain.coupon import (
     FreeShipping,
     PercentOff,
 )
-from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
+from cava.core.planning.domain.offer import FeeCharge, Offer, OfferId, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.shopping_list import DEFAULT_EXTRA_UNITS_CAP
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, ProductId
 from cava.core.planning.infrastructure.in_memory import (
@@ -205,12 +205,21 @@ def _useful_extra_from(value: Any, where: str) -> UsefulExtraItem:
 
 
 def _shipping_rule_from(value: Any, where: str) -> ShippingRule:
-    group = _object(value, where, required={"source", "shipping_fee"}, optional={"seller", "free_shipping_threshold"})
+    group = _object(
+        value,
+        where,
+        required={"source", "shipping_fee"},
+        optional={"seller", "free_shipping_threshold", "charge"},
+    )
     threshold_text = _optional_str(group, "free_shipping_threshold", where)
+    charge_text = _optional_str(group, "charge", where)
     return ShippingRule(
         order_group=OrderGroup(_require_str(group, "source", where), _optional_str(group, "seller", where)),
         fee=Money.of(_require_str(group, "shipping_fee", where)),
         free_shipping_threshold=None if threshold_text is None else Money.of(threshold_text),
+        charge=FeeCharge.PER_ORDER
+        if charge_text is None
+        else _enum_member(FeeCharge, charge_text, f"charge in {where}"),
     )
 
 

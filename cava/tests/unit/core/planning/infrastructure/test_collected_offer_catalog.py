@@ -32,8 +32,9 @@ from cava.core.planning.domain.plan_problem import (
     UnfulfillableReason,
 )
 from cava.core.planning.domain.shopping_list import Line
+from cava.core.planning.domain.source_shipping import SourceShippingRate
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, ProductId, Quantity
-from cava.core.planning.infrastructure.collected_offer_catalog import CollectedOfferCatalog, SourceShippingRate
+from cava.core.planning.infrastructure.collected_offer_catalog import CollectedOfferCatalog
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE
 from cava.core.shared_kernel.money import Money
 from cava.core.shared_kernel.result import Err, Ok, Result

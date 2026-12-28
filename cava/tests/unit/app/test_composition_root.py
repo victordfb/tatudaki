@@ -33,7 +33,7 @@ from cava.core.identification.infrastructure.persistence.sqlite_product_reposito
 from cava.core.planning.application.commands.create_buy_plan import CreateBuyPlan, InvalidShoppingList, ShoppingListLine
 from cava.core.planning.application.queries.get_plan import GetPlan, PlanNotFound
 from cava.core.planning.application.queries.list_plans import ListPlans
-from cava.core.planning.infrastructure.collected_offer_catalog import SourceShippingRate
+from cava.core.planning.domain.source_shipping import SourceShippingRate
 from cava.core.planning.infrastructure.in_memory import (
     InMemoryCashbackCatalog,
     InMemoryCouponCatalog,

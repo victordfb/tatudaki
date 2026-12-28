@@ -135,9 +135,9 @@ Shipping is per **order** (one per store, or per seller on marketplaces), not pe
 2. **Rule:** fixed fee, free above R$ X, or fee per item / weight band.
 3. **Estimate table** from past orders, until real quotes exist.
 
-**Today (M2-7):** plans from collected data use one configured rate per source: a fee and an optional free-shipping threshold, charged to each order of that source. There is no default, so a plan that could buy at a source without a rate is refused. Real quotes (#24, #25) will replace the rates.
+**Today (M2-11):** plans from collected data choose each order group's shipping terms by basis, in fixed order: a real quote (none yet; #25), else the source's **rule** (a fee per order or per item, with an optional free-shipping threshold; a per-item fee multiplies every unit of the order, extras included), else the source's **estimate** table entry (fee, handling days and shipping days). The rules and estimates come from a hand-edited settings JSON file that also holds the workshop CEP. There is no default, so a plan that could buy at a source with none of the three is refused. Every order records which basis it used, even when shipping is free. #25 remains to supply real quotes.
 
-Delivery time is stored too (seller handling + shipping days to the workshop CEP, turned into a calendar date), so every offer has an **expected arrival date** and a plan can respect a **deadline** (§10b). Collected offers have no arrival date until #25, so until then a plan with a deadline cannot buy them.
+Delivery time: every collected offer has an **expected arrival date** = handling days from the estimate row + shipping days for the workshop CEP (from the quote when it states them, else from the estimate row), counted once from the next business day after the snapshot's São Paulo date. An arrival whose shipping days come from the estimate row is marked **estimated**; rules carry no days, so until #25 every arrival of a collected offer is estimated. Estimated arrivals satisfy a **deadline** like any other (§10b), and without an estimate row an offer has no arrival date.
 
 ---
 
@@ -175,7 +175,7 @@ At TatuDaki's size (tens of items, tens of sources, hundreds of offers) it solve
 - `L` shopping list lines; line `l` needs `q_l` units, accepts products `P_l`, and has `used_allowed_l`. The list may have a deadline `D`.
 - `O` offers; offer `o` has product `p(o)`, condition, order group `g(o)` (a store, or a seller on a marketplace), stock/limit `u_o`.
 - `M` payment methods (PIX, card...); `c_{o,m}` unit price of offer `o` paid with `m` (missing = not allowed).
-- `G` order groups; group `g` has shipping rule (fee `f_g`, free-shipping threshold `T_g`, or a quote).
+- `G` order groups; group `g` has shipping terms from its rule: a fee `f_g` charged per order or per unit, an optional free-shipping threshold `T_g`, or a quote.
 - `C` coupons; coupon `k` belongs to group `g(k)`, has eligible offers `E_k`, percent `r_k` or fixed value `v_k`, minimum `min_k`, cap `cap_k`, stackable flag.
 - Cashback rule per group: rate `b_g`, cap `bcap_g`.
 
@@ -195,7 +195,7 @@ At TatuDaki's size (tens of items, tens of sources, hundreds of offers) it solve
 **Helper expressions**
 - Subtotal: `S[g] = Σ c_{o,m} · x[l,o,m]` over offers of `g`.
 - Eligible subtotal for coupon `k`: `S_k = Σ c_{o,m} · x[l,o,m]` over `o ∈ E_k`.
-- Shipping: `ship[g] = f_g · (y[g] − free[g])`.
+- Shipping: `ship[g] = f_g · (y[g] − free[g])` for a per-order fee, or `ship[g] = f_g · Σ_{l,o,m ∈ g} x[l,o,m] · (1 − free[g])` for a per-item fee. The MILP puts the per-item fee on each unit's objective and models the waiver with a continuous `waived_amount[g]` bounded by `f_g · Σ_{l,o,m ∈ g} x[l,o,m]` and by `f_g · most_units_g · free[g]`, where `most_units_g` is the fewer of the group's capacity and the list's maximum units.
 
 **Constraints**
 1. Demand: `q_l ≤ Σ_{o,m} x[l,o,m] ≤ q_l + extra_l` for each line, where `extra_l` is the line's cap of extra units, 1 by default (the solver buys an extra unit only when that lowers the total; extras beyond `q_l` are reported separately).
@@ -296,7 +296,7 @@ Both go through the same `CreateBuyPlan` use case; mode only changes what happen
 
 ### Deadline
 
-Every shopping list can carry a **deadline** (latest arrival date at the workshop). Each offer has an **expected arrival date** = seller handling time + shipping days for the workshop CEP (from the site's shipping calculator, else the source's estimate table). In the optimizer this is a filter: offers that would arrive after the deadline aren't used while the list can be bought on time (§8 exact model, constraint 10).
+Every shopping list can carry a **deadline** (latest arrival date at the workshop). Each offer has an **expected arrival date** = handling days from the source's estimate row + shipping days for the workshop CEP (from the site's shipping calculator when it states them, else from the estimate row), counted once from the next business day after the snapshot's São Paulo date. An arrival whose shipping days come from the estimate row is marked **estimated**, and it counts for a deadline and lateness exactly like any other arrival. In the optimizer this is a filter: offers that would arrive after the deadline aren't used while the list can be bought on time (§8 exact model, constraint 10).
 
 If buying on time is proven impossible, Cava still answers, with `deadline_met = false`: the plan has the least maximum lateness, then the fewest late units, then the lowest real total, and it lists the late items. The answer also lists the unfulfillable lines, if any. The store decides what to do (alert the team, warn the customer). Cava never silently drops the deadline.
 
@@ -394,7 +394,7 @@ product_gtins    (gtin, product_id)                               ← a product 
 match_decisions  (listing_id, outcome: linked/unmatched/conflict/doubtful/ignored, basis: EAN/MPN/TEXT/ANSWER, product_id, both products of a conflict, decided_at)
 review_items     (id, listing_id, status: open/answered/withdrawn, opened_at, closed_at, gtin, mpn_key, answer: same/different/new/ignore, answer_product_id)  ← one open per listing
 review_item_candidates (item_id, product_id, position, reason: EAN/MPN/TEXT/ANSWER, similarity)
-sources          (id, name, type, shipping_rule)
+sources          (id, name, type)                                  ← shipping rules, estimates and the workshop CEP live in the settings JSON file
 sellers          (id, source_id, external_id)
 listings         (id, source_id, seller_id, product_id, url, condition, max_per_customer)
 price_snapshots  (listing_id, seen_at, price_card, price_pix, stock)
@@ -402,7 +402,7 @@ coupons          (id, source_id, code, type, value, cap, min_order, eligibility,
 cashback_rules   (id, source_id, provider, percent, cap, min_order, valid_until)
 shopping_lists   (id, name, constraints, mode: purchase/quote, deadline, request_id, batch_id)
 list_lines       (list_id, quantity, acceptable product_ids, used_allowed, refs)
-plans            (id, list_id, version, created_at, pay_now, cashback, total, deadline_met, data_as_of, listings_awaiting_review, orders JSON with expected arrival per item)
+plans            (id, list_id, version, created_at, pay_now, cashback, total, deadline_met, data_as_of, listings_awaiting_review, orders JSON with shipping basis per order and expected arrival and estimated mark per item)
 purchases        (plan_id, source_order, amount_paid, tracking, placed_at)
 processed_msgs   (message_id, processed_at)                       ← idempotent consumer
 outbox           (id, topic, key, payload, created_at, published_at)

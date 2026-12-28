@@ -39,6 +39,8 @@ NEW_COLUMNS = {
     "single_store_total",
     "cheapest_per_item_total",
     "listings_awaiting_review",  # of a later migration, which the downgrade also undoes
+    "shipping_basis",  # of a later migration, which the downgrade also undoes
+    "arrival_is_estimated",  # of a later migration, which the downgrade also undoes
 }
 KEPT_TABLES = (
     "shopping_lists",

@@ -257,12 +257,8 @@ class PlanProblem:
                 return rule
         raise KeyError(order_group)
 
-    def shipping_fee_for(self, order_group: OrderGroup) -> Money:
-        """The fee charged when the order stays below its free-shipping threshold."""
-        return self.shipping_rule_for(order_group).fee
-
-    def shipping_for(self, order_group: OrderGroup, items_subtotal: Money) -> Money:
-        return self.shipping_rule_for(order_group).shipping_for(items_subtotal)
+    def shipping_for(self, order_group: OrderGroup, items_subtotal: Money, units: int) -> Money:
+        return self.shipping_rule_for(order_group).shipping_for(items_subtotal, units)
 
     def offer(self, offer_id: OfferId) -> Offer:
         for candidate in self.offers:

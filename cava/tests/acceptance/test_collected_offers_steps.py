@@ -31,14 +31,15 @@ from cava.core.planning.application.commands.create_buy_plan import (
     ShoppingListLine,
 )
 from cava.core.planning.application.queries.get_plan import BuyPlanView, GetPlan
-from cava.core.planning.infrastructure.collected_offer_catalog import SourceShippingRate
+from cava.core.planning.domain.offer import FeeCharge
+from cava.core.planning.domain.source_shipping import SourceShippingEstimate, SourceShippingRate
 from cava.core.planning.infrastructure.in_memory import InMemoryCashbackCatalog, InMemoryCouponCatalog
 from cava.core.shared_kernel.clock import BUSINESS_TIME_ZONE, FakeClock
 from cava.core.shared_kernel.messaging import Mediator, NoHandlerRegistered
 from cava.core.shared_kernel.money import Money
 from cava.core.shared_kernel.result import Err, Ok, Result
 
-scenarios("collected_offers.feature")
+scenarios("collected_offers.feature", "shipping.feature")
 
 SEARCH = "peças"
 SOURCES = {
@@ -63,6 +64,7 @@ class World:
     rates: dict[str, SourceShippingRate] = field(
         default_factory=lambda: {name: SourceShippingRate(name, NO_FEE) for name in SOURCES}
     )
+    estimates: dict[str, SourceShippingEstimate] = field(default_factory=dict)
     products: dict[str, tuple[ProductId, str]] = field(default_factory=dict)  # by name: the id and the EAN
     runs: tuple[SourceRunOutcome, ...] = ()
     result: Result[BuyPlanCreated, CreateBuyPlanError | NoHandlerRegistered] | None = None
@@ -81,7 +83,9 @@ class World:
         if self._open is None:
             engine = create_database_engine(self.database_file)
             upgrade_database(engine)
-            catalog = build_collected_offer_catalog(engine, SOURCES.values(), self.rates.values())
+            catalog = build_collected_offer_catalog(
+                engine, SOURCES.values(), self.rates.values(), self.estimates.values()
+            )
             mediator = build_mediator(
                 engine=engine,
                 clock=self.clock,
@@ -155,6 +159,24 @@ def products(world: World, names: str) -> None:
 def shipping_costs(world: World, fee: str, source: str, threshold: str | None) -> None:
     free_from = None if threshold is None else Money.of(threshold)
     world.rates[source] = SourceShippingRate(source, Money.of(fee), free_from)
+
+
+@given(
+    parsers.re(r"shipping costs (?P<fee>[\d.]+) per item at (?P<source>[\w ]+?)(, free from (?P<threshold>[\d.]+))?$")
+)
+def shipping_costs_per_item(world: World, fee: str, source: str, threshold: str | None) -> None:
+    free_from = None if threshold is None else Money.of(threshold)
+    world.rates[source] = SourceShippingRate(source, Money.of(fee), free_from, FeeCharge.PER_ITEM)
+
+
+@given(
+    parsers.re(
+        r"(?P<source>[\w ]+?) estimates shipping at (?P<fee>[\d.]+) with (?P<handling>\d+) business days of handling "
+        r"and (?P<shipping>\d+) of shipping$"
+    )
+)
+def shipping_estimate(world: World, source: str, fee: str, handling: str, shipping: str) -> None:
+    world.estimates[source] = SourceShippingEstimate(source, Money.of(fee), int(handling), int(shipping))
 
 
 @given(parsers.parse("{source} has no shipping rate"))
@@ -321,6 +343,33 @@ def every_item_has_its_listing(world: World) -> None:
             source_id = SOURCES[order.source].source_id
             seller = source_id.value if order.seller is None else listing.seller.external_id
             assert listing.key == ListingKey(source_id, seller, listing.external_id)
+
+
+@then(parsers.re(r'the (?P<order>[\w ]+?) order has shipping (?P<fee>[\d.]+) with basis "(?P<basis>\w+)"$'))
+def the_order_shipping_and_basis(world: World, order: str, fee: str, basis: str) -> None:
+    [found] = [placed for placed in world.view().source_orders if placed.display_name == order]
+    assert (found.shipping, found.shipping_basis) == (Money.of(fee), basis)
+
+
+@then(parsers.re(r'the expected arrival of "(?P<label>[^"]+)" is (?P<day>\S+), marked as (?P<mark>estimated|quoted)$'))
+def the_expected_arrival(world: World, label: str, day: str, mark: str) -> None:
+    [item] = [item for order in world.view().source_orders for item in order.items if item.line_label == label]
+    assert (item.expected_arrival, item.arrival_is_estimated) == (date.fromisoformat(day), mark == "estimated")
+
+
+@then("the deadline is met")
+def the_deadline_is_met(world: World) -> None:
+    view = world.view()
+    assert (view.deadline_met, view.late_items) == (True, ())
+
+
+@then(parsers.parse('the deadline is missed and "{label}" is {days:d} day late, marked as estimated'))
+def the_deadline_is_missed(world: World, label: str, days: int) -> None:
+    view = world.view()
+    assert view.deadline_met is False
+    assert [(late.label, late.days_late, late.arrival_is_estimated) for late in view.late_items] == [
+        (label, days, True)
+    ]
 
 
 @then(parsers.parse('the plan is refused because "{group}" has no shipping fee, and nothing is saved'))

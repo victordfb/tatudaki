@@ -13,7 +13,7 @@ from cava.core.planning.domain.coupon import (
     CouponPriceBaseRule,
     CouponVerification,
 )
-from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
+from cava.core.planning.domain.offer import FeeCharge, Offer, OfferId, PixDiscountRule, ShippingRule
 from cava.core.planning.domain.plan_problem import (
     MissingShippingRules,
     PlanProblem,
@@ -156,15 +156,6 @@ def test_problem_keeps_only_candidate_offers_and_sorts_them_per_line() -> None:
         problem.offer(OfferId("kabum-gpu"))
 
 
-def test_shipping_fee_lookup() -> None:
-    rules = (ShippingRule(KABUM, Money.of("25.00")), ShippingRule(PICHAU, Money.zero()))
-    problem = built([a_line(1, "SSD", "ssd")], [an_offer("kabum-ssd", "ssd", KABUM)], rules)
-
-    assert problem.shipping_fee_for(KABUM) == Money.of("25.00")
-    with pytest.raises(KeyError):
-        problem.shipping_fee_for(ML_XYZ)
-
-
 def test_shipping_rule_lookup_keeps_the_free_shipping_threshold() -> None:
     kabum_rule = ShippingRule(KABUM, Money.of("25.00"), Money.of("300.00"))
     problem = built([a_line(1, "SSD", "ssd")], [an_offer("kabum-ssd", "ssd", KABUM)], (kabum_rule,))
@@ -180,7 +171,24 @@ def test_shipping_for_applies_the_group_free_shipping_threshold(items_subtotal: 
     rules = (ShippingRule(KABUM, Money.of("25.00"), Money.of("300.00")),)
     problem = built([a_line(1, "SSD", "ssd")], [an_offer("kabum-ssd", "ssd", KABUM)], rules)
 
-    assert problem.shipping_for(KABUM, Money.of(items_subtotal)) == Money.of(expected_shipping)
+    assert problem.shipping_for(KABUM, Money.of(items_subtotal), 1) == Money.of(expected_shipping)
+
+
+@pytest.mark.parametrize(
+    ("items_subtotal", "expected_shipping"), [("299.99", "30.00"), ("300.00", "0.00"), ("500.00", "0.00")]
+)
+def test_shipping_for_multiplies_a_per_item_fee_by_the_order_units(items_subtotal: str, expected_shipping: str) -> None:
+    rules = (ShippingRule(KABUM, Money.of("10.00"), Money.of("300.00"), FeeCharge.PER_ITEM),)
+    problem = built([a_line(1, "SSD", "ssd")], [an_offer("kabum-ssd", "ssd", KABUM)], rules)
+
+    assert problem.shipping_for(KABUM, Money.of(items_subtotal), 3) == Money.of(expected_shipping)
+
+
+def test_shipping_for_an_order_group_without_a_rule_is_a_key_error() -> None:
+    problem = built([a_line(1, "SSD", "ssd")], [an_offer("kabum-ssd", "ssd", KABUM)], free_shipping(KABUM))
+
+    with pytest.raises(KeyError):
+        problem.shipping_for(ML_XYZ, Money.of("100.00"), 1)
 
 
 def test_pix_rules_price_only_the_offers_of_their_source() -> None:

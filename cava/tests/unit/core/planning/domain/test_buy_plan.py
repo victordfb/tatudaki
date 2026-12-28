@@ -28,7 +28,7 @@ from cava.core.planning.domain.coupon import (
     FreeShipping,
     PercentOff,
 )
-from cava.core.planning.domain.offer import Offer, OfferId, ShippingRule
+from cava.core.planning.domain.offer import FeeCharge, Offer, OfferId, ShippingBasis, ShippingRule
 from cava.core.planning.domain.plan_problem import (
     Allocation,
     CouponUse,
@@ -61,6 +61,7 @@ def an_offer(
     per_customer_limit: int | None = None,
     seen_at: datetime = NOW,
     expected_arrival: date | None = None,
+    arrival_is_estimated: bool = False,
 ) -> Offer:
     return Offer(
         offer_id=OfferId(offer_id),
@@ -72,6 +73,7 @@ def an_offer(
         per_customer_limit=per_customer_limit,
         seen_at=seen_at,
         expected_arrival=expected_arrival,
+        arrival_is_estimated=arrival_is_estimated,
     )
 
 
@@ -1854,3 +1856,154 @@ def test_the_cheapest_offer_per_item_may_be_as_late_as_the_plan_but_not_later(
     plan = plan_of(shopping_list, problem, allocate(1, bought, 1))
 
     assert plan.cheapest_per_item_total == Money.of(expected_baseline)
+
+
+def test_a_per_item_fee_counts_every_unit_extras_included() -> None:
+    shopping_list = a_shopping_list(LineDraft("SSD 1TB", 2, ("ssd-1tb",), False, ("ref-ssd",)))
+    rule = ShippingRule(KABUM, Money.of("10.00"), charge=FeeCharge.PER_ITEM)
+    offer = an_offer("kabum-ssd-1tb", "ssd-1tb", KABUM, {CARD: "100.00"})
+    problem = a_problem(shopping_list, [offer], [rule])
+
+    plan = plan_of(shopping_list, problem, allocate(1, "kabum-ssd-1tb", 3))
+
+    [order] = plan.source_orders
+    assert [item.quantity for item in order.items] == [Quantity(2)]
+    assert [extra.quantity for extra in order.extras] == [Quantity(1)]
+    assert order.shipping == Money.of("30.00")
+    assert order.total == Money.of("330.00")
+    assert order.shipping_basis is ShippingBasis.RULE
+
+
+def test_a_free_shipping_coupon_waives_the_whole_per_item_fee() -> None:
+    shopping_list = a_shopping_list(LineDraft("SSD 1TB", 2, ("ssd-1tb",), False, ()))
+    rule = ShippingRule(KABUM, Money.of("10.00"), charge=FeeCharge.PER_ITEM)
+    offer = an_offer("kabum-ssd-1tb", "ssd-1tb", KABUM, {CARD: "100.00"})
+    coupon = a_coupon("FRETEGRATIS", FreeShipping(), KABUM)
+    problem = a_coupon_problem(shopping_list, [offer], [coupon], shipping_rules=[rule])
+
+    plan = plan_with_coupons(shopping_list, problem, [allocate(1, "kabum-ssd-1tb", 2)], [(KABUM, "FRETEGRATIS")])
+
+    order = plan.source_orders[0]
+    assert order.shipping == Money.zero()
+    assert order.free_shipping_coupon == CouponCode("FRETEGRATIS")
+    assert order.total == Money.of("200.00")
+    assert order.shipping_basis is ShippingBasis.RULE
+
+
+def test_an_order_free_by_threshold_keeps_the_basis_of_its_terms() -> None:
+    shopping_list = a_shopping_list(LineDraft("SSD 1TB", 1, ("ssd-1tb",), False, ()))
+    rule = ShippingRule(KABUM, Money.of("10.00"), Money.of("300.00"), FeeCharge.PER_ITEM, ShippingBasis.ESTIMATE)
+    offer = an_offer("kabum-ssd-1tb", "ssd-1tb", KABUM, {CARD: "310.00"})
+    problem = a_problem(shopping_list, [offer], [rule])
+
+    plan = plan_of(shopping_list, problem, allocate(1, "kabum-ssd-1tb", 1))
+
+    order = plan.source_orders[0]
+    assert order.shipping == Money.zero()
+    assert order.shipping_basis is ShippingBasis.ESTIMATE
+
+
+def test_each_order_shows_the_basis_of_the_shipping_terms_it_used() -> None:
+    shopping_list = a_shopping_list(
+        LineDraft("Ryzen 5 7600", 1, ("ryzen-5-7600",), False, ()),
+        LineDraft("SSD 1TB", 1, ("ssd-1tb",), False, ()),
+    )
+    offers = [
+        an_offer("kabum-ryzen-5-7600", "ryzen-5-7600", KABUM, {CARD: "1049.00"}),
+        an_offer("pichau-ssd-1tb", "ssd-1tb", PICHAU, {CARD: "500.00"}),
+    ]
+    rules = [
+        ShippingRule(KABUM, Money.of("29.90"), basis=ShippingBasis.RULE),
+        ShippingRule(PICHAU, Money.of("45.00"), basis=ShippingBasis.ESTIMATE),
+    ]
+    problem = a_problem(shopping_list, offers, rules)
+
+    plan = plan_of(shopping_list, problem, allocate(1, "kabum-ryzen-5-7600", 1), allocate(2, "pichau-ssd-1tb", 1))
+
+    assert [(order.order_group, order.shipping, order.shipping_basis) for order in plan.source_orders] == [
+        (KABUM, Money.of("29.90"), ShippingBasis.RULE),
+        (PICHAU, Money.of("45.00"), ShippingBasis.ESTIMATE),
+    ]
+
+
+def test_an_order_created_without_a_basis_has_none() -> None:
+    order = SourceOrder(KABUM, (a_planned_item("kabum-ssd", CARD),), Money.zero())
+
+    assert order.shipping_basis is None
+
+
+def test_late_items_keep_the_estimated_arrival_mark_of_their_offer() -> None:
+    shopping_list = a_list_with_extras(PASTA_DRAFT, lines=(LineDraft("Fan", 2, ("fan",), False, ("pc-1",)),))
+    late = date(2027, 1, 18)  # 3 days after the 15 Jan deadline
+    offers = [
+        an_offer("kabum-fan", "fan", KABUM, {CARD: "20.00"}, stock=1, expected_arrival=late, arrival_is_estimated=True),
+        an_offer("pichau-fan", "fan", PICHAU, {CARD: "30.00"}, expected_arrival=late),
+        an_offer("kabum-pasta", "pasta", KABUM, {CARD: "25.00"}, expected_arrival=DEADLINE, arrival_is_estimated=True),
+    ]
+    problem = a_deadline_problem(shopping_list, offers, DEADLINE)
+
+    plan = plan_of(
+        shopping_list, problem, allocate(1, "kabum-fan", 1), allocate(1, "pichau-fan", 1), allocate_extra("kabum-pasta")
+    )
+
+    assert [(late.offer_id.value, late.days_late, late.arrival_is_estimated) for late in plan.late_items] == [
+        ("kabum-fan", 3, True),
+        ("pichau-fan", 3, False),
+    ]
+    assert [
+        (item.offer_id.value, item.arrival_is_estimated) for order in plan.source_orders for item in order.items
+    ] == [("kabum-fan", True), ("pichau-fan", False)]
+    assert [
+        (extra.offer_id.value, extra.arrival_is_estimated) for order in plan.source_orders for extra in order.extras
+    ] == [("kabum-pasta", True)]
+
+
+def test_planned_items_keep_whether_their_arrival_is_estimated() -> None:
+    shopping_list = a_list_with_extras(PASTA_DRAFT, lines=(LineDraft("SSD 1TB", 1, ("ssd-1tb",), False, ()),))
+    arrival = date(2026, 12, 30)
+    offers = [
+        an_offer(
+            "kabum-ssd-1tb", "ssd-1tb", KABUM, {CARD: "480.00"}, expected_arrival=arrival, arrival_is_estimated=True
+        ),
+        an_offer("kabum-pasta", "pasta", KABUM, {CARD: "25.00"}, expected_arrival=date(2026, 12, 24)),
+    ]
+    problem = an_extras_problem(shopping_list, offers, [ShippingRule(KABUM, Money.zero())])
+
+    plan = plan_of(shopping_list, problem, allocate(1, "kabum-ssd-1tb", 1), allocate_extra("kabum-pasta"))
+
+    order = plan.source_orders[0]
+    assert [(item.expected_arrival, item.arrival_is_estimated) for item in order.items] == [(arrival, True)]
+    assert [(extra.expected_arrival, extra.arrival_is_estimated) for extra in order.extras] == [
+        (date(2026, 12, 24), False)
+    ]
+
+
+def test_a_planned_item_cannot_be_marked_as_estimated_without_an_arrival() -> None:
+    with pytest.raises(ValueError, match="offer kabum-ssd cannot be marked as an estimated arrival without a date"):
+        PlannedItem(
+            1,
+            "SSD",
+            ProductId("ssd"),
+            OfferId("kabum-ssd"),
+            CARD,
+            Quantity(1),
+            Money.of("10.00"),
+            (),
+            None,
+            True,
+        )
+
+
+def test_an_extra_item_cannot_be_marked_as_estimated_without_an_arrival() -> None:
+    with pytest.raises(ValueError, match="offer kabum-pasta cannot be marked as an estimated arrival without a date"):
+        ExtraItem(
+            None,
+            "Pasta",
+            ProductId("pasta"),
+            OfferId("kabum-pasta"),
+            CARD,
+            Quantity(1),
+            Money.of("5.00"),
+            None,
+            True,
+        )

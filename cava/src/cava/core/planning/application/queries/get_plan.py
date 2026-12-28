@@ -19,6 +19,7 @@ class PlannedItemView:
     subtotal: Money
     refs: tuple[str, ...]
     expected_arrival: date | None = None  # None: unknown, or saved before it was recorded
+    arrival_is_estimated: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +35,7 @@ class ExtraItemView:
     unit_price: Money
     subtotal: Money
     expected_arrival: date | None = None  # None: unknown, or saved before it was recorded
+    arrival_is_estimated: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +49,7 @@ class LateItemView:
     expected_arrival: date
     days_late: int  # calendar days
     refs: tuple[str, ...] = ()  # the line's; none for extras
+    arrival_is_estimated: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +132,7 @@ class SourceOrderView:
     cashback: Money
     real_total: Money  # total - cashback, the cashback comes back later
     optimistic: OptimisticOrderView
+    shipping_basis: str | None = None  # "quote" | "rule" | "estimate"; None: saved before it was recorded
 
 
 @dataclass(frozen=True, slots=True)

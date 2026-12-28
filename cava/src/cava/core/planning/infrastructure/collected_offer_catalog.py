@@ -1,6 +1,5 @@
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass
 from uuid import UUID
 
 from cava.core.collection.application.ports.listing_repository import ListingRepository
@@ -11,25 +10,18 @@ from cava.core.collection.domain.source import Source, SourceId
 from cava.core.identification.application.ports.review_item_repository import ReviewItemRepository
 from cava.core.identification.domain.product import ProductId as IdentifiedProductId
 from cava.core.planning.domain.offer import Offer, OfferId, PixDiscountRule, ShippingRule
+from cava.core.planning.domain.source_shipping import (
+    QuotedShipping,
+    SourceShippingEstimate,
+    SourceShippingRate,
+    expected_arrival_of,
+    shipping_rule_of,
+)
 from cava.core.planning.domain.values import Condition, OrderGroup, PaymentMethod, ProductId
+from cava.core.shared_kernel.business_calendar import BusinessCalendar
 from cava.core.shared_kernel.money import Money
 
 type SellerKey = tuple[SourceId, str]
-
-
-@dataclass(frozen=True, slots=True)
-class SourceShippingRate:
-    """What each order group of a source pays for shipping, until real quotes replace it (#24, #25)."""
-
-    source: str  # the display name
-    fee: Money
-    free_shipping_threshold: Money | None = None  # None: never free by subtotal
-
-    def __post_init__(self) -> None:
-        self.rule_for(OrderGroup(self.source))  # refuses a wrong rate now, not when a plan is made
-
-    def rule_for(self, order_group: OrderGroup) -> ShippingRule:
-        return ShippingRule(order_group, self.fee, self.free_shipping_threshold)
 
 
 class CollectedOfferCatalog:
@@ -45,12 +37,17 @@ class CollectedOfferCatalog:
         review_items: ReviewItemRepository,
         sources: Iterable[Source],
         shipping_rates: Iterable[SourceShippingRate],
+        shipping_estimates: Iterable[SourceShippingEstimate] = (),
+        calendar: BusinessCalendar | None = None,
     ) -> None:
         self._listings = listings
         self._source_health = source_health
         self._review_items = review_items
         self._source_names = {source.source_id: source.name for source in sources}
-        self._rates = _rates_by_source(shipping_rates, frozenset(self._source_names.values()))
+        known_sources = frozenset(self._source_names.values())
+        self._rates = _rates_by_source(shipping_rates, known_sources)
+        self._estimates = _estimates_by_source(shipping_estimates, known_sources)
+        self._calendar = BusinessCalendar() if calendar is None else calendar
 
     def offers_for(self, product_ids: frozenset[ProductId]) -> tuple[Offer, ...]:
         listings = [
@@ -66,28 +63,48 @@ class CollectedOfferCatalog:
             and (unit_prices := _unit_prices_of(snapshot))
         ]
         order_groups = self._order_groups_of([listing for listing, _, _ in priced])
-        return tuple(
-            Offer(
-                offer_id=OfferId(str(listing.listing_id.value)),
-                product_id=ProductId(str(listing.product_id)),
-                order_group=order_groups[_seller_key_of(listing)],
-                condition=Condition(listing.condition.value),
-                unit_prices=unit_prices,
-                stock=snapshot.stock,
-                per_customer_limit=listing.per_customer_limit,
-                seen_at=snapshot.seen_at,
-                expected_arrival=None,  # unknown until delivery times are collected (#25)
+        offers = []
+        for listing, snapshot, unit_prices in priced:
+            order_group = order_groups[_seller_key_of(listing)]
+            arrival = expected_arrival_of(
+                snapshot.seen_at,
+                self._quote_for(order_group.source),
+                self._estimates.get(order_group.source),
+                self._calendar,
             )
-            for listing, snapshot, unit_prices in priced
-        )
+            offers.append(
+                Offer(
+                    offer_id=OfferId(str(listing.listing_id.value)),
+                    product_id=ProductId(str(listing.product_id)),
+                    order_group=order_group,
+                    condition=Condition(listing.condition.value),
+                    unit_prices=unit_prices,
+                    stock=snapshot.stock,
+                    per_customer_limit=listing.per_customer_limit,
+                    seen_at=snapshot.seen_at,
+                    expected_arrival=None if arrival is None else arrival.day,
+                    arrival_is_estimated=False if arrival is None else arrival.is_estimated,
+                )
+            )
+        return tuple(offers)
 
     def shipping_rules_for(self, order_groups: frozenset[OrderGroup]) -> tuple[ShippingRule, ...]:
-        """None for a source without a rate: a fee is never assumed."""
-        return tuple(
-            self._rates[group.source].rule_for(group)
-            for group in sorted(order_groups, key=lambda group: group.sort_key)
-            if group.source in self._rates
-        )
+        """Omit a source without quote, rule or estimate: a fee is never assumed (BR-COL-14)."""
+        rules = []
+        for group in sorted(order_groups, key=lambda group: group.sort_key):
+            rule = shipping_rule_of(
+                group,
+                self._quote_for(group.source),
+                self._rates.get(group.source),
+                self._estimates.get(group.source),
+            )
+            if rule is not None:
+                rules.append(rule)
+        return tuple(rules)
+
+    def _quote_for(self, source: str) -> QuotedShipping | None:
+        """The single place where #25's real quotes will enter; until then a source has none."""
+        return None
 
     def pix_rules_for(self, sources: frozenset[str]) -> tuple[PixDiscountRule, ...]:
         """None: the connectors store the PIX price that the page shows."""
@@ -130,6 +147,19 @@ def _rates_by_source(
             raise ValueError(f"two shipping rates for {rate.source}")
         rates[rate.source] = rate
     return rates
+
+
+def _estimates_by_source(
+    shipping_estimates: Iterable[SourceShippingEstimate], known_sources: frozenset[str]
+) -> dict[str, SourceShippingEstimate]:
+    estimates: dict[str, SourceShippingEstimate] = {}
+    for estimate in shipping_estimates:
+        if estimate.source not in known_sources:
+            raise ValueError(f"a shipping estimate for the unknown source {estimate.source}")
+        if estimate.source in estimates:
+            raise ValueError(f"two shipping estimates for {estimate.source}")
+        estimates[estimate.source] = estimate
+    return estimates
 
 
 def _seller_key_of(listing: Listing) -> SellerKey:
