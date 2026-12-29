@@ -6,4 +6,5 @@ SOURCE_HOMES: Mapping[str, str] = {
     "terabyte": "https://www.terabyteshop.com.br/",
     "mercado-livre": "https://www.mercadolivre.com.br/",
     "amazon-br": "https://www.amazon.com.br/",
+    "magazine-luiza": "https://www.magazineluiza.com.br/",
 }

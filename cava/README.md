@@ -28,9 +28,12 @@ uv run pytest -m live -k pichau
 uv run pytest -m live -k terabyte
 uv run pytest -m live -k mercado_livre
 uv run pytest -m live -k amazon_br
+uv run pytest -m live -k magazine_luiza
 ```
 
 Amazon BR (`amazon-br`, M9-1) is registered like the other sources, but every page layout it reads is an assumption and `shipping-settings.example.json` has no row for it: add an `Amazon BR` row to your own `shipping-settings.json`, or plans that use it fail with `MissingShippingFees`.
+
+Magazine Luiza (`magazine-luiza`, M9-2) is registered the same way, and every page layout it reads is also an assumption: add a `Magazine Luiza` row to your own `shipping-settings.json`, or plans that use it fail with `MissingShippingFees`.
 
 ## Running the app
 

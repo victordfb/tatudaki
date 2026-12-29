@@ -327,6 +327,7 @@ def test_the_homes_belong_to_each_source() -> None:
     assert "terabyte" in hosts["terabyte"]
     assert "mercadolivre" in hosts["mercado-livre"]
     assert "amazon" in hosts["amazon-br"]
+    assert "magazineluiza" in hosts["magazine-luiza"]
 
 
 def test_the_desktop_runtime_carries_a_launcher_on_the_collectors_profile_folder(tmp_path: Path) -> None:

@@ -41,6 +41,10 @@ from cava.core.collection.infrastructure.browser.browser_settings import Browser
 from cava.core.collection.infrastructure.browser.playwright_source_connectors import PlaywrightSourceConnectors
 from cava.core.collection.infrastructure.connectors.amazon_br.amazon_br_connector import AMAZON_BR, AmazonBrConnector
 from cava.core.collection.infrastructure.connectors.kabum.kabum_connector import KABUM, KabumConnector
+from cava.core.collection.infrastructure.connectors.magazine_luiza.magazine_luiza_connector import (
+    MAGAZINE_LUIZA,
+    MagazineLuizaConnector,
+)
 from cava.core.collection.infrastructure.connectors.mercado_livre.mercado_livre_connector import (
     MERCADO_LIVRE,
     MercadoLivreConnector,
@@ -366,6 +370,7 @@ def build_source_connectors(settings: BrowserSettings, clock: Clock) -> SourceCo
         TERABYTE: TerabyteConnector,
         MERCADO_LIVRE: MercadoLivreConnector,
         AMAZON_BR: AmazonBrConnector,
+        MAGAZINE_LUIZA: MagazineLuizaConnector,
     }
     return PlaywrightSourceConnectors(settings, clock, connectors)
 

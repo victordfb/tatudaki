@@ -77,7 +77,7 @@ One **connector** per source. A connector knows how to read its source and turn 
 
 Plus, per source, its **shipping rules** (§7).
 
-**First sources:** Kabum, Pichau, Terabyte, Mercado Livre. Then Amazon BR (M9-1, built; its page layouts are assumptions until observed), Magazine Luiza, OLX and others. A new source works for every kind of product.
+**First sources:** Kabum, Pichau, Terabyte, Mercado Livre. Then Amazon BR (M9-1) and Magazine Luiza (M9-2), both built (their page layouts are assumptions until observed), OLX and others. A new source works for every kind of product.
 
 **How we collect (MVP): browser scraping with Playwright.** The app opens a real browser (Chromium), runs searches, reads product pages, and uses each site's shipping calculator with the workshop CEP, a Cava setting. Rules:
 - Slow and polite: at least 3 s between pages per source, one page at a time per source, caching of pages that didn't change.
@@ -438,7 +438,7 @@ alerts           (id, type, payload, created_at, seen)
 | 7 | **Monitor**: 5×/day schedule, tray, history, in-app + Windows alerts | Alert fires when a saved list gets cheaper |
 | 8 | **Desktop UI** screens (§12) | Team pastes "parts for 3 PCs" and gets the plan |
 | 9 | **Kafka adapters**: consume purchase/quote requests, publish plans, quotes and purchases recorded (outbox, idempotent). Planned in M7 | A request from the store produces a plan on `tatudaki.cava.buy-plans`; replaying it changes nothing |
-| 10 | More sources (Amazon BR built in M9-1; Magalu, OLX) | Added as new connectors only |
+| 10 | More sources (Amazon BR built in M9-1, Magazine Luiza in M9-2; OLX) | Added as new connectors only |
 
 Step 2 comes before scraping on purpose: the optimizer is the core value, and it can be built and proven with fake offers.
 

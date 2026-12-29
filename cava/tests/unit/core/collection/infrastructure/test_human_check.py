@@ -16,6 +16,7 @@ FIXTURES = Path(__file__).parents[4] / "fixtures"
 SAVED_PAGES = sorted(FIXTURES.glob("*/*.html"))
 CHECK_PAGE = FIXTURES / "mercado_livre" / "verification.html"
 AMAZON_CHECK_PAGE = FIXTURES / "amazon_br" / "captcha.html"
+MAGALU_CHECK_PAGE = FIXTURES / "magazine_luiza" / "captcha.html"
 PHRASES = [
     "você não é um robô",
     "você é humano",
@@ -98,7 +99,7 @@ def test_the_saved_check_page_is_recognized_by_its_content_alone() -> None:
 
 @pytest.mark.parametrize(
     "path",
-    [page for page in SAVED_PAGES if page not in (CHECK_PAGE, AMAZON_CHECK_PAGE)],
+    [page for page in SAVED_PAGES if page not in (CHECK_PAGE, AMAZON_CHECK_PAGE, MAGALU_CHECK_PAGE)],
     ids=lambda page: f"{page.parent.name}-{page.stem}",
 )
 def test_no_other_saved_page_is_a_check(path: Path) -> None:
@@ -111,6 +112,13 @@ def test_the_saved_amazon_check_page_is_recognized_by_its_content_and_its_redire
     assert asks(html, final_url="https://www.amazon.com.br/errors/validateCaptcha")
     assert asks(html.replace("<h4>", "<h1>").replace("</h4>", "</h1>"))
     assert asks('<input type="text" id="captchacharacters">')
+
+
+def test_the_saved_magazine_luiza_check_page_is_recognized_by_its_content_alone() -> None:
+    html = MAGALU_CHECK_PAGE.read_text(encoding="utf-8")
+
+    assert asks(html)
+    assert asks(html, final_url="https://www.magazineluiza.com.br/p/ghe0ba2bj1/")
 
 
 @pytest.mark.parametrize("tag", ["title", "h1", "h2"])
@@ -138,6 +146,7 @@ def test_the_saved_pages_cover_the_four_sources() -> None:
         "terabyte",
         "mercado_livre",
         "amazon_br",
+        "magazine_luiza",
     }
     assert portals <= {source for source, _ in names}
     assert {source for source, name in names if name == "product_not_found"} == {
@@ -145,6 +154,7 @@ def test_the_saved_pages_cover_the_four_sources() -> None:
         "pichau",
         "terabyte",
         "amazon_br",
+        "magazine_luiza",
     }
 
 
