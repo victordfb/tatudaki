@@ -1,4 +1,4 @@
-"""The shipping calculator of each of the five sources, read from hand-made saved pages (R3, R11).
+"""The shipping calculator of each of the six sources, read from hand-made saved pages (R3, R11).
 
 The layouts are assumptions, so these pages only show that the parsers read the markers the sources declare
 and that anything else is an `unreadable` failure and never a fee.
@@ -27,6 +27,10 @@ from cava.core.collection.infrastructure.connectors.amazon_br import amazon_br_s
 from cava.core.collection.infrastructure.connectors.amazon_br.amazon_br_connector import AmazonBrConnector
 from cava.core.collection.infrastructure.connectors.kabum import kabum_shipping_page
 from cava.core.collection.infrastructure.connectors.kabum.kabum_connector import KabumConnector
+from cava.core.collection.infrastructure.connectors.magazine_luiza import magazine_luiza_shipping_page
+from cava.core.collection.infrastructure.connectors.magazine_luiza.magazine_luiza_connector import (
+    MagazineLuizaConnector,
+)
 from cava.core.collection.infrastructure.connectors.mercado_livre import mercado_livre_shipping_page
 from cava.core.collection.infrastructure.connectors.mercado_livre.mercado_livre_connector import (
     MercadoLivreConnector,
@@ -122,6 +126,16 @@ CALCULATORS = [
         AmazonBrConnector,
         amazon_br_shipping_page.parse_quote_page,
         amazon_br_shipping_page.calculator_script,
+    ),
+    Calculator(
+        "Magazine Luiza",
+        "magazine_luiza",
+        SourceId("magazine-luiza"),
+        "magazine-luiza",
+        "https://www.magazineluiza.com.br",
+        MagazineLuizaConnector,
+        magazine_luiza_shipping_page.parse_quote_page,
+        magazine_luiza_shipping_page.calculator_script,
     ),
 ]
 
@@ -383,6 +397,30 @@ def test_an_amazon_br_basket_of_two_sellers_is_refused() -> None:
     assert pages.scripts == []
 
 
+def test_a_magazine_luiza_basket_of_one_seller_is_accepted() -> None:
+    calculator = CALCULATORS[5]
+    basket = (calculator.item("ghe0ba2bj1"), calculator.item("kc5de7e3gb"))
+
+    assert isinstance(calculator.calculator_script(basket, CEP), Ok)
+
+
+def test_a_magazine_luiza_basket_of_two_sellers_is_refused() -> None:
+    calculator = CALCULATORS[5]
+    pages = SavedPages()
+    pages.serve_script(calculator.page("shipping_quote"))
+    basket = (
+        calculator.item("ghe0ba2bj1", seller="magazine-luiza"),
+        calculator.item("ghe0ba2bj1", seller="loja-exemplo"),
+    )
+
+    result = calculator.make_connector(pages).shipping_quote(basket, CEP)
+
+    assert isinstance(result, Err)
+    assert result.error.kind is FailureKind.UNEXPECTED
+    assert "one seller" in result.error.detail
+    assert pages.scripts == []
+
+
 @pytest.mark.parametrize("calculator", CALCULATORS[:3], ids=lambda calculator: calculator.folder)
 def test_other_sources_may_quote_items_of_different_sellers(calculator: Calculator) -> None:
     basket = (calculator.item("1", seller="a"), calculator.item("2", seller="b"))
@@ -400,10 +438,11 @@ def test_each_source_declares_markers_of_its_own() -> None:
         terabyte_shipping_page.LAYOUT,
         mercado_livre_shipping_page.LAYOUT,
         amazon_br_shipping_page.LAYOUT,
+        magazine_luiza_shipping_page.LAYOUT,
     ]
 
-    assert len({layout.fee for layout in layouts}) == 5
-    assert len({layout.cart_url for layout in layouts}) == 5
+    assert len({layout.fee for layout in layouts}) == 6
+    assert len({layout.cart_url for layout in layouts}) == 6
     for layout in layouts:
         assert len({layout.fee, layout.delivery_time, layout.not_delivered}) == 3
 

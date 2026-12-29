@@ -17,6 +17,7 @@ _PICHAU_PAGES = Path(__file__).parent / "fixtures" / "pichau"
 _TERABYTE_PAGES = Path(__file__).parent / "fixtures" / "terabyte"
 _MERCADO_LIVRE_PAGES = Path(__file__).parent / "fixtures" / "mercado_livre"
 _AMAZON_BR_PAGES = Path(__file__).parent / "fixtures" / "amazon_br"
+_MAGAZINE_LUIZA_PAGES = Path(__file__).parent / "fixtures" / "magazine_luiza"
 
 
 @pytest.fixture(autouse=True)
@@ -78,6 +79,10 @@ def mercado_livre_page(name: str) -> str:
 
 def amazon_br_page(name: str) -> str:
     return (_AMAZON_BR_PAGES / f"{name}.html").read_text(encoding="utf-8")
+
+
+def magazine_luiza_page(name: str) -> str:
+    return (_MAGAZINE_LUIZA_PAGES / f"{name}.html").read_text(encoding="utf-8")
 
 
 def changed(html: str, old: str, new: str) -> str:
