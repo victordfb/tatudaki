@@ -1,3 +1,3 @@
-from cava.app.desktop_launch import main
+from cava.app.desktop_launch import application
 
-raise SystemExit(main())
+raise SystemExit(application())

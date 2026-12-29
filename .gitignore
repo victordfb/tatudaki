@@ -8,6 +8,9 @@ __pycache__/
 .import_linter_cache/
 *.egg-info/
 dist/
+cava/packaging/cava.ico
+cava/dist/
+cava/build/
 
 # Kotlin / Gradle
 .gradle/

@@ -164,7 +164,7 @@ def test_start_starts_the_scheduler_once_and_a_second_start_does_nothing(make_sh
 
 def test_start_without_showing_the_window_still_starts_the_scheduler(make_shell: ShellFactory) -> None:
     scheduler = FakeScheduler()
-    shell = make_shell(a_runtime(scheduler=scheduler), with_tray=False)
+    shell = make_shell(a_runtime(scheduler=scheduler), with_tray=True)
 
     shell.start(show_window=False)
 
@@ -494,3 +494,117 @@ def test_show_and_raise_shows_a_hidden_window_and_keeps_other_window_states(plai
 
     assert window.isVisible()
     assert not window.isMinimized()
+
+
+def a_runtime_with(**changes: Any) -> Any:
+    from dataclasses import replace
+
+    return replace(a_runtime(), **changes)
+
+
+def test_the_shell_shows_the_settings_screen_only_with_a_gateway(make_shell: ShellFactory) -> None:
+    from tests.unit.desktop.test_settings_view_model import FakeGateway
+
+    without = make_shell(a_runtime(), with_tray=False)
+    with_gateway = make_shell(a_runtime_with(settings=FakeGateway()), with_tray=False)
+
+    assert without.window.sidebar.count() == 4
+    assert with_gateway.window.sidebar.count() == 5
+    assert with_gateway.window.sidebar.item(4).text() == "Configurações"
+
+
+def test_the_shell_starts_with_the_window_by_default_and_without_it_in_the_background(
+    make_shell: ShellFactory, tray_calls: dict[str, int]
+) -> None:
+    shown = make_shell(a_runtime(), with_tray=True)
+    hidden = make_shell(a_runtime(), with_tray=True)
+
+    hidden.start(show_window=False)
+    shown.start()
+
+    assert shown.window.isVisible()
+    assert not hidden.window.isVisible()
+    assert tray_calls["show"] == 2
+    assert hidden.runtime.scheduler.starts == 1
+
+
+def test_a_background_start_can_still_be_opened_from_the_tray(make_shell: ShellFactory) -> None:
+    shell = make_shell(a_runtime(), with_tray=True)
+    shell.start(show_window=False)
+
+    shell.tray.open_action.trigger()
+
+    assert shell.window.isVisible()
+
+
+def test_a_background_start_without_a_tray_still_shows_the_window(make_shell: ShellFactory) -> None:
+    scheduler = FakeScheduler()
+    shell = make_shell(a_runtime(scheduler=scheduler), with_tray=False)
+
+    shell.start(show_window=False)
+
+    assert shell.window.isVisible()
+    assert scheduler.starts == 1
+
+
+def test_a_background_start_with_a_tray_keeps_the_window_hidden(make_shell: ShellFactory) -> None:
+    shell = make_shell(a_runtime(), with_tray=True)
+
+    shell.start(show_window=False)
+
+    assert not shell.window.isVisible()
+
+
+def test_a_second_start_is_ignored_even_with_another_window_flag(make_shell: ShellFactory) -> None:
+    shell = make_shell(a_runtime(), with_tray=True)
+    shell.start(show_window=False)
+
+    shell.start(show_window=True)
+
+    assert not shell.window.isVisible()
+    assert shell.runtime.scheduler.starts == 1
+
+
+def test_a_missing_browser_shows_the_banner(make_shell: ShellFactory) -> None:
+    shell = make_shell(a_runtime_with(browser_installed=False), with_tray=False)
+
+    assert not shell.window.banner.isHidden()
+    assert shell.window.banner.text() == (
+        "O navegador (Chromium) não está instalado; a coleta de preços não funciona. Abra Configurações para baixar."
+    )
+
+
+def test_an_installed_browser_shows_no_banner(make_shell: ShellFactory) -> None:
+    assert make_shell(a_runtime_with(browser_installed=True), with_tray=False).window.banner.isHidden()
+
+
+def test_the_browser_banner_joins_the_settings_problems(make_shell: ShellFactory) -> None:
+    shell = make_shell(a_runtime_with(browser_installed=False, settings_problems=("um problema",)), with_tray=False)
+
+    lines = shell.window.banner.text().splitlines()
+
+    assert lines[0] == "um problema"
+    assert "Chromium" in lines[1]
+
+
+def test_the_check_builds_the_shell_without_starting_anything(qapp: QApplication, tray_calls: dict[str, int]) -> None:
+    from cava.desktop.qt.app_shell import check
+
+    scheduler = FakeScheduler()
+
+    check(a_runtime(scheduler=scheduler))
+
+    assert scheduler.starts == 0
+    assert scheduler.stops == 0
+    assert tray_calls == {"show": 0, "notify": 0}
+    qapp.processEvents()
+
+
+def test_the_runtime_defaults_keep_the_window_and_the_browser_as_before() -> None:
+    runtime = a_runtime()
+
+    assert runtime.start_in_background is False
+    assert runtime.browser_installed is True
+    assert runtime.workshop_cep_missing is False
+    assert runtime.settings is None
+    assert runtime.browser is None

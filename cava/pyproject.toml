@@ -17,6 +17,7 @@ dependencies = [
 
 [dependency-groups]
 dev = ["pytest>=9.2", "pytest-bdd>=9.0", "ruff>=0.17", "mypy>=2.5", "import-linter>=2.18"]
+build = ["pyinstaller>=6.22"]
 
 [build-system]
 requires = ["uv_build>=0.11,<0.15"]
