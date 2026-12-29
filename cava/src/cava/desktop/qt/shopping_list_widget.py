@@ -21,6 +21,7 @@ from cava.desktop.messages import (
     LIST_HINT,
     LIST_NAME,
     OPEN_FILE,
+    OPEN_SETTINGS,
     PLAN_BUTTON,
     PLANNING,
 )
@@ -40,11 +41,13 @@ class ShoppingListWidget(QWidget):
         view_model: ShoppingListViewModel,
         choose_file: Callable[[QWidget], Path | None] = _ask_for_file,
         parent: QWidget | None = None,
+        on_open_settings: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self._vm = view_model
         self._choose_file = choose_file
         self._file_name: str | None = None
+        self._can_open_settings = on_open_settings is not None
         self.text_edit = QPlainTextEdit()
         self.text_edit.setPlaceholderText(LIST_HINT)
         self.file_button = QPushButton(OPEN_FILE)
@@ -61,6 +64,12 @@ class ShoppingListWidget(QWidget):
         self.error_label.setWordWrap(True)
         self.error_label.setStyleSheet("color: #b00020")
         self.error_label.hide()
+        self.notice_label = QLabel()
+        self.notice_label.setWordWrap(True)
+        self.notice_label.setStyleSheet("background: #fff3cd; padding: 6px")
+        self.notice_label.hide()
+        self.settings_button = QPushButton(OPEN_SETTINGS)
+        self.settings_button.hide()
 
         form = QHBoxLayout()
         form.addWidget(QLabel(LIST_NAME))
@@ -76,10 +85,14 @@ class ShoppingListWidget(QWidget):
         layout.addWidget(self.plan_button)
         layout.addWidget(self.status_label)
         layout.addWidget(self.error_label)
+        layout.addWidget(self.notice_label)
+        layout.addWidget(self.settings_button)
 
         self.text_edit.textChanged.connect(self._typed)
         self.file_button.clicked.connect(self._pick_file)
         self.plan_button.clicked.connect(self._plan)
+        if on_open_settings is not None:
+            self.settings_button.clicked.connect(lambda _checked=False: on_open_settings())
         view_model.add_listener(self.refresh)
         self.refresh()
 
@@ -100,6 +113,10 @@ class ShoppingListWidget(QWidget):
         message = self._vm.message
         self.error_label.setText(message or "")
         self.error_label.setVisible(self._vm.state == "error" and bool(message))
+        notice = self._vm.notice
+        self.notice_label.setText(notice or "")
+        self.notice_label.setVisible(notice is not None)
+        self.settings_button.setVisible(notice is not None and self._can_open_settings)
 
     def _typed(self) -> None:
         if self.text_edit.toPlainText():

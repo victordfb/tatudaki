@@ -25,7 +25,13 @@ class AppShell:
         icon = make_icon()
         has_tray = tray_available() if with_tray is None else with_tray
         context = ScreenContext(runtime, self.dispatcher)
-        self.window = MainWindow(default_screens(), context, tray_available=has_tray, icon=icon, on_quit=self.quit)
+        self.window = MainWindow(
+            default_screens(runtime.settings is not None),
+            context,
+            tray_available=has_tray,
+            icon=icon,
+            on_quit=self.quit,
+        )
         self.tray: Tray | None = Tray(icon, self.open_window, self.quit) if has_tray else None
         self._started = False
         self._stopped = False
@@ -45,7 +51,7 @@ class AppShell:
         except Exception:
             _logger.exception("The scheduler could not start")
             self.window.add_banner_text(SCHEDULER_FAILED)
-        if show_window:
+        if show_window or self.tray is None:
             self.window.show()
 
     def open_window(self) -> None:
@@ -83,7 +89,16 @@ def run(runtime: DesktopRuntime) -> int:
     existing = QApplication.instance()
     application = existing if isinstance(existing, QApplication) else QApplication([])
     shell = AppShell(runtime, application)
-    shell.start()
+    shell.start(show_window=not runtime.start_in_background)
     exit_code = application.exec()
     shell.shutdown()
     return exit_code
+
+
+def check(runtime: DesktopRuntime) -> None:
+    """The smoke test: the shell is built offscreen without a tray and discarded; nothing starts."""
+    existing = QApplication.instance()
+    application = existing if isinstance(existing, QApplication) else QApplication([])
+    shell = AppShell(runtime, application, with_tray=False)
+    shell.window.deleteLater()
+    shell.dispatcher.wait_for_done(1000)

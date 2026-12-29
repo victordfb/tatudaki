@@ -305,3 +305,58 @@ def test_the_plan_screen_asks_nothing_but_the_three_requests() -> None:
     model = view_model(mediator)
     model.plan()
     assert set(mediator.sent_types()) == {ReadShoppingList, CreateBuyPlan, GetPlan}
+
+
+CEP_NOTICE_TEXT = (
+    "Preencha o CEP da oficina em Configurações para cotar o frete. "
+    "Enquanto isso, valem a regra ou a estimativa de cada fonte."
+)
+
+
+def planning_model(mediator: FakeMediator, workshop_cep_missing: bool) -> ShoppingListViewModel:
+    model = ShoppingListViewModel(mediator, ImmediateDispatcher(), a_clock(), True, workshop_cep_missing)
+    model.text = EIGHT_LINES
+    return model
+
+
+def test_a_plan_made_without_the_workshop_cep_carries_the_notice() -> None:
+    model = planning_model(working_mediator(), workshop_cep_missing=True)
+
+    model.plan()
+
+    assert model.state == "plan_ready"
+    assert model.notice == CEP_NOTICE_TEXT
+
+
+def test_a_plan_made_with_the_workshop_cep_has_no_notice() -> None:
+    model = planning_model(working_mediator(), workshop_cep_missing=False)
+
+    model.plan()
+
+    assert model.state == "plan_ready"
+    assert model.notice is None
+
+
+def test_the_notice_is_not_shown_before_a_plan_is_ready() -> None:
+    model = planning_model(working_mediator(), workshop_cep_missing=True)
+
+    assert model.state == "idle"
+    assert model.notice is None
+
+
+def test_a_failed_plan_has_no_notice_even_without_the_cep() -> None:
+    mediator = FakeMediator().reply(ReadShoppingList, Err(UnreadableShoppingList(("x",))))
+    model = planning_model(mediator, workshop_cep_missing=True)
+
+    model.plan()
+
+    assert model.state == "error"
+    assert model.notice is None
+
+
+def test_the_notice_is_off_by_default() -> None:
+    model = view_model(working_mediator())
+    model.text = EIGHT_LINES
+    model.plan()
+
+    assert model.notice is None

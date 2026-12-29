@@ -13,7 +13,7 @@ from cava.core.shared_kernel.result import Err, Ok
 from cava.desktop.calls import CallFailed, call, log_unexpected
 from cava.desktop.dispatcher import Dispatcher
 from cava.desktop.formatting import format_instant, parse_deadline
-from cava.desktop.messages import FIX_SETTINGS, UNEXPECTED_ERROR, UNREADABLE_FILE
+from cava.desktop.messages import CEP_NOTICE, FIX_SETTINGS, UNEXPECTED_ERROR, UNREADABLE_FILE
 from cava.desktop.plan_screen_model import PlanScreenModel, build_plan_screen_model
 
 type PlanningState = Literal["idle", "planning", "plan_ready", "error"]
@@ -32,11 +32,19 @@ class _Failed:
 class ShoppingListViewModel:
     """Screen 1: the pasted list and its options; `plan()` reads, plans and fetches the plan off the UI thread."""
 
-    def __init__(self, mediator: Mediator, dispatcher: Dispatcher, clock: Clock, planning_enabled: bool = True) -> None:
+    def __init__(
+        self,
+        mediator: Mediator,
+        dispatcher: Dispatcher,
+        clock: Clock,
+        planning_enabled: bool = True,
+        workshop_cep_missing: bool = False,
+    ) -> None:
         self._mediator = mediator
         self._dispatcher = dispatcher
         self._clock = clock
         self._planning_enabled = planning_enabled
+        self._workshop_cep_missing = workshop_cep_missing
         self._text = ""
         self._file_content: bytes | None = None
         self.name = ""
@@ -56,6 +64,11 @@ class ShoppingListViewModel:
     def text(self, value: str) -> None:
         self._text = value
         self._file_content = None
+
+    @property
+    def notice(self) -> str | None:
+        """Shown with a plan made while the workshop CEP is empty, so its shipping did not come from quotes."""
+        return CEP_NOTICE if self.state == "plan_ready" and self._workshop_cep_missing else None
 
     def add_listener(self, listener: Callable[[], None]) -> None:
         self._listeners.append(listener)

@@ -3,6 +3,8 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.pool import ConnectionPoolEntry
@@ -39,14 +41,29 @@ def create_database_engine(database_file: Path) -> Engine:
     return engine
 
 
-def upgrade_database(engine: Engine) -> None:
+def _alembic_config() -> Config:
     config = Config()
     config.set_main_option("script_location", str(_ALEMBIC_ENVIRONMENT))
     config.set_main_option("path_separator", "os")
     config.set_main_option("version_locations", os.pathsep.join(MIGRATION_VERSION_LOCATIONS))
+    return config
+
+
+def upgrade_database(engine: Engine, target: str = "heads") -> None:
+    config = _alembic_config()
     with engine.begin() as connection:
         config.attributes["connection"] = connection
-        command.upgrade(config, "heads")
+        command.upgrade(config, target)
+
+
+def migration_heads() -> frozenset[str]:
+    """The head revision of every migration branch found on disk (one per bounded context)."""
+    return frozenset(ScriptDirectory.from_config(_alembic_config()).get_heads())
+
+
+def applied_heads(engine: Engine) -> frozenset[str]:
+    with engine.connect() as connection:
+        return frozenset(MigrationContext.configure(connection).get_current_heads())
 
 
 def _enable_integrity_checks(dbapi_connection: DBAPIConnection, connection_record: ConnectionPoolEntry) -> None:

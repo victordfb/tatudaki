@@ -34,7 +34,7 @@ Amazon BR (`amazon-br`, M9-1) is registered like the other sources, but every pa
 
 ## Running the app
 
-`python -m cava.app` starts Cava (there are no arguments and no flags). The data folder is `%LOCALAPPDATA%\Cava` on Windows and `~/.local/share/cava` elsewhere; the `CAVA_HOME` environment variable replaces it. It holds `cava.db`, `browser-profiles/` and three hand-edited files: `monitoring-settings.json` and `alert-settings.json` (a missing one means the defaults) and `shipping-settings.json` (a missing one shows a banner and plans fail until it is filled in; a malformed one disables planning). The command opens the window (PySide6, `cava.desktop.qt`) and starts the monitoring schedule. Closing the window hides it to the tray so the five daily runs continue; only "Sair" in the tray menu stops them. Where the platform has no system tray, closing minimizes the window instead.
+`python -m cava.app` starts Cava. There is no command line: the only argument it reads is `--background`, which starts it in the tray without the window (autostart uses it); anything else is ignored. A second launch while Cava runs shows a message and exits (a lock file `cava.lock` in the data folder; a crashed run's lock is reclaimed). The data folder is `%LOCALAPPDATA%\Cava` on Windows and `~/.local/share/cava` elsewhere; the `CAVA_HOME` environment variable replaces it. It holds `cava.db`, `browser-profiles/` and three hand-edited files: `monitoring-settings.json` and `alert-settings.json` (a missing one means the defaults) and `shipping-settings.json` (a missing one starts the first-run wizard; a malformed one disables planning). The command opens the window (PySide6, `cava.desktop.qt`) and starts the monitoring schedule. Closing the window hides it to the tray so the five daily runs continue; only "Sair" in the tray menu stops them. Where the platform has no system tray, closing minimizes the window instead.
 
 The "Fila de revisão" screen answers the "is this the same product?" questions of `IdentifyProduct`. The "Fontes" screen shows each source's health, runs one source now ("Executar agora") and opens a visible browser on that source's own profile folder ("Abrir navegador", the Chromium that `playwright install chromium` downloads) so a person can clear a human check by hand; close that browser before running the source again. Its other tabs enter coupons and cashback rules by hand. Opening the browser was not checked on a real Windows machine.
 
@@ -67,10 +67,22 @@ Shipping rules and estimates are not built in: they live in a JSON file loaded b
 }
 ```
 
-- `workshop_cep`: the workshop postcode, exactly 8 digits. It is the only destination of a shipping quote: Cava reads each site's shipping calculator for the baskets of a plan and this CEP, and keeps the quote for 24 hours. A site whose calculator cannot be read keeps its rule or estimate.
+- `workshop_cep`: the workshop postcode, exactly 8 digits, or `""` (empty string, key still required) when it is not filled in yet: Cava then plans without quotes, uses each source's rule or estimate and shows a notice with a button to Settings. It is the only destination of a shipping quote: Cava reads each site's shipping calculator for the baskets of a plan and this CEP, and keeps the quote for 24 hours. A site whose calculator cannot be read keeps its rule or estimate.
 - `rules`: one entry per source with either `fee_per_order` or `fee_per_item` (a decimal string, never both or neither) and an optional `free_from` threshold (decimal string).
 - `estimates`: one entry per source with `fee` (decimal string), `handling_business_days` and `shipping_business_days` (integers of 0 or more, both required; `0` handling means the shipping days already include handling). An estimate's fee is used only when the source has no quote or rule, and its shipping days mark the arrival as estimated.
 - Both lists may be empty. A source with no quote, rule or estimate is refused when a plan would buy there; a source name must be one of the registered sources.
+
+## First run and settings
+
+The first start (no `shipping-settings.json` in the data folder) opens a wizard in pt-BR before the window: the data folder, the workshop CEP (optional), the Chromium download (packaged app only, once, into `<data>\browsers`) and two options (Windows notifications, autostart). Finishing writes the three settings files (`rules` and `estimates` start empty; the example's made-up fees are never copied). Closing the wizard with X exits and writes nothing, so it shows again next time. An existing data folder never sees the wizard again.
+
+The "Configurações" screen edits the workshop CEP (`01310-100` is stored as `01310100`; an empty CEP is allowed), the run times, the Windows notification channel and "Iniciar com o Windows" (packaged app on Windows only). It shows the alert thresholds and the Kafka state ("desativado") as read-only, opens the data folder and `shipping-settings.json` (rules and estimates stay edited in the file), and has "Baixar o navegador" when Chromium is missing. Saves are validated and atomic; a change applies after "Sair" in the tray and a new start. When Chromium is missing in the packaged app the window shows a banner.
+
+`CAVA_SMOKE_TEST=1` is the one environment switch for CI: it builds the runtime on `CAVA_HOME`, builds the window offscreen without a tray, writes `smoke-result.txt` (`OK` or the error) and exits.
+
+## Packaging
+
+The Windows build is `Cava-Setup-<version>.exe`, a per-user Inno Setup installer around a PyInstaller one-folder build (no admin rights, no Python needed). It is built by the workflow `.github/workflows/cava-package.yml` on `windows-latest` (manual dispatch with a `version`, or a `cava-v*` tag) and uploaded as an artifact with a `.sha256`; nothing is published to a release and nothing is signed, so Windows SmartScreen warns on first run ("Mais informações", then "Executar assim mesmo"). Chromium is not bundled: the app downloads it into `%LOCALAPPDATA%\Cava\browsers`. The data folder survives upgrades and uninstall. To build locally on Windows: `uv sync --locked --group build`, `uv run python packaging/make_icon.py`, `uv run pyinstaller packaging/cava.spec --noconfirm --distpath dist --workpath build/pyinstaller`, then `iscc /DAppVersion=1.2.3 packaging\cava.iss`. See `packaging/README.md` for how the pieces fit and the manual Windows checklist. PyInstaller is in the `build` dependency group only.
 
 ## Monitoring schedule
 
